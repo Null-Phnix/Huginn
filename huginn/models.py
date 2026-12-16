@@ -8,7 +8,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Any, Dict, List, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 # ─── Enums ───────────────────────────────────────────────────────────────────
 
@@ -245,6 +245,25 @@ class ScrapeRequest(BaseModel):
         alias="changeTracking",
         description="Track content changes — response includes previous_hash, current_hash, diff.",
     )
+    max_chars: Optional[int] = Field(
+        None,
+        ge=500,
+        le=500_000,
+        description="Return at most this much markdown. metadata.reading says where the next part starts.",
+    )
+    start_char: int = Field(0, ge=0, description="Start of the part to return, in characters.")
+    query: Optional[str] = Field(
+        None,
+        min_length=1,
+        max_length=1_000,
+        description="Return only the passages whose words fit this question. Uses max_chars, or 8000.",
+    )
+
+    @model_validator(mode="after")
+    def _one_way_to_read(self) -> "ScrapeRequest":
+        if self.query is not None and self.start_char:
+            raise ValueError("Use start_char or query, not both")
+        return self
 
 
 class ScrapeData(BaseModel):

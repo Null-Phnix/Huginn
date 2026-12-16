@@ -8,8 +8,9 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from ..config import HuginnConfig
-from ..models import ErrorCode, OutputFormat, ScrapeRequest, ScrapeResponse
+from ..models import ErrorCode, OutputFormat, ScrapeData, ScrapeRequest, ScrapeResponse
 from ..proxy import ProxyUnavailable
+from ..reading import read_part, read_relevant
 from ..scraper import Scraper
 from ..state import get_state, limiter
 from ..utils import (
@@ -23,15 +24,33 @@ from ..utils import (
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_QUERY_CHARS = 8_000
+
 
 def _cache_context(req: ScrapeRequest, egress_identity: Optional[dict] = None) -> dict:
     """Canonical request options that materially affect scraped output."""
     payload = req.model_dump(mode="json", by_alias=True, exclude_none=True)
     payload.pop("url", None)
     payload.pop("formats", None)
+    # Parts are cut from the cached page, so every part shares one entry.
+    for field in ("max_chars", "start_char", "query"):
+        payload.pop(field, None)
     payload["_egress"] = egress_identity or {"mode": "direct"}
     payload["_egress_contract"] = EGRESS_CACHE_CONTRACT
     return payload
+
+
+def _read_as_asked(req: ScrapeRequest, data: ScrapeData) -> ScrapeData:
+    """Cut the markdown to the part or the passages the caller asked for."""
+    if not data.markdown or not (req.query or req.max_chars or req.start_char):
+        return data
+    if req.query:
+        text, info = read_relevant(data.markdown, req.query, req.max_chars or DEFAULT_QUERY_CHARS)
+    else:
+        text, info = read_part(data.markdown, req.start_char, req.max_chars or len(data.markdown))
+    return data.model_copy(
+        update={"markdown": text, "metadata": {**(data.metadata or {}), "reading": info}}
+    )
 
 
 def _is_cacheable(req: ScrapeRequest) -> bool:
@@ -90,7 +109,7 @@ async def _do_scrape(request: Request, req: ScrapeRequest, config: HuginnConfig)
                 url=req.url, method="scrape", status="cache_hit",
                 request=req.model_dump(exclude_none=True),
             )
-        return ScrapeResponse(success=True, data=cached, cached=True)
+        return ScrapeResponse(success=True, data=_read_as_asked(req, cached), cached=True)
 
     scraper = Scraper(state.browser, cb)
     proxy_lease = None
@@ -162,7 +181,7 @@ async def _do_scrape(request: Request, req: ScrapeRequest, config: HuginnConfig)
             )
         return ScrapeResponse(
             success=True,
-            data=data,
+            data=_read_as_asked(req, data),
             summary=summary,
             warnings=warnings,
         )

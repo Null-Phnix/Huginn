@@ -4068,6 +4068,30 @@ components:
           description: "Track content changes \u2014 response includes previous_hash,\
             \ current_hash, diff."
           default: false
+        max_chars:
+          anyOf:
+          - type: integer
+            maximum: 500000.0
+            minimum: 500.0
+          - type: 'null'
+          title: Max Chars
+          description: Return at most this much markdown. metadata.reading says where
+            the next part starts.
+        start_char:
+          type: integer
+          minimum: 0.0
+          title: Start Char
+          description: Start of the part to return, in characters.
+          default: 0
+        query:
+          anyOf:
+          - type: string
+            maxLength: 1000
+            minLength: 1
+          - type: 'null'
+          title: Query
+          description: Return only the passages whose words fit this question. Uses
+            max_chars, or 8000.
       type: object
       required:
       - url

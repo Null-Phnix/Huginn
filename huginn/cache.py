@@ -20,6 +20,7 @@ import json
 import logging
 import time
 from typing import Any, Dict, Optional
+from urllib.parse import urlsplit, urlunsplit
 
 from .models import ScrapeData
 
@@ -132,6 +133,15 @@ async def get_response_cache() -> AsyncTTLCache:
     return _response_cache
 
 
+def _cache_url(url: str) -> str:
+    """Lower-case the scheme and host only. /Abc and /abc are two pages."""
+    try:
+        parts = urlsplit(url.strip())
+    except ValueError:
+        return url  # The scraper refuses it and says why.
+    return urlunsplit(parts._replace(scheme=parts.scheme.lower(), netloc=parts.netloc.lower()))
+
+
 def make_cache_key(url: str, formats: tuple, extra: Optional[dict] = None) -> str:
     """
     Build a deterministic cache key for a scrape request.
@@ -140,7 +150,7 @@ def make_cache_key(url: str, formats: tuple, extra: Optional[dict] = None) -> st
     URL with identical options hits the cache, but different options miss.
     """
     canonical = {
-        "url": url.lower().strip(),
+        "url": _cache_url(url),
         "formats": sorted(getattr(f, "name", f) for f in formats),  # handle both Enum and str
     }
     if extra:
