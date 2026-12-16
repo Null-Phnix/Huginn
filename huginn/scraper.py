@@ -18,6 +18,7 @@ from bs4 import BeautifulSoup
 
 from .browser import BrowserManager, parse_wait_for
 from .circuit_breaker import CircuitBreaker, CircuitOpenError, extract_domain, get_circuit_breaker
+from .documents import PDF_CONTENT_TYPE, fetch_pdf, looks_like_pdf_url
 from .domain_rate_limiter import DomainRateLimiter, get_domain_rate_limiter
 from .models import OutputFormat, ScrapeData
 from .pdf import extract_pdf_text
@@ -545,6 +546,15 @@ class Scraper:
             raise UnsupportedStarSearchOptionError(
                 "StarSearch does not yet support: " + ", ".join(unsupported_options)
             )
+        # Chromium opens a PDF in a viewer with no HTML. Cookies and a proxy belong
+        # to the browser route, so a request with either is never sent around it.
+        can_fetch_directly = not (proxy or cookies or headers)
+        if can_fetch_directly and looks_like_pdf_url(url):
+            pdf = await self._scrape_pdf(url, timeout)
+            if pdf:
+                return await self._postprocess_result(
+                    url, pdf, remove_base64_images, change_tracking, backend="document"
+                )
         if mode != RenderMode.LIGHT and not starsearch_unsupported:
             try:
                 from . import starsearch_scrape
@@ -576,12 +586,25 @@ class Scraper:
                     ss.raw_html,
                     ss.links,
                     ss.screenshot,
+                    (ss.metadata or {}).get("blocked_by"),
                 )):
                     logger.info(f"Scraped {url} via StarSearch (anti-detect)")
                     return await self._postprocess_result(
                         url, ss, remove_base64_images, change_tracking, backend="starsearch"
                     )
                 raise RuntimeError("StarSearch returned no usable content")
+            except StarSearchEmptyPageError as empty:
+                # Many PDF addresses do not end in .pdf (arxiv.org/pdf/1706.03762).
+                pdf = None
+                if can_fetch_directly:
+                    pdf = await self._scrape_pdf(empty.final_url, timeout, source_url=url)
+                if pdf:
+                    return await self._postprocess_result(
+                        url, pdf, remove_base64_images, change_tracking, backend="document"
+                    )
+                if starsearch_enforced:
+                    raise
+                logger.warning(f"{empty}, falling back to Playwright")
             except Exception as e:
                 if starsearch_enforced:
                     raise
@@ -930,6 +953,37 @@ class Scraper:
                 result.html = filtered_html
 
         return result
+    async def _scrape_pdf(
+        self, url: str, timeout: int, *, source_url: Optional[str] = None
+    ) -> Optional[ScrapeData]:
+        """Read *url* as a PDF, or return None when it is something else.
+
+        Raises DocumentError for a PDF that has no readable text.
+        """
+        found = await fetch_pdf(
+            url,
+            timeout=max(1.0, timeout / 1000),
+            allow_private=getattr(self.browser, "allow_private_network", False) is True,
+        )
+        if not found:
+            return None
+        fetched, pdf = found
+        source = source_url or url
+        metadata: Dict[str, Any] = {
+            "url": fetched.url,
+            "source_url": source,
+            "redirected": fetched.url != source,
+            "title": pdf.title,
+            "status_code": fetched.status,
+            "status_code_reported": True,
+            "content_type": PDF_CONTENT_TYPE,
+            "render_mode": "document",
+            "page_count": pdf.page_count,
+        }
+        if pdf.pages_without_text:
+            metadata["pages_without_text"] = pdf.pages_without_text
+        return ScrapeData(markdown=pdf.markdown, links=[], metadata=metadata)
+
     async def lightweight_scrape(
         self,
         url: str,

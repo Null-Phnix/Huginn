@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import copy
 import json
 import os
 import re
@@ -23,7 +24,16 @@ import markdownify
 from bs4 import BeautifulSoup
 
 from .config import read_secret_file
+from .documents import PDF_CONTENT_TYPE
 from .models import OutputFormat, ScrapeData
+from .page_content import (
+    absolute_links,
+    bot_wall,
+    make_links_absolute,
+    page_base_url,
+    shows_nothing,
+    unwrap_layout_tables,
+)
 from .proxy import ProxyEndpoint
 
 _NOISE_CLASS_WORDS = frozenset({
@@ -49,8 +59,28 @@ def is_noise_class(css_class: Optional[str]) -> bool:
     return False
 
 
-# Wait before re-reading a page that came back with no HTML.
+# Wait before re-reading a page that came back with nothing to see.
 EMPTY_CONTENT_RETRY_DELAY_S = 1.0
+EMPTY_CONTENT_RETRIES = 2
+
+# What the browser knows about the document it shows. A daemon older than the
+# one that reports a status from navigate can still answer this.
+_DOCUMENT_STATE_SCRIPT = (
+    "JSON.stringify({type: document.contentType, "
+    "status: (performance.getEntriesByType('navigation')[0] || {}).responseStatus || null})"
+)
+
+
+def _needs_another_look(html: str) -> bool:
+    """A page between documents, or one whose script has not drawn it yet.
+
+    A bot check can look blank too. Waiting there would let the browser answer
+    it, so the first read stands and the caller reports the wall.
+    """
+    if not html:
+        return True
+    soup = BeautifulSoup(html, "html.parser")
+    return shows_nothing(soup) and not bot_wall(html, soup)
 
 
 class StarSearchEmptyPageError(RuntimeError):
@@ -69,7 +99,7 @@ class StarSearchEmptyPageError(RuntimeError):
             where += f" (redirected from {url})"
         if status is not None:
             where += f", HTTP {status}"
-        super().__init__(f"StarSearch {where}, but the page had no HTML content")
+        super().__init__(f"StarSearch {where}, but the page had no content to read")
 
 
 def _handshake(client_version: str) -> dict:
@@ -422,6 +452,16 @@ async def _fetch_page(
                 await command("scroll", direction="down", amount=900)
                 await asyncio.sleep(0.35)
 
+        state: dict[str, Any] = {}
+
+        async def document_state() -> dict[str, Any]:
+            """Empty when this daemon or page does not answer."""
+            response = await send(
+                {"v": 1, "cmd": "evaluate", "sid": sid, "script": _DOCUMENT_STATE_SCRIPT}
+            )
+            value = (response.get("result") or {}).get("value")
+            return json.loads(value) if isinstance(value, str) else {}
+
         async def read_content() -> str:
             nonlocal final_url
             gc = await command("get_content")
@@ -432,12 +472,22 @@ async def _fetch_page(
             return content.get("html") or ""
 
         html = await read_content()
-        if not html:
+        for _ in range(EMPTY_CONTENT_RETRIES):
             # A redirect (server or client side) can leave the page between
-            # documents for a moment. Give it one short second chance before
-            # calling the page empty (Scriptorium blackreach#2).
+            # documents for a moment (Scriptorium blackreach#2). A document in
+            # Chromium's viewer stays blank, so do not wait for one.
+            if not _needs_another_look(html):
+                break
+            if not state:
+                state = await document_state()
+            if state.get("type") == PDF_CONTENT_TYPE:
+                break
             await asyncio.sleep(EMPTY_CONTENT_RETRY_DELAY_S)
             html = await read_content()
+        if not isinstance(status, int):
+            # Asked last, because a redirect can replace the first document.
+            state = await document_state()
+            status = state.get("status")
         if navigation is not None:
             navigation["final_url"] = final_url
             navigation["status"] = status if isinstance(status, int) else None
@@ -498,12 +548,19 @@ def _html_to_scrapedata(
     }
     if egress is not None:
         metadata["egress"] = egress
+    wall = bot_wall(html, soup)
+    if wall:
+        metadata["blocked_by"] = wall
+        metadata["error"] = f"The site answered with a bot check ({wall}), not the page"
+        # Some walls answer 200. The page was still refused.
+        metadata["status_code"] = max(metadata["status_code"], 403)
     result = ScrapeData(metadata=metadata)
+    base_url = page_base_url(soup, landed)
 
     # Capture links from the FULL document before the nav/header/footer strip
     # below, so LINKS discovery can see the whole page (site mapping needs the
     # nav/menu links). Content formats still use the stripped content_el.
-    all_page_links = [a.get("href") for a in soup.find_all("a", href=True)]
+    all_page_links = absolute_links(soup, base_url)
 
     main = soup.find("main") or soup.find("article") or soup.find(attrs={"role": "main"})
     content_el = main if (main and only_main_content) else (soup.body or soup)
@@ -523,13 +580,17 @@ def _html_to_scrapedata(
         tag.decompose()
     for tag in content_el.find_all(class_=is_noise_class):
         tag.decompose()
+    content_links = absolute_links(content_el, base_url)
+    make_links_absolute(content_el, base_url)
 
     for fmt in formats:
-        if fmt == OutputFormat.MARKDOWN:
-            md = markdownify.markdownify(str(content_el), heading_style="ATX", bullets="-")
-            result.markdown = re.sub(r"\n{3,}", "\n\n", md).strip()[:500_000]
-        elif fmt == OutputFormat.HTML:
+        if fmt == OutputFormat.HTML:
             result.html = str(content_el)
+        elif fmt == OutputFormat.MARKDOWN:
+            readable = copy.copy(content_el)
+            unwrap_layout_tables(readable)
+            md = markdownify.markdownify(str(readable), heading_style="ATX", bullets="-")
+            result.markdown = re.sub(r"\n{3,}", "\n\n", md).strip()[:500_000]
         elif fmt == OutputFormat.RAW_HTML:
             result.raw_html = html
         elif fmt == OutputFormat.LINKS:
@@ -537,9 +598,9 @@ def _html_to_scrapedata(
             # the nav/header/footer stripped from content_el above; the default
             # main-content path keeps links scoped to content_el, unchanged.
             if only_main_content or include_tags:
-                result.links = [a.get("href") for a in content_el.find_all("a", href=True)]
+                result.links = content_links
             else:
-                result.links = list(all_page_links)
+                result.links = all_page_links
         elif fmt == OutputFormat.SCREENSHOT:
             result.screenshot = screenshot
     return result
@@ -594,7 +655,7 @@ async def scrape(
                 allow_private_network=allow_private_network,
                 navigation=navigation,
             )
-            if not html:
+            if _needs_another_look(html):
                 raise StarSearchEmptyPageError(url, navigation.get("final_url"), navigation.get("status"))
             return _html_to_scrapedata(
                 html,

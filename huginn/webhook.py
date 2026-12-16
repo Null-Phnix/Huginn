@@ -29,51 +29,14 @@ from typing import Any, Optional
 from urllib.parse import urlparse
 
 import aiohttp
-from aiohttp.abc import AbstractResolver, ResolveResult
 
-from .security import ResolvedPublicTarget, resolve_public_url_target
+from .security import PinnedResolver, resolve_public_url_target
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_WEBHOOK_TIMEOUT = 10.0  # seconds
 DEFAULT_MAX_RETRIES = 3
 RETRY_DELAYS = [1, 3, 10]  # seconds between retries
-
-
-class _PinnedResolver(AbstractResolver):
-    """Resolve one approved hostname only to its prevalidated addresses."""
-
-    def __init__(self, target: ResolvedPublicTarget):
-        self._target = target
-
-    async def resolve(
-        self,
-        host: str,
-        port: int = 0,
-        family: socket.AddressFamily = socket.AF_INET,
-    ) -> list[ResolveResult]:
-        normalized = host.rstrip(".").encode("idna").decode("ascii").lower()
-        if normalized != self._target.hostname or port != self._target.port:
-            raise OSError("Refusing to resolve an unvalidated webhook target")
-
-        results = [
-            ResolveResult(
-                hostname=host,
-                host=address,
-                port=port,
-                family=address_family,
-                proto=socket.IPPROTO_TCP,
-                flags=socket.AI_NUMERICHOST,
-            )
-            for address_family, address in self._target.addresses
-            if family in {socket.AF_UNSPEC, address_family}
-        ]
-        if not results:
-            raise OSError("Validated webhook target has no address for this socket family")
-        return results
-
-    async def close(self) -> None:
-        return None
 
 
 def _target_label(url: str) -> str:
@@ -94,7 +57,7 @@ async def _deliver_webhook(
     """Deliver through one DNS-pinned public target without redirects."""
     target = await resolve_public_url_target(url)
     connector = aiohttp.TCPConnector(
-        resolver=_PinnedResolver(target),
+        resolver=PinnedResolver(target),
         family=socket.AF_UNSPEC,
         use_dns_cache=True,
         ttl_dns_cache=None,

@@ -1,0 +1,120 @@
+"""Clean up page HTML before it becomes markdown, and tell a page from a bot wall."""
+
+from __future__ import annotations
+
+from typing import Optional
+from urllib.parse import urljoin, urlsplit
+
+from bs4 import BeautifulSoup, Tag
+
+# A wall shows a sentence or two. An article about bot walls is longer than this.
+_WALL_MAX_TEXT = 1500
+# (who, needs both) pairs: text in the raw HTML, and text a visitor sees.
+_WALL_MARKERS = (
+    ("cloudflare", "challenges.cloudflare.com", ""),
+    ("cloudflare", "/cdn-cgi/challenge-platform/", "cookies to continue"),
+    ("cloudflare", "cf-error-details", "you have been blocked"),
+    ("datadome", "captcha-delivery.com", ""),
+    ("perimeterx", "px-captcha", ""),
+    ("akamai", "errors.edgesuite.net", "access denied"),
+    ("imperva", "_incapsula_resource", ""),
+    ("proof-of-work", "/_pow/solve", ""),
+    ("unknown", "", "enable javascript and cookies to continue"),
+    ("unknown", "", "verify you are human"),
+    ("unknown", "", "are you a robot"),
+    ("unknown", "", "pardon our interruption"),
+    ("unknown", "", "unusual traffic from your computer network"),
+)
+
+
+def bot_wall(html: str, soup: BeautifulSoup) -> Optional[str]:
+    """Name the service whose challenge page this is, or None for a real page."""
+    # get_text leaves out script and style. It keeps noscript, where a challenge
+    # often puts its sentence.
+    text = " ".join((soup.body or soup).get_text(" ").lower().split())
+    if len(text) > _WALL_MAX_TEXT:
+        return None
+    source = html.lower()
+    for vendor, marker, sentence in _WALL_MARKERS:
+        if marker in source and sentence in text:
+            return vendor
+    return None
+
+
+def shows_nothing(soup: BeautifulSoup) -> bool:
+    """True when a visitor would see a blank page: no text and no picture."""
+    body = soup.body or soup
+    return not body.get_text(strip=True) and not body.find(["img", "svg", "canvas", "video", "iframe"])
+
+
+# What documentation sites put beside a heading to link to it.
+_PERMALINK_MARKS = {"¶", "#", "§", "🔗", "\u200b"}
+
+
+def page_base_url(soup: BeautifulSoup, landed_url: str) -> str:
+    """The address relative links start from: <base href>, or the page itself."""
+    base = soup.find("base", href=True)
+    return urljoin(landed_url, base["href"].strip()) if base else landed_url
+
+
+def absolute_link(href: str, base_url: str) -> Optional[str]:
+    """The full http(s) or mailto address, or None when nothing can follow it."""
+    href = href.strip()
+    if not href or href.startswith("#"):
+        return None
+    try:
+        link = urljoin(base_url, href)
+        scheme = urlsplit(link).scheme
+    except ValueError:
+        return None
+    return link if scheme in ("http", "https", "mailto") else None
+
+
+def absolute_links(root: Tag, base_url: str) -> list[str]:
+    """Every distinct link under *root*, in page order."""
+    links = (absolute_link(a["href"], base_url) for a in root.find_all("a", href=True))
+    return list(dict.fromkeys(link for link in links if link))
+
+
+def make_links_absolute(root: Tag, base_url: str) -> None:
+    """Rewrite links and image sources in place. A link nothing can follow keeps its text."""
+    for anchor in root.find_all("a", href=True):
+        link = absolute_link(anchor["href"], base_url)
+        if link:
+            anchor["href"] = link
+        elif anchor.get_text(strip=True) in _PERMALINK_MARKS:
+            anchor.decompose()
+        else:
+            anchor.unwrap()
+    for image in root.find_all("img", src=True):
+        source = image["src"].strip()
+        if not source.startswith("data:"):
+            try:
+                image["src"] = urljoin(base_url, source)
+            except ValueError:
+                del image["src"]
+
+
+def _is_layout_table(table: Tag) -> bool:
+    """True for a table that places things on the page and holds no data grid."""
+    if table.get("role") in ("presentation", "none") or table.find("table"):
+        return True
+    if table.find(["th", "thead", "caption"]):
+        return False
+    # A grid with no header row has the same number of cells in every row.
+    widths = [len(row.find_all("td")) for row in table.find_all("tr") if row.find("td")]
+    return len(widths) < 2 or len(set(widths)) > 1 or widths[0] == 1
+
+
+def unwrap_layout_tables(root: Tag) -> None:
+    """Turn layout tables into plain blocks. Markdown cannot nest them, and a
+    page such as Hacker News becomes rows of empty cells."""
+    # Judge every table first: unwrapping an inner one would change the outer one.
+    layout = [table for table in root.find_all("table") if _is_layout_table(table)]
+    for table in layout:
+        own = [tag for tag in table.find_all(["tbody", "tr", "td"]) if tag.find_parent("table") is table]
+        for tag in own:
+            if tag.name == "td":
+                tag.insert_after(" ")
+            tag.name = {"td": "span", "tr": "div", "tbody": "div"}[tag.name]
+        table.name = "div"

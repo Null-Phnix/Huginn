@@ -96,10 +96,11 @@ class TestNavigationMetadata:
 
 
 class TestEmptyPage:
-    async def test_empty_page_is_read_twice_before_giving_up(self, daemon):
+    async def test_empty_page_is_read_again_before_giving_up(self, daemon):
         holder = daemon(_session(
             {"url": LANDED, "status": 200},
             {"html": ""},
+            {},  # document state
             {"html": "<main>settled</main>"},
         ))
 
@@ -110,7 +111,7 @@ class TestEmptyPage:
         assert commands.count("get_content") == 2
 
     async def test_empty_page_error_says_where_the_browser_ended_up(self, daemon):
-        daemon(_session({"url": LANDED, "status": 200}, {"html": ""}, {"html": ""}))
+        daemon(_session({"url": LANDED, "status": 200}, {"html": ""}, {}, {"html": ""}, {}, {"html": ""}))
 
         with pytest.raises(StarSearchEmptyPageError) as info:
             await starsearch_scrape.scrape(REQUESTED, retries=3)
@@ -121,7 +122,7 @@ class TestEmptyPage:
         assert "HTTP 200" in message
 
     async def test_empty_page_is_not_retried_with_new_sessions(self, daemon):
-        holder = daemon(_session({}, {"html": ""}, {"html": ""}))
+        holder = daemon(_session({}, {"html": ""}, {}, {"html": ""}, {}, {"html": ""}, {}))
 
         with pytest.raises(StarSearchEmptyPageError):
             await starsearch_scrape.scrape(REQUESTED, retries=3)
