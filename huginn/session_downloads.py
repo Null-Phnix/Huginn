@@ -20,6 +20,9 @@ from typing import Any
 # StarSearch's own limit for one piece (`PIECE_BYTES` in daemon/src/downloads.rs).
 PIECE_BYTES = 8 * 1024 * 1024
 
+# The longest name the file route takes, so every listed name can be fetched.
+MAX_NAME_CHARS = 1024
+
 # The first StarSearch with list_downloads and get_download.
 STARSEARCH_DOWNLOADS_VERSION = "StarSearch commit 5e83fc3 (forge change 949)"
 
@@ -62,6 +65,7 @@ def is_file_name(name: object) -> bool:
     """True when `name` can be one plain file name in a download folder."""
     return (
         isinstance(name, str)
+        and len(name) <= MAX_NAME_CHARS
         and name not in {"", ".", ".."}
         and "/" not in name
         and "\0" not in name
