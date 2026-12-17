@@ -256,15 +256,15 @@ async def _do_scrape(url: str, fmt: str, out: str, outfmt: str = "json"):
             data.metadata = {**(data.metadata or {}), "error": problem}
         text = _serialize(data.model_dump(exclude_none=True), outfmt)
 
+        # Standard output belongs to the result, which a program may read. Notes go to standard error.
         # The text goes first, so the picture changes only when all the rest worked.
         if targets.text:
             write_text(targets.text, text)
-            console.print(f"[green]Wrote {targets.text}[/green]")
+            err_console.print(f"[green]Wrote {targets.text}[/green]")
         else:
             _write_text(text, "", outfmt)
         if picture and targets.picture and not problem:
             replace_picture(targets.picture, picture)
-            # Standard output belongs to the result, which a program may read.
             err_console.print(f"[green]Wrote screenshot {targets.picture}[/green]")
         if problem:
             err_console.print(f"[red]Error: {problem}[/red]")
@@ -741,10 +741,10 @@ def screenshot_cmd(url, output, full_page):
 
 async def _do_screenshot(url: str, out: str, full_page: bool = True):
     from .models import OutputFormat
-    from .scrape_files import picture_bytes, picture_name, replace_picture, scrape_problem
+    from .scrape_files import followed, picture_bytes, picture_name, replace_picture, scrape_problem
     browser = None
     try:
-        target = Path(out or picture_name(url)).resolve()
+        target = followed(out or picture_name(url))
         with Progress(SpinnerColumn(), TextColumn("[bold cyan]Capturing..."),
                       console=console) as p:
             p.add_task("screenshot")

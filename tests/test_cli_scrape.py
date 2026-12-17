@@ -4,6 +4,7 @@ import base64
 import json
 import logging
 import os
+import stat
 import subprocess
 import sys
 import zlib
@@ -366,13 +367,43 @@ def test_device_is_written_and_not_replaced():
 
 
 def test_result_can_go_to_a_pipe_by_its_path():
-    """With a real pipe, which click's runner does not have."""
+    """The whole command with a real pipe, which click's runner does not have."""
     program = (
-        "from pathlib import Path\nfrom huginn.scrape_files import choose_targets, write_text\n"
-        "write_text(choose_targets('/dev/stdout', 'https://example.com', wants_picture=True).text, 'the result')\n"
+        "from unittest.mock import AsyncMock, Mock, patch\n"
+        "from huginn.cli import cli\nfrom huginn.models import ScrapeData\n"
+        "page = ScrapeData(markdown='Hello', metadata={'status_code': 200})\n"
+        "scraper = Mock(scrape=AsyncMock(return_value=page))\n"
+        "with patch('huginn.cli._get_browser', AsyncMock()), patch('huginn.scraper.Scraper', return_value=scraper):\n"
+        "    cli(['scrape', 'https://example.com', '-o', '/dev/stdout'])\n"
     )
     done = subprocess.run([sys.executable, "-c", program], capture_output=True, text=True, timeout=60)
-    assert done.stdout == "the result", done.stderr
+    assert json.loads(done.stdout)["markdown"] == "Hello", done.stderr
+    assert "Wrote /dev/stdout" in done.stderr
+
+
+@pytest.mark.parametrize(
+    ("args", "name"),
+    [
+        (["scrape", "https://example.com", "-f", "screenshot", "-o", "pipe.png"], "pipe.png"),
+        (["scrape", "https://example.com", "-f", "screenshot"], "example.com.png"),
+        (["screenshot", "https://example.com", "-o", "pipe.png"], "pipe.png"),
+    ],
+)
+def test_named_pipe_gets_the_picture_and_stays_a_pipe(tmp_path, monkeypatch, args, name):
+    monkeypatch.chdir(tmp_path)
+    os.mkfifo(name)
+    reader = os.open(name, os.O_RDONLY | os.O_NONBLOCK)  # Without one, the writer would wait.
+    scraper = AsyncMock()
+    scraper.scrape.return_value = _shot()
+    try:
+        with patch("huginn.cli._get_browser", AsyncMock()), patch("huginn.scraper.Scraper", return_value=scraper):
+            result = runner.invoke(cli, args)
+        assert os.read(reader, 10_000) == PNG
+    finally:
+        os.close(reader)
+    assert result.exit_code == 0, result.output
+    assert stat.S_ISFIFO(os.stat(name).st_mode)
+    assert [path.name for path in tmp_path.iterdir()] == [name]
 
 
 @pytest.mark.parametrize(

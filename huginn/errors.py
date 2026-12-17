@@ -29,7 +29,7 @@ _DAEMON_KINDS = frozenset(
 def text_of(exc: BaseException) -> str:
     """The whole text of an error, for a decision inside Huginn. Empty when it has none to give."""
     try:
-        return str(exc)
+        return str.__str__(str(exc))  # A plain str, also when the error made one of a class of its own.
     except Exception:  # Some errors cannot even be printed, and this runs while one is handled.
         return ""
 

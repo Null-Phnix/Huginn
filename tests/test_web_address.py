@@ -161,6 +161,24 @@ def test_only_known_browser_codes_are_passed_on():
         assert own_words(OSError(made_up)) == "OSError"
 
 
+def test_text_of_an_error_is_a_plain_string():
+    """A library may make a string of a class of its own, and that can fail in an f-string."""
+    class BrokenText(str):
+        def __format__(self, spec):
+            raise RuntimeError("no format")
+
+        lower = __eq__ = __format__
+        __hash__ = str.__hash__
+
+    class OddError(Exception):
+        def __str__(self):
+            return BrokenText("too busy")
+
+    text = text_of(OddError())
+    assert type(text) is str
+    assert (f"{text}", text.lower(), text == "too busy") == ("too busy", "too busy", True)
+
+
 def test_only_a_real_http_status_is_passed_on():
     class LibraryFaultError(Exception):
         @property

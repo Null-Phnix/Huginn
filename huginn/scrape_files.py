@@ -80,19 +80,27 @@ class Targets:
     picture: Optional[Path]
 
 
+def _is_special(path: Path) -> bool:
+    """A pipe or a device such as /dev/stdout. It is written to, and never replaced."""
+    return path.exists() and not path.is_file()
+
+
+def followed(path: str) -> Path:
+    """The file that *path* leads to. A special file keeps its name, because it may have no other."""
+    named = Path(path)
+    return named if _is_special(named) else named.resolve()
+
+
 def choose_targets(out: str, url: str, *, wants_picture: bool) -> Targets:
     """The files for *out*, with links followed. Raises TargetError when text would land in a picture."""
-    named = Path(out) if out not in ("", "-") else None
-    # A pipe or a device such as /dev/stdout has no path of its own to follow.
-    special = named is not None and named.exists() and not named.is_file()
-    text = named if special or named is None else named.resolve()
-    if named and text and (_is_picture_name(named.name) or _is_picture_name(text.name)):
+    text = followed(out) if out not in ("", "-") else None
+    if text and (_is_picture_name(out) or _is_picture_name(text.name)):
         if not wants_picture:
             raise TargetError(f"{out} is a picture. Add screenshot to -f, or use another name")
-        return Targets(None, named.resolve())
+        return Targets(None, text)
     if not wants_picture:
         return Targets(text, None)
-    picture = Path(picture_name(url)).resolve()
+    picture = followed(picture_name(url))
     if text and (text == picture or (text.exists() and picture.exists() and text.samefile(picture))):
         raise TargetError(f"The picture goes to {picture_name(url)}, and that is the same file as {out}")
     return Targets(text, picture)
@@ -109,6 +117,9 @@ def write_text(target: Path, text: str) -> None:
 
 def replace_picture(target: Path, body: bytes) -> None:
     """Put a new picture in the place of the old one in one step. After a failure the old one is as it was."""
+    if _is_special(target):
+        target.write_bytes(body)
+        return
     old_mode = target.stat().st_mode & 0o777 if target.exists() else None
     if old_mode is not None and not os.access(target, os.W_OK):
         # Moving a file here needs no right to write the old one, so it is asked for.
