@@ -46,8 +46,20 @@ class TestSpread:
     def test_repeated_address_is_listed_once(self):
         assert len(spread_over_sites(urls("a", "a"))) == 1
 
+    def test_broken_address_does_not_lose_the_others(self):
+        found = [Candidate("https://[invalid"), *urls("a")]
+        assert [c.url for c in spread_over_sites(found)] == ["https://[invalid", "https://a.example/a"]
+
 
 class TestGather:
+    @pytest.mark.parametrize("reading", [{"passages": None}, ["not", "a", "mapping"], {"passages": "text"}])
+    async def test_malformed_page_does_not_lose_the_others(self, reading):
+        broken = page("https://a.example/a")
+        broken.data.metadata["reading"] = reading
+        sources, skipped = await gather(urls("a", "b"), reader(a=broken), 2)
+        assert [s.url[8] for s in sources] == ["b"]
+        assert skipped[0].url == "https://a.example/a"
+
     async def test_failed_page_is_named_and_replaced(self):
         fetch = reader(b=ScrapeResponse(success=False, error="HTTP 403"), c=RuntimeError("boom"))
         sources, skipped = await gather(urls("a", "b", "c", "d", "e"), fetch, 3)
@@ -92,6 +104,8 @@ async def ask(monkeypatch):
 
     async def scrape(request, req, config):
         asked["pages"].append(req)
+        if req.url == asked.get("broken"):
+            return ScrapeResponse(success=False, error="Invalid URL")
         return page(req.url)
 
     monkeypatch.setattr(evidence_router, "_do_search", search)
@@ -105,10 +119,45 @@ async def ask(monkeypatch):
             return response.json()
 
         run.asked = asked
+        run.client = client
         yield run
 
 
 class TestRoute:
+    async def _refused(self, ask, **body):
+        response = await ask.client.post("/v1/evidence", json={"query": "do cats purr", **body})
+        assert response.status_code == 422, response.text
+        assert "search" not in ask.asked
+        assert ask.asked["pages"] == []
+
+    async def test_empty_list_of_pages_is_refused_and_not_searched(self, ask):
+        await self._refused(ask, urls=[])
+
+    @pytest.mark.parametrize("query", ["", "   ", "\t", "\n \n"])
+    async def test_question_of_spaces_is_refused(self, ask, query):
+        await self._refused(ask, query=query)
+
+    @pytest.mark.parametrize("value", [True, False])
+    async def test_true_is_not_a_number_of_pages(self, ask, value):
+        await self._refused(ask, max_sources=value)
+
+    async def test_limit_below_the_given_pages_is_refused(self, ask):
+        await self._refused(ask, urls=[f"https://z.example/{n}" for n in range(3)], max_sources=2)
+
+    async def test_every_given_page_is_read(self, ask):
+        pages = [f"https://z{n}.example/z" for n in range(12)]
+        assert [s["url"] for s in (await ask(urls=pages))["sources"]] == pages
+
+    async def test_broken_search_result_is_named_and_the_rest_is_read(self, ask):
+        ask.asked["found"] = SearchResponse(
+            success=True,
+            data=[SearchResultItem(metadata={"url": u}) for u in ("https://[invalid", "https://a.example/a")],
+        )
+        ask.asked["broken"] = "https://[invalid"
+        answer = await ask()
+        assert [s["url"] for s in answer["sources"]] == ["https://a.example/a"]
+        assert [s["url"] for s in answer["skipped"]] == ["https://[invalid"]
+
     async def test_question_is_used_to_search_and_to_read(self, ask):
         answer = await ask(max_sources=2, chars_per_source=900)
         assert [s["url"] for s in answer["sources"]] == ["https://a.example/a", "https://b.example/b"]
@@ -136,3 +185,6 @@ class TestRoute:
             metadata=SearchMetadata(low_relevance=True),
         )
         assert (await ask())["low_relevance"] is True
+        ask.asked["broken"] = "https://a.example/a"
+        answer = await ask()
+        assert (answer["error_code"], answer["low_relevance"]) == ("no_evidence", True)

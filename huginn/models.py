@@ -6,9 +6,16 @@ Firecrawl-compatible interface with Huginn extensions.
 
 from datetime import datetime
 from enum import Enum
-from typing import Any, Dict, List, Literal, Optional, Union
+from typing import Annotated, Any, Dict, List, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
 # ─── Enums ───────────────────────────────────────────────────────────────────
 
@@ -49,6 +56,7 @@ class ErrorCode(str, Enum):
     SSL_ERROR = "ssl_error"
     INVALID_RESPONSE = "invalid_response"
     EMPTY_CONTENT = "empty_content"
+    PAGE_CHANGED = "page_changed"                 # offsets belong to an older text
     PARTIAL_FAILURE = "partial_failure"           # some URLs failed
     ALL_URLS_FAILED = "all_urls_failed"
 
@@ -171,6 +179,10 @@ class ScrapeOptions(BaseModel):
 
 # ─── Scrape Endpoint ──────────────────────────────────────────────────────────
 
+# A question of only spaces asks nothing, and would still start a search.
+Question = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1_000)]
+
+
 class ScrapeRequest(BaseModel):
     """POST /v1/scrape request body."""
 
@@ -251,18 +263,35 @@ class ScrapeRequest(BaseModel):
         le=500_000,
         description="Return at most this much markdown. metadata.reading says where the next part starts.",
     )
-    start_char: int = Field(0, ge=0, description="Start of the part to return, in characters.")
-    query: Optional[str] = Field(
-        None,
-        min_length=1,
-        max_length=1_000,
-        description="Return only the passages whose words fit this question. Uses max_chars, or 8000.",
+    # Strict, because JSON true would otherwise count as 1.
+    start_char: int = Field(
+        0, ge=0, strict=True, description="Start of the part to return, in characters. Not with query."
     )
+    page_version: Optional[str] = Field(
+        None,
+        description=(
+            "metadata.reading.page_version of the part before this one. When the page has changed "
+            "since, the answer is the error page_changed and no text."
+        ),
+    )
+    query: Optional[Question] = Field(
+        None,
+        description=(
+            "Return only the passages whose words fit this question. Uses max_chars, or 8000. "
+            "Not with start_char."
+        ),
+    )
+
+    @property
+    def reads_a_part(self) -> bool:
+        return bool(self.query or self.max_chars or self.start_char or self.page_version)
 
     @model_validator(mode="after")
     def _one_way_to_read(self) -> "ScrapeRequest":
         if self.query is not None and self.start_char:
             raise ValueError("Use start_char or query, not both")
+        if self.reads_a_part and OutputFormat.MARKDOWN not in self.formats:
+            raise ValueError("max_chars, start_char, page_version and query need the markdown format")
         return self
 
 
@@ -720,14 +749,26 @@ class ScheduleResponse(BaseModel):
 class EvidenceRequest(BaseModel):
     """POST /v1/evidence request body."""
 
-    query: str = Field(..., min_length=1, max_length=1_000, description="The question to find evidence for.")
+    query: Question = Field(..., description="The question to find evidence for.")
     urls: Optional[List[str]] = Field(
-        None, max_length=20, description="Read exactly these pages and do not search."
+        None,
+        min_length=1,
+        max_length=20,
+        description="Read each of these pages and do not search. max_sources is not used.",
     )
-    max_sources: int = Field(5, ge=1, le=10, description="How many readable pages to return.")
+    # Strict, because JSON true would otherwise count as 1.
+    max_sources: int = Field(
+        5, ge=1, le=10, strict=True, description="How many readable pages to return from a search."
+    )
     chars_per_source: int = Field(2_500, ge=500, le=20_000)
     timeout_per_page: int = Field(20_000, ge=1_000, le=120_000, description="Milliseconds.")
     engine: Literal["auto", "bing", "brave", "duckduckgo"] = "auto"
+
+    @model_validator(mode="after")
+    def _no_limit_below_the_urls(self) -> "EvidenceRequest":
+        if self.urls and "max_sources" in self.model_fields_set and len(set(self.urls)) > self.max_sources:
+            raise ValueError("Every page in urls is read. Send fewer urls, or leave out max_sources")
+        return self
 
 
 class EvidenceSource(BaseModel):
@@ -737,6 +778,9 @@ class EvidenceSource(BaseModel):
     title: str = ""
     text: str = Field(description='Quoted passages in page order, with "[...]" where text was left out.')
     passages: List[Dict[str, Any]] = Field(default_factory=list)
+    page_version: Optional[str] = Field(
+        None, description="Send it with a start_char from passages, to read on from the same text."
+    )
     cached: bool = False
 
 

@@ -18,9 +18,9 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
 import time
 from typing import Any, Dict, Optional
-from urllib.parse import urlsplit, urlunsplit
 
 from .models import ScrapeData
 
@@ -133,13 +133,20 @@ async def get_response_cache() -> AsyncTTLCache:
     return _response_cache
 
 
+_ADDRESS = re.compile(r"([^:/?#]+://)([^/?#]*@)?([^/?#]*)(.*)", re.DOTALL)
+
+
 def _cache_url(url: str) -> str:
-    """Lower-case the scheme and host only. /Abc and /abc are two pages."""
-    try:
-        parts = urlsplit(url.strip())
-    except ValueError:
-        return url  # The scraper refuses it and says why.
-    return urlunsplit(parts._replace(scheme=parts.scheme.lower(), netloc=parts.netloc.lower()))
+    """Lower-case the scheme and host only. Everything else can name another page.
+
+    It works on the text, because taking an address apart and joining it again
+    drops an empty "?" and "#".
+    """
+    match = _ADDRESS.fullmatch(url.strip())
+    if not match:
+        return url
+    scheme, user, host, rest = match.groups(default="")
+    return f"{scheme.lower()}{user}{host.lower()}{rest}"
 
 
 def make_cache_key(url: str, formats: tuple, extra: Optional[dict] = None) -> str:

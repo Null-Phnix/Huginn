@@ -147,16 +147,16 @@ SEARCH_ENGINE_HEALTH = SearchEngineHealthRegistry()
 _FITTING_SHARE = 0.3
 
 
-def results_fit(query: str, results: List[Dict[str, Any]]) -> bool:
-    """False when an engine answered some other question.
+def fitting_share(query: str, results: List[Dict[str, Any]]) -> float:
+    """Share of the results that hold a fair part of the question's words, 0 to 1.
 
     An engine that distrusts a visitor can return a full page of results for
     one word of the question, and they look like a success. A question of one
-    word cannot be judged, so it passes.
+    word cannot be judged, so everything fits it.
     """
     words = content_words(query)
-    if len(words) < 2:
-        return True
+    if len(words) < 2 or not results:
+        return 1.0
     needed = max(2, math.ceil(len(words) / 3))
     fitting = sum(
         1
@@ -164,7 +164,7 @@ def results_fit(query: str, results: List[Dict[str, Any]]) -> bool:
         if len(words & content_words(" ".join(result.get(k) or "" for k in ("title", "snippet", "link"))))
         >= needed
     )
-    return fitting >= _FITTING_SHARE * len(results)
+    return fitting / len(results)
 
 
 class Searcher:
@@ -270,6 +270,7 @@ class Searcher:
         executed = 0
         found: Optional[Tuple[str, List[Dict]]] = None
         weak: Optional[Tuple[str, List[Dict]]] = None
+        weak_share = -1.0
         for name in ordered:
             executed += 1
             started = time.monotonic()
@@ -316,7 +317,8 @@ class Searcher:
                 continue
 
             self._report_proxy_success()
-            fits = results_fit(query, results)
+            share = fitting_share(query, results)
+            fits = share >= _FITTING_SHARE
             if fits:
                 self.health_registry.record_success(name, latency_ms)
             else:
@@ -336,7 +338,9 @@ class Searcher:
             )
             if not fits:
                 logger.warning("StarSearch->%s results do not fit the question", name)
-                weak = weak or (name, results)
+                # On a tie the engine asked first, the healthier one, stays.
+                if share > weak_share:
+                    weak, weak_share = (name, results), share
                 continue
             found = (name, results)
             break

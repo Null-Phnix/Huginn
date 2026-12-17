@@ -221,7 +221,7 @@ huginn config                   # Show current config
 | `/health/detailed`, `/v1/metrics` | GET | Authenticated egress, pool, and operation detail |
 | `/v1/search` | POST | Browser-rendered keyless search |
 | `/v1/search/engines` | GET | Live Bing/Brave health scores and circuit state |
-| `/v1/scrape` | POST | Scrape one URL with formats/actions/screenshot. `max_chars` and `start_char` read a long page in parts; `query` returns only the passages that fit a question. PDFs are read as text |
+| `/v1/scrape` | POST | Scrape one URL with formats/actions/screenshot. `max_chars` and `start_char` read a long page in parts, and `page_version` from the last part makes sure the page is still the same; `query` returns only the passages that fit a question. PDFs are read as text |
 | `/v1/crawl` | POST | Start a durable crawl job |
 | `/v1/crawl/{id}` | GET/DELETE | Poll or delete a crawl job |
 | `/v1/extract` | POST | Start structured extraction |

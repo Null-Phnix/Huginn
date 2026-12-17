@@ -28,10 +28,11 @@ def create_evidence_router(config: HuginnConfig, verify_api_key) -> APIRouter:
     async def evidence(request: Request, req: EvidenceRequest, auth=Depends(verify_api_key)):
         """Search, read the best pages, and return only the passages that fit.
 
-        With *urls*, those pages are read and nothing is searched or replaced.
+        With *urls*, each of those pages is read and nothing is searched or
+        replaced, so ``max_sources`` applies to a search only.
         No model is used, so the text is always quoted from the page.
         """
-        if req.urls:
+        if req.urls is not None:
             wanted = len(req.urls)
             low_relevance = False
             candidates = [Candidate(url) for url in dict.fromkeys(req.urls)]
@@ -73,6 +74,7 @@ def create_evidence_router(config: HuginnConfig, verify_api_key) -> APIRouter:
                 skipped=skipped,
                 error="None of the pages gave evidence for this question",
                 error_code="no_evidence",
+                low_relevance=low_relevance,
             )
         return EvidenceResponse(
             success=True, query=req.query, sources=sources, skipped=skipped, low_relevance=low_relevance

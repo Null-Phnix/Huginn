@@ -30,7 +30,10 @@ class Candidate:
 
 
 def _site(url: str) -> str:
-    return (urlsplit(url).hostname or "").removeprefix("www.")
+    try:
+        return (urlsplit(url).hostname or "").removeprefix("www.")
+    except ValueError:
+        return url  # A broken address. Reading it fails, and says so.
 
 
 def spread_over_sites(candidates: list[Candidate]) -> list[Candidate]:
@@ -45,23 +48,28 @@ def spread_over_sites(candidates: list[Candidate]) -> list[Candidate]:
     return list(kept.values())
 
 
-async def _read(candidate: Candidate, fetch: Fetch) -> EvidenceSource | SkippedSource:
-    try:
-        response = await fetch(candidate.url)
-    except Exception as exc:  # One bad page must not lose the others.
-        return SkippedSource(url=candidate.url, reason=f"{type(exc).__name__}: {exc}")
+def _as_source(candidate: Candidate, response: ScrapeResponse) -> EvidenceSource | SkippedSource:
     if not response.success or response.data is None:
         return SkippedSource(url=candidate.url, reason=response.error or "The page gave no content")
     metadata: dict[str, Any] = response.data.metadata or {}
     if not response.data.markdown:
         return SkippedSource(url=candidate.url, reason="No passage on the page fits the question")
+    reading = metadata.get("reading") or {}
     return EvidenceSource(
         url=metadata.get("url") or candidate.url,
         title=metadata.get("title") or candidate.title,
         text=response.data.markdown,
-        passages=(metadata.get("reading") or {}).get("passages", []),
+        passages=reading.get("passages", []),
+        page_version=reading.get("page_version"),
         cached=response.cached,
     )
+
+
+async def _read(candidate: Candidate, fetch: Fetch) -> EvidenceSource | SkippedSource:
+    try:
+        return _as_source(candidate, await fetch(candidate.url))
+    except Exception as exc:  # One bad page must not lose the others.
+        return SkippedSource(url=candidate.url, reason=f"{type(exc).__name__}: {exc}")
 
 
 async def gather(

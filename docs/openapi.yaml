@@ -80,7 +80,9 @@ paths:
 
         ``open`` lists the domains currently refusing requests, each with
 
-        ``retry_after_seconds`` until the next probe is allowed.'
+        ``retry_after_seconds`` until the next probe is allowed. A half-open
+
+        domain is in it only while its probe is in flight.'
       operationId: list_circuit_breakers_v1_circuit_breakers_get
       parameters:
       - name: authorization
@@ -121,10 +123,11 @@ paths:
           - type: 'null'
           title: Authorization
       requestBody:
+        required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/Body_reset_circuit_breakers_v1_circuit_breakers_reset_post'
+              $ref: '#/components/schemas/CircuitResetRequest'
       responses:
         '200':
           description: Successful Response
@@ -570,7 +573,9 @@ paths:
         fit.
 
 
-        With *urls*, those pages are read and nothing is searched or replaced.
+        With *urls*, each of those pages is read and nothing is searched or
+
+        replaced, so ``max_sources`` applies to a search only.
 
         No model is used, so the text is always quoted from the page.'
       operationId: evidence_v1_evidence_post
@@ -2243,16 +2248,6 @@ components:
       - hover
       - wait_for_selector
       title: ActionType
-    Body_reset_circuit_breakers_v1_circuit_breakers_reset_post:
-      properties:
-        domain:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Domain
-          description: Host to reset, e.g. www.example.com. Omit to reset every domain.
-      type: object
-      title: Body_reset_circuit_breakers_v1_circuit_breakers_reset_post
     BrowserCommand:
       type: string
       enum:
@@ -2877,6 +2872,19 @@ components:
       - human_level
       - egress
       title: BrowserSessionResponse
+    CircuitResetRequest:
+      properties:
+        domain:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Domain
+          description: Host to reset, e.g. www.example.com. Omit to reset every domain.
+      additionalProperties: false
+      type: object
+      title: CircuitResetRequest
+      description: 'An unknown or empty field is refused: read as "no domain", it
+        would reset every host.'
     CrawlGraph:
       properties:
         nodes:
@@ -3204,6 +3212,7 @@ components:
       - ssl_error
       - invalid_response
       - empty_content
+      - page_changed
       - partial_failure
       - all_urls_failed
       - job_not_found
@@ -3229,15 +3238,17 @@ components:
               type: string
             type: array
             maxItems: 20
+            minItems: 1
           - type: 'null'
           title: Urls
-          description: Read exactly these pages and do not search.
+          description: Read each of these pages and do not search. max_sources is
+            not used.
         max_sources:
           type: integer
           maximum: 10.0
           minimum: 1.0
           title: Max Sources
-          description: How many readable pages to return.
+          description: How many readable pages to return from a search.
           default: 5
         chars_per_source:
           type: integer
@@ -3325,6 +3336,13 @@ components:
             type: object
           type: array
           title: Passages
+        page_version:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Page Version
+          description: Send it with a start_char from passages, to read on from the
+            same text.
         cached:
           type: boolean
           title: Cached
@@ -4242,8 +4260,16 @@ components:
           type: integer
           minimum: 0.0
           title: Start Char
-          description: Start of the part to return, in characters.
+          description: Start of the part to return, in characters. Not with query.
           default: 0
+        page_version:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Page Version
+          description: metadata.reading.page_version of the part before this one.
+            When the page has changed since, the answer is the error page_changed
+            and no text.
         query:
           anyOf:
           - type: string
@@ -4252,7 +4278,7 @@ components:
           - type: 'null'
           title: Query
           description: Return only the passages whose words fit this question. Uses
-            max_chars, or 8000.
+            max_chars, or 8000. Not with start_char.
       type: object
       required:
       - url

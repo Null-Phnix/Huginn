@@ -3,14 +3,14 @@
 import asyncio
 import logging
 import time
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from ..config import HuginnConfig
 from ..models import ErrorCode, OutputFormat, ScrapeData, ScrapeRequest, ScrapeResponse
 from ..proxy import ProxyUnavailable
-from ..reading import read_part, read_relevant
+from ..reading import page_version, read_part, read_relevant
 from ..scraper import Scraper
 from ..state import get_state, limiter
 from ..utils import (
@@ -33,24 +33,54 @@ def _cache_context(req: ScrapeRequest, egress_identity: Optional[dict] = None) -
     payload.pop("url", None)
     payload.pop("formats", None)
     # Parts are cut from the cached page, so every part shares one entry.
-    for field in ("max_chars", "start_char", "query"):
+    for field in ("max_chars", "start_char", "page_version", "query"):
         payload.pop(field, None)
     payload["_egress"] = egress_identity or {"mode": "direct"}
     payload["_egress_contract"] = EGRESS_CACHE_CONTRACT
     return payload
 
 
+class PageChangedError(ValueError):
+    """The page is not the one the caller's offsets belong to."""
+
+
 def _read_as_asked(req: ScrapeRequest, data: ScrapeData) -> ScrapeData:
     """Cut the markdown to the part or the passages the caller asked for."""
-    if not data.markdown or not (req.query or req.max_chars or req.start_char):
+    if not req.reads_a_part:
         return data
+    page = data.markdown or ""
+    version = page_version(page)
+    if req.page_version and req.page_version != version:
+        raise PageChangedError(
+            "The page changed after the part before this one, so start_char points somewhere else. "
+            "Read it again from the start."
+        )
     if req.query:
-        text, info = read_relevant(data.markdown, req.query, req.max_chars or DEFAULT_QUERY_CHARS)
+        text, info = read_relevant(page, req.query, req.max_chars or DEFAULT_QUERY_CHARS)
     else:
-        text, info = read_part(data.markdown, req.start_char, req.max_chars or len(data.markdown))
+        text, info = read_part(page, req.start_char, req.max_chars or len(page))
+    info["page_version"] = version
     return data.model_copy(
         update={"markdown": text, "metadata": {**(data.metadata or {}), "reading": info}}
     )
+
+
+async def _page_response(
+    req: ScrapeRequest, data: ScrapeData, warnings: Optional[list[str]] = None, **fields: Any
+) -> ScrapeResponse:
+    """Answer with a page that was read, cut as asked."""
+    warnings = list(warnings or [])
+    if req.start_char and not req.page_version:
+        warnings.append(
+            "start_char was sent without page_version, so a change of the page since the last part "
+            "would not be noticed."
+        )
+    try:
+        # A long page takes a moment to search, so other requests get the loop meanwhile.
+        part = await asyncio.to_thread(_read_as_asked, req, data)
+    except PageChangedError as exc:
+        return ScrapeResponse(success=False, error=str(exc), error_code=ErrorCode.PAGE_CHANGED)
+    return ScrapeResponse(success=True, data=part, warnings=warnings, **fields)
 
 
 def _is_cacheable(req: ScrapeRequest) -> bool:
@@ -109,7 +139,7 @@ async def _do_scrape(request: Request, req: ScrapeRequest, config: HuginnConfig)
                 url=req.url, method="scrape", status="cache_hit",
                 request=req.model_dump(exclude_none=True),
             )
-        return ScrapeResponse(success=True, data=_read_as_asked(req, cached), cached=True)
+        return await _page_response(req, cached, cached=True)
 
     scraper = Scraper(state.browser, cb)
     proxy_lease = None
@@ -182,12 +212,7 @@ async def _do_scrape(request: Request, req: ScrapeRequest, config: HuginnConfig)
                 "The Firecrawl proxy mode does not create managed egress; Huginn used the "
                 f"server proxy provider mode={proxy_provider.mode}."
             )
-        return ScrapeResponse(
-            success=True,
-            data=_read_as_asked(req, data),
-            summary=summary,
-            warnings=warnings,
-        )
+        return await _page_response(req, data, warnings, summary=summary)
     except CBCircuitOpen:
         _replay_status = "blocked"
         _replay_error = "circuit_open"

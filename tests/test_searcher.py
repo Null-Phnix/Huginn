@@ -9,7 +9,7 @@ from huginn.proxy import ProxyEndpoint, StaticProxyProvider
 from huginn.searcher import (
     SearchEngineHealthRegistry,
     Searcher,
-    results_fit,
+    fitting_share,
 )
 
 
@@ -504,23 +504,21 @@ GOOD = [{"title": "Melatonin and sleep onset", "link": "https://journal.example/
 
 class TestResultsFit:
     @pytest.mark.parametrize(
-        ("query", "results", "fits"),
+        ("query", "results", "share"),
         [
-            (QUESTION, GOOD, True),
-            (QUESTION, JUNK, False),
-            (QUESTION, GOOD + JUNK, False),
-            (QUESTION, GOOD * 2 + JUNK, False),
-            (QUESTION, GOOD * 3 + JUNK, True),
-            ("prometheus", JUNK, True),
-            ("what is the", JUNK, True),
+            (QUESTION, GOOD, 1),
+            (QUESTION, JUNK, 0),
+            (QUESTION, GOOD * 5 + JUNK, 0.5),
+            ("prometheus", JUNK, 1),
+            ("what is the", JUNK, 1),
         ],
     )
-    def test_results_must_share_the_question_words(self, query, results, fits):
-        assert results_fit(query, results) is fits
+    def test_results_must_share_the_question_words(self, query, results, share):
+        assert fitting_share(query, results) == share
 
     def test_one_shared_word_is_not_enough(self):
         python = [{"title": "Python (snake)", "link": "https://wiki.example/Python", "snippet": "A genus."}]
-        assert not results_fit("python timeout", python)
+        assert fitting_share("python timeout", python) == 0
 
 
 async def _search(monkeypatch, answers, **kwargs):
@@ -540,11 +538,32 @@ async def test_engine_that_answers_another_question_is_passed_over(monkeypatch):
     assert searcher.last_metadata.low_relevance is False
 
 
+@pytest.mark.parametrize(("good", "low"), [(1, True), (2, True), (3, False)])
+async def test_three_fitting_results_in_ten_are_enough(monkeypatch, good, low):
+    answers = {"duckduckgo": GOOD * good + JUNK, "bing": [], "brave": []}
+    searcher, _ = await _search(monkeypatch, answers)
+    assert searcher.last_metadata.low_relevance is low
+
+
+@pytest.mark.parametrize("better", ["bing", "brave"])
+async def test_best_of_the_poor_results_is_kept(monkeypatch, better):
+    answers = {"duckduckgo": JUNK, "bing": JUNK, "brave": JUNK, better: GOOD * 2 + JUNK}
+    searcher, results = await _search(monkeypatch, answers)
+    assert results[0].metadata["engine"] == better
+    assert searcher.last_metadata.low_relevance is True
+
+
 async def test_poor_results_are_marked_when_there_is_nothing_better(monkeypatch):
     searcher, results = await _search(monkeypatch, {"duckduckgo": JUNK, "bing": JUNK, "brave": []})
     assert results[0].metadata["engine"] == "duckduckgo"
     assert searcher.last_metadata.selected_engine == "duckduckgo"
     assert searcher.last_metadata.low_relevance is True
+
+
+def test_broken_address_does_not_lose_the_other_results():
+    card = '<div class="snippet" data-type="web"><a class="l1" href="{}"><div class="title">T</div></a></div>'
+    html = card.format("https://[broken") + card.format("https://example.com/a")
+    assert [r["link"] for r in starsearch_scrape._parse_brave_serp(html, 5)] == ["https://example.com/a"]
 
 
 def test_brave_result_hidden_behind_its_redirect_is_dropped():

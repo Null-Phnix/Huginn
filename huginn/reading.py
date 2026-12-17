@@ -6,23 +6,29 @@ the cache. Positions are character offsets into the full markdown.
 
 from __future__ import annotations
 
+import hashlib
 import math
 import re
 from collections import Counter
 from dataclasses import dataclass
 from typing import Any
 
-_HEADING = re.compile(r"^(#{1,6})[ \t]+(.+?)[ \t]*$", re.MULTILINE)
+# The start of a line that opens or closes a code block, or is a heading.
+_MARKED_LINE = re.compile(r"^ {0,3}(`{3,}|~{3,}|#{1,6}(?=[ \t]))(.*)", re.MULTILINE)
 _WORD = re.compile(r"\w+")
-_FENCE = re.compile(r"^(```|~~~)", re.MULTILINE)
+# A heading is repeated with every passage under it, so a huge one is cut.
+_HEADING_CHARS = 200
 _OUTLINE_MAX = 60
 _PASSAGE_CHARS = 900
+_GAP = "\n\n[...]\n\n"
 # Okapi BM25 with its usual constants.
 _K1, _B = 1.5, 0.75
 # Too common to say which passage answers a question.
 _STOP_WORDS = frozenset(
     "a an and are as at be by can do does for from how i if in is it its of on or "
-    "that the this to was what when where which who why will with you".split()
+    "that the this to was what when where which who why will with you "
+    # What is left of "what's" and "don't".
+    "s t".split()
 )
 
 
@@ -31,16 +37,29 @@ class _Passage:
     start: int
     end: int
     heading: str
+    section: int  # Where its section starts. Two sections can share a heading.
+
+
+def page_version(markdown: str) -> str:
+    """A short name for this exact text. Offsets are only good within one version."""
+    return hashlib.sha256(markdown.encode("utf-8", "surrogatepass")).hexdigest()[:16]
 
 
 def _headings(markdown: str) -> list[tuple[int, int, str]]:
     """(offset, level, text) of each heading. A "#" line inside a code block is not one."""
-    fences = [match.start() for match in _FENCE.finditer(markdown)]
     found = []
-    for match in _HEADING.finditer(markdown):
-        fences_before = sum(1 for fence in fences if fence < match.start())
-        if fences_before % 2 == 0:
-            found.append((match.start(), len(match[1]), match[2]))
+    fence = ""  # What opened the code block we are in.
+    for match in _MARKED_LINE.finditer(markdown):
+        mark, rest = match[1], match[2].strip()
+        if fence:
+            # Only a run of the same character, at least as long and alone, closes it.
+            if mark.startswith(fence) and not rest:
+                fence = ""
+        elif mark[0] == "#":
+            if rest:
+                found.append((match.start(), len(mark), rest[:_HEADING_CHARS]))
+        elif mark[0] == "~" or "`" not in rest:
+            fence = mark
     return found
 
 
@@ -80,8 +99,8 @@ def read_part(markdown: str, start: int, max_chars: int) -> tuple[str, dict[str,
     return markdown[start:end], info
 
 
-def _passages(markdown: str) -> list[_Passage]:
-    """Split at headings, then into runs of whole paragraphs."""
+def _passages(markdown: str, size: int) -> list[_Passage]:
+    """Split at headings, then into runs of whole paragraphs of at most *size*."""
     headings = _headings(markdown)
     bounds = [0, *(offset for offset, _, _ in headings), len(markdown)]
     titles = ["", *(text for _, _, text in headings)]
@@ -89,25 +108,25 @@ def _passages(markdown: str) -> list[_Passage]:
     for title, section_start, section_end in zip(titles, bounds, bounds[1:]):
         start = section_start
         while start < section_end:
-            end = min(_part_end(markdown, start, _PASSAGE_CHARS), section_end)
+            end = min(_part_end(markdown, start, size), section_end)
             if markdown[start:end].strip():
-                passages.append(_Passage(start, end, title))
+                passages.append(_Passage(start, end, title, section_start))
             start = end
     return passages
 
 
+def _stem(word: str) -> str:
+    """Remove a plural "s", so "task" finds "tasks"."""
+    return word[:-1] if len(word) > 3 and word.endswith("s") and not word.endswith("ss") else word
+
+
 def _words(text: str) -> list[str]:
-    """Lower-case words, with a plural "s" removed so "task" finds "tasks"."""
-    words = (word.lower() for word in _WORD.findall(text))
-    return [
-        word[:-1] if len(word) > 3 and word.endswith("s") and not word.endswith("ss") else word
-        for word in words
-    ]
+    return [_stem(word) for word in _WORD.findall(text.lower())]
 
 
 def content_words(text: str) -> set[str]:
     """The words of a question that say what it is about."""
-    return {word for word in _words(text) if word not in _STOP_WORDS}
+    return {_stem(word) for word in _WORD.findall(text.lower()) if word not in _STOP_WORDS}
 
 
 def _scores(passages: list[_Passage], markdown: str, query: str) -> list[float]:
@@ -131,37 +150,51 @@ def _scores(passages: list[_Passage], markdown: str, query: str) -> list[float]:
     ]
 
 
+def _choose(passages: list[_Passage], scores: list[float], max_chars: int) -> list[_Passage]:
+    """The best passages whose text, with a gap mark between pieces, fits *max_chars*."""
+    starts: set[int] = set()
+    ends: set[int] = set()
+    chosen = []
+    room = max_chars + len(_GAP)  # The first piece needs no gap before it.
+    for index in sorted(range(len(passages)), key=lambda index: -scores[index]):
+        if scores[index] <= 0:
+            break
+        passage = passages[index]
+        joins = (passage.start in ends) + (passage.end in starts)
+        cost = passage.end - passage.start + len(_GAP) * (1 - joins)
+        if cost <= room:
+            room -= cost
+            starts.add(passage.start)
+            ends.add(passage.end)
+            chosen.append(passage)
+    return sorted(chosen, key=lambda passage: passage.start)
+
+
 def read_relevant(markdown: str, query: str, max_chars: int) -> tuple[str, dict[str, Any]]:
     """The passages that fit *query* best, in page order, within *max_chars*.
 
     Words are matched, not meaning. When no word matches, the text is empty and
     the outline is given, so the caller can pick a part or ask in other words.
+    Each range in ``passages`` is the exact place of its text on the page.
     """
-    passages = _passages(markdown)
+    # No passage is larger than the budget, so the best one always fits.
+    passages = _passages(markdown, min(_PASSAGE_CHARS, max_chars))
     scores = _scores(passages, markdown, query) if passages else []
-    ranked = sorted(range(len(passages)), key=lambda index: -scores[index])
-    chosen: list[int] = []
-    room = max_chars
-    for index in ranked:
-        size = passages[index].end - passages[index].start
-        if scores[index] <= 0:
-            break
-        if size <= room:
-            chosen.append(index)
-            room -= size
     pieces: list[str] = []
     ranges: list[dict[str, Any]] = []
-    for index in sorted(chosen):
-        passage = passages[index]
-        if ranges and ranges[-1]["end_char"] == passage.start:
-            ranges[-1]["end_char"] = passage.end
-            pieces[-1] += markdown[passage.start : passage.end]
-            continue
-        ranges.append(
-            {"start_char": passage.start, "end_char": passage.end, "heading": passage.heading}
-        )
+    last = None
+    for passage in _choose(passages, scores, max_chars):
+        if last and passage.start != last.end:
+            pieces.append(_GAP)
         pieces.append(markdown[passage.start : passage.end])
+        if last and passage.start == last.end and passage.section == last.section:
+            ranges[-1]["end_char"] = passage.end
+        else:
+            ranges.append(
+                {"start_char": passage.start, "end_char": passage.end, "heading": passage.heading}
+            )
+        last = passage
     info: dict[str, Any] = {"total_chars": len(markdown), "query": query, "passages": ranges}
     if not ranges:
         info["outline"] = outline(markdown)
-    return "\n\n[...]\n\n".join(piece.strip() for piece in pieces), info
+    return "".join(pieces), info
