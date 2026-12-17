@@ -16,7 +16,6 @@ Usage:
 """
 
 import asyncio
-import contextlib
 import csv
 import json
 import platform
@@ -198,11 +197,11 @@ async def _i_scrape():
 async def _do_scrape(url: str, fmt: str, out: str, outfmt: str = "json"):
     from .models import OutputFormat, ScrapeData
     from .scrape_files import (
-        is_picture_target,
+        choose_targets,
         picture_bytes,
-        picture_name,
-        replacement,
+        replace_picture,
         scrape_problem,
+        write_text,
     )
     from .scraper import Scraper
     from .web_address import own_words, without_credentials
@@ -223,9 +222,11 @@ async def _do_scrape(url: str, fmt: str, out: str, outfmt: str = "json"):
         if unknown or not parts:
             raise click.BadParameter(f"unknown format(s): {', '.join(unknown) or fmt}", param_hint="'-f'")
         formats = [fmt_map[p] for p in parts]
-    into_picture = is_picture_target(out)
-    if into_picture and OutputFormat.SCREENSHOT not in formats:
-        err_console.print(f"[red]Error: {out} is a name for a picture. Add screenshot to -f, or use another name.[/red]")
+    wants_picture = OutputFormat.SCREENSHOT in formats
+    try:
+        targets = choose_targets(out, url, wants_picture=wants_picture)
+    except (ValueError, OSError, RuntimeError) as exc:  # TargetError, or a path that cannot be followed.
+        err_console.print(f"[red]Error: {exc}.[/red]")
         return 1
 
     browser = None
@@ -243,30 +244,26 @@ async def _do_scrape(url: str, fmt: str, out: str, outfmt: str = "json"):
                 data = ScrapeData(metadata={"url": without_credentials(url), "error": error})
 
         # Everything is decided here, before anything is written.
-        wants_picture = OutputFormat.SCREENSHOT in formats
-        problem = scrape_problem(data, formats, needs_picture=into_picture)
-        picture = picture_bytes(data.screenshot) if wants_picture and not problem else None
+        picture = picture_bytes(data.screenshot) if wants_picture else None
+        # When -o names the picture, nothing else will do.
+        named = targets.text is None and out not in ("", "-")
+        problem = scrape_problem(data, formats, picture, needs_picture=named)
         # The picture gets a file of its own, and that file never gets text.
         data.screenshot = None
         if problem:
             data.metadata = {**(data.metadata or {}), "error": problem}
         text = _serialize(data.model_dump(exclude_none=True), outfmt)
 
-        with contextlib.ExitStack() as files:
-            # Both files are ready before either takes its place, and the text goes
-            # first. So the picture changes only when all the rest worked.
-            if picture:
-                picture_path = out if into_picture else picture_name(url)
-                files.enter_context(replacement(picture_path, picture))
-            if out in ("", "-") or into_picture:
-                _write_text(text, "", outfmt)
-            else:
-                files.enter_context(replacement(out, text.encode("utf-8")))
-        if not into_picture and out not in ("", "-"):
-            console.print(f"[green]Wrote {Path(out).resolve()}[/green]")
-        if picture:
+        # The text goes first, so the picture changes only when all the rest worked.
+        if targets.text:
+            write_text(targets.text, text)
+            console.print(f"[green]Wrote {targets.text}[/green]")
+        else:
+            _write_text(text, "", outfmt)
+        if picture and targets.picture and not problem:
+            replace_picture(targets.picture, picture)
             # Standard output belongs to the result, which a program may read.
-            err_console.print(f"[green]Wrote screenshot {Path(picture_path).resolve()}[/green]")
+            err_console.print(f"[green]Wrote screenshot {targets.picture}[/green]")
         if problem:
             err_console.print(f"[red]Error: {problem}[/red]")
             return 1
@@ -742,9 +739,10 @@ def screenshot_cmd(url, output, full_page):
 
 async def _do_screenshot(url: str, out: str, full_page: bool = True):
     from .models import OutputFormat
-    from .scrape_files import picture_bytes, picture_name, replacement, scrape_problem
+    from .scrape_files import picture_bytes, picture_name, replace_picture, scrape_problem
     browser = None
     try:
+        target = Path(out or picture_name(url)).resolve()
         with Progress(SpinnerColumn(), TextColumn("[bold cyan]Capturing..."),
                       console=console) as p:
             p.add_task("screenshot")
@@ -753,15 +751,13 @@ async def _do_screenshot(url: str, out: str, full_page: bool = True):
             scraper = Scraper(browser)
             data = await scraper.scrape(url=url, formats=[OutputFormat.SCREENSHOT])
 
-        problem = scrape_problem(data, [OutputFormat.SCREENSHOT], needs_picture=True)
         picture = picture_bytes(data.screenshot)
+        problem = scrape_problem(data, [OutputFormat.SCREENSHOT], picture, needs_picture=True)
         if problem or not picture:
             console.print(f"[red]Screenshot failed: {problem}[/red]")
             return 1
-        out = out or picture_name(url)
-        with replacement(out, picture):
-            pass
-        console.print(f"[green]Wrote {Path(out).resolve()}[/green]")
+        replace_picture(target, picture)
+        console.print(f"[green]Wrote {target}[/green]")
         return 0
     except Exception as e:
         console.print(f"[red]Error: {e}[/red]")
