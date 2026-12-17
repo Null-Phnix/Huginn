@@ -501,6 +501,11 @@ QUESTION = "Does melatonin improve sleep onset latency in adults"
 JUNK = [{"title": "DOES definition", "link": "https://dictionary.example/does", "snippet": "Does is a verb."}] * 5
 GOOD = [{"title": "Melatonin and sleep onset", "link": "https://journal.example/1", "snippet": "Adults slept."}]
 
+GOOD_PAGE = (
+    '<li class="b_algo"><h2><a href="https://journal.example/1">Melatonin and sleep onset</a></h2>'
+    "<p>Adults slept.</p></li>"
+)
+
 
 class TestResultsFit:
     @pytest.mark.parametrize(
@@ -558,6 +563,34 @@ async def test_poor_results_are_marked_when_there_is_nothing_better(monkeypatch)
     assert results[0].metadata["engine"] == "duckduckgo"
     assert searcher.last_metadata.selected_engine == "duckduckgo"
     assert searcher.last_metadata.low_relevance is True
+
+
+async def test_bot_check_of_an_engine_is_named_and_not_asked_again(monkeypatch):
+    asked = []
+
+    async def fetch(addr, url, **_):
+        asked.append(url)
+        page = GOOD_PAGE if "bing" in url else "<body>Unfortunately, bots use DuckDuckGo too.</body>"
+        return page, None, {}
+
+    monkeypatch.setenv("HUGINN_STARSEARCH_TCP", "127.0.0.1:1")
+    monkeypatch.setattr(starsearch_scrape, "_fetch_page", fetch)
+    searcher = Searcher(browser=None, health_registry=SearchEngineHealthRegistry())
+    results = await searcher.search(QUESTION, scrape_results=False)
+    assert results[0].metadata["engine"] == "bing"
+    assert searcher.last_metadata.attempts[0].error.code == "captcha_detected"
+    assert len([url for url in asked if "duckduckgo" in url]) == 1
+
+
+async def test_page_with_no_results_is_still_only_empty(monkeypatch):
+    async def fetch(addr, url, **_):
+        return "<body>No results found for your words.</body>", None, {}
+
+    monkeypatch.setenv("HUGINN_STARSEARCH_TCP", "127.0.0.1:1")
+    monkeypatch.setattr(starsearch_scrape, "_fetch_page", fetch)
+    searcher = Searcher(browser=None, health_registry=SearchEngineHealthRegistry())
+    await searcher.search(QUESTION, scrape_results=False)
+    assert searcher.last_metadata.attempts[0].error.code == "empty_results"
 
 
 def test_broken_address_does_not_lose_the_other_results():

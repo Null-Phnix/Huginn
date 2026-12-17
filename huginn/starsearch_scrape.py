@@ -80,6 +80,10 @@ class StarSearchProtocolError(RuntimeError):
     """The daemon answered, but not in a shape that says what happened."""
 
 
+class SearchBlockedError(RuntimeError):
+    """A search engine answered with a bot check. It is reported, and not asked again."""
+
+
 def _http_status(value: Any) -> Optional[int]:
     """Check a reported HTTP status. None means the browser did not know it.
 
@@ -978,6 +982,7 @@ async def search_web(
     The engine URL is explicit and never substituted. Transport/navigation
     failures are raised after bounded retries so Huginn can distinguish an
     unhealthy engine from a valid empty result set and update its circuit.
+    A bot check is raised at once as SearchBlockedError.
     """
     config = STARSEARCH_SEARCH_ENGINES.get(engine)
     if config is None:
@@ -992,7 +997,12 @@ async def search_web(
             html, _, egress = await _fetch_page(addr, url, proxy=proxy)
             if not html:
                 raise RuntimeError(f"{engine} returned an empty rendered document")
-            return [{**result, "_egress": egress} for result in config["parser"](html, limit)]
+            results = config["parser"](html, limit)
+            if not results and (wall := bot_wall(html, BeautifulSoup(html, "html.parser"))):
+                raise SearchBlockedError(f"{engine} answered with a bot check ({wall} captcha), not results")
+            return [{**result, "_egress": egress} for result in results]
+        except SearchBlockedError:
+            raise
         except Exception as exc:
             last_error = exc
             if attempt == retries - 1:

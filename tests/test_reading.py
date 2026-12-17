@@ -45,6 +45,22 @@ class TestParts:
     def test_part_ends_at_a_paragraph(self):
         assert read_part(GUIDE, 0, 45)[0].endswith("\n\n")
 
+    def test_sentence_is_not_cut_at_a_line_break_of_a_pdf(self):
+        page = "First one ends here. Payers must withhold 24% of such \npayments. This is called backup \nwithholding."
+        assert read_part("x" * 30 + page, 0, 90)[0].endswith("ends here. ")
+        assert read_part(page, 0, 85)[0].endswith("payments. ")
+
+    @pytest.mark.parametrize("end", [". ", ".\n", "? ", "! ", '." ', ".) "])
+    def test_kinds_of_sentence_end(self, end):
+        page = "word " * 10 + "last" + end + "Next words\nthat go on and on"
+        assert read_part(page, 0, 70)[0].endswith("last" + end)
+
+    @pytest.mark.parametrize("mark", ["- ", "* ", "| ", "2. ", "  - "])
+    def test_list_or_table_line_is_kept_whole(self, mark):
+        page = f"{mark}St. John has a long row\n" * 6
+        text, _ = read_part(page, 0, len(page) // 2 + 12)
+        assert text.endswith("row\n")
+
     def test_one_long_word_still_moves_forward(self):
         assert read_part("x" * 50, 0, 20)[1]["next_start_char"] == 20
 

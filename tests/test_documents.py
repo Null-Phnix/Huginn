@@ -3,8 +3,10 @@
 import asyncio
 import os
 import socket
-import threading
+import subprocess
+import sys
 import time
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import fitz
@@ -45,24 +47,24 @@ def pdf_bytes(*pages, title="", password=None):
 
 
 class TestReadPdf:
-    def test_each_page_has_its_own_heading(self):
-        pdf = read_pdf(pdf_bytes("Alpha", "Beta", title="Report"), "https://x.example/r.pdf")
+    async def test_each_page_has_its_own_heading(self):
+        pdf = await read_pdf(pdf_bytes("Alpha", "Beta", title="Report"), "https://x.example/r.pdf")
         assert pdf.markdown == "## Page 1\n\nAlpha\n\n## Page 2\n\nBeta"
         assert (pdf.title, pdf.page_count) == ("Report", 2)
 
-    def test_untitled_file_is_named_after_its_address(self):
-        assert read_pdf(pdf_bytes("A"), "https://x.example/my%20file.pdf").title == "my file.pdf"
+    async def test_untitled_file_is_named_after_its_address(self):
+        assert (await read_pdf(pdf_bytes("A"), "https://x.example/my%20file.pdf")).title == "my file.pdf"
 
-    def test_page_without_text_is_reported(self):
-        pdf = read_pdf(pdf_bytes("Alpha", "", "Gamma"), "https://x.example/r.pdf")
+    async def test_page_without_text_is_reported(self):
+        pdf = await read_pdf(pdf_bytes("Alpha", "", "Gamma"), "https://x.example/r.pdf")
         assert pdf.pages_without_text == [2]
         assert pdf.markdown == "## Page 1\n\nAlpha\n\n## Page 2\n\n[No text on this page]\n\n## Page 3\n\nGamma"
 
-    def test_links_are_listed_once(self):
+    async def test_links_are_listed_once(self):
         document = fitz.open(stream=pdf_bytes("Alpha", "Beta"))
         for page in document:
             page.insert_link({"kind": fitz.LINK_URI, "from": fitz.Rect(0, 0, 9, 9), "uri": "https://a.example/"})
-        assert read_pdf(document.tobytes(), "https://x.example/r.pdf").links == ["https://a.example/"]
+        assert (await read_pdf(document.tobytes(), "https://x.example/r.pdf")).links == ["https://a.example/"]
 
     @pytest.mark.parametrize(
         ("body", "reason"),
@@ -72,9 +74,9 @@ class TestReadPdf:
             (b"%PDF-1.7 nothing else", "damaged|no text"),
         ],
     )
-    def test_unreadable_pdf_says_why(self, body, reason):
+    async def test_unreadable_pdf_says_why(self, body, reason):
         with pytest.raises(DocumentError, match=reason):
-            read_pdf(body, "https://x.example/r.pdf")
+            await read_pdf(body, "https://x.example/r.pdf")
 
 
 class TestIsPdf:
@@ -94,41 +96,70 @@ class TestIsPdf:
         assert not FetchedFile("u", 200, body).is_pdf
 
 
-def _stop_the_process(body, url):
-    os._exit(1)
+@pytest.fixture
+def reader(monkeypatch, tmp_path):
+    """Put another program in the place of the PDF reader."""
+    def install(program):
+        path = tmp_path / "reader.py"
+        path.write_text(program)
+        monkeypatch.setattr(documents, "_READER", path)
 
-
-def _never_finish(body, url):
-    time.sleep(60)
-
-
-def _which_process(body, url):
-    time.sleep(0.2)
-    return os.getpid(), threading.active_count()
+    return install
 
 
 class TestReaderProcess:
-    async def test_pdfs_read_together_never_share_a_process(self, monkeypatch):
-        monkeypatch.setattr(documents, "read_pdf", _which_process)
-        seen = await asyncio.gather(*(documents._read_apart(b"", "u", 60) for _ in range(6)))
-        processes = {process for process, _ in seen}
-        assert os.getpid() not in processes
-        assert 1 <= len(processes) <= documents.MAX_READERS
-        assert {threads for _, threads in seen} == {1}
+    async def test_only_so_many_run_at_once(self, reader, tmp_path):
+        log = tmp_path / "log"
+        reader(
+            "import json, sys, time\n"
+            f"log = open({str(log)!r}, 'a', buffering=1)\n"
+            "print('start', file=log); time.sleep(0.2); print('end', file=log)\n"
+            "json.dump({'title': '', 'pages': ['x'], 'links': []}, sys.stdout)\n"
+        )
+        await asyncio.gather(*(read_pdf(b"", "u") for _ in range(6)))
+        running = peak = 0
+        for line in log.read_text().split():
+            running += 1 if line == "start" else -1
+            peak = max(peak, running)
+        assert (peak, running) == (documents.MAX_READERS, 0)
 
     async def test_real_pdfs_are_read_together(self, site):
         results = await asyncio.gather(*(fetch_pdf(f"{site}/r.pdf", allow_private=True) for _ in range(6)))
         assert [pdf.markdown for _, pdf in results] == ["## Page 1\n\nAlpha"] * 6
 
-    async def test_file_that_stops_the_reader_is_reported(self, monkeypatch):
-        monkeypatch.setattr(documents, "read_pdf", _stop_the_process)
+    async def test_file_that_stops_the_reader_is_reported(self, reader):
+        reader("import os; os.abort()")
         with pytest.raises(DocumentError, match="stopped"):
-            await documents._read_apart(b"", "u", 60)
+            await read_pdf(b"x" * 1_000_000, "u")
 
-    async def test_file_that_takes_too_long_is_reported(self, monkeypatch):
-        monkeypatch.setattr(documents, "read_pdf", _never_finish)
+    async def test_file_that_takes_too_long_is_stopped(self, reader, tmp_path):
+        reader(f"import os, time; open({str(tmp_path / 'pid')!r}, 'w').write(str(os.getpid())); time.sleep(60)")
+        began = time.monotonic()
         with pytest.raises(DocumentError, match="could not be read in"):
-            await documents._read_apart(b"", "u", 0.5)
+            await read_pdf(b"", "u", timeout=2)
+        assert time.monotonic() - began < 20
+        with pytest.raises(ProcessLookupError):
+            os.kill(int((tmp_path / "pid").read_text()), 0)
+
+    def test_using_huginn_loads_no_pdf_library_and_runs_the_script_once(self, tmp_path):
+        """A worker that loads the caller's script again would do its work twice."""
+        (tmp_path / "a.pdf").write_bytes(pdf_bytes("Alpha"))
+        script = tmp_path / "script.py"
+        script.write_text(
+            "import asyncio, sys\n"
+            "import huginn\n"
+            "from huginn.documents import read_pdf\n"
+            "open(sys.argv[2], 'a').write('ran ')\n"
+            "pdf = asyncio.run(read_pdf(open(sys.argv[1], 'rb').read(), 'u', timeout=60))\n"
+            "print(pdf.page_count, {'fitz', 'pymupdf'} & set(sys.modules))\n"
+        )
+        done = subprocess.run(
+            [sys.executable, str(script), str(tmp_path / "a.pdf"), str(tmp_path / "runs")],
+            capture_output=True, text=True, timeout=120,
+            env={**os.environ, "PYTHONPATH": str(Path(__file__).parent.parent)},
+        )
+        assert done.stdout.split("\n")[-2] == "1 set()", done.stderr
+        assert (tmp_path / "runs").read_text() == "ran "
 
 
 @pytest.fixture

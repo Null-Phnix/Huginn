@@ -105,6 +105,7 @@ WALLS = {
     "cloudflare": '<title>Just a moment...</title><body><noscript>Enable JavaScript and cookies to continue</noscript><script src="https://challenges.cloudflare.com/x"></script></body>',
     "proof-of-work": "<body><p hidden>Cookies are required</p><script>fetch('/_pow/solve')</script></body>",
     "datadome": '<body><iframe src="https://geo.captcha-delivery.com/captcha"></iframe></body>',
+    "duckduckgo": "<body><form>Any Time Past Day</form><div>Unfortunately, bots use DuckDuckGo too. Please complete the following challenge to confirm this search was made by a human.</div></body>",
     "akamai": "<h1>Access Denied</h1><p>Reference https://errors.edgesuite.net/18.1</p>",
 }
 

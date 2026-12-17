@@ -18,6 +18,15 @@ _MARKED_LINE = re.compile(r"^ {0,3}(`{3,}|~{3,}|#{1,6}(?=[ \t]))(.*)", re.MULTIL
 _WORD = re.compile(r"\w+")
 # A heading is repeated with every passage under it, so a huge one is cut.
 _HEADING_CHARS = 200
+# Where a long text may be cut, best first. A PDF breaks its lines anywhere, so
+# a sentence end is better than a line break, unless a list or table line follows.
+_BREAKS = (
+    re.compile(r"\n\n"),
+    re.compile(r"\n(?=[ \t]*(?:[-*+|>]|\d+[.)][ \t]))"),
+    re.compile(r"[.!?][)\"'\u201d\u2019]*\s"),
+    re.compile(r"\n"),
+    re.compile(r" "),
+)
 _OUTLINE_MAX = 60
 _PASSAGE_CHARS = 900
 _GAP = "\n\n[...]\n\n"
@@ -72,15 +81,16 @@ def outline(markdown: str) -> list[dict[str, Any]]:
 
 
 def _part_end(markdown: str, start: int, max_chars: int) -> int:
-    """End of a part: the last paragraph, line or word break that fits."""
+    """End of a part: the last break of the best kind that fits."""
     limit = start + max_chars
     if limit >= len(markdown):
         return len(markdown)
-    for mark in ("\n\n", "\n", " "):
-        cut = markdown.rfind(mark, start, limit)
-        # A break in the first half would waste most of the space asked for.
-        if cut > start + max_chars // 2:
-            return cut + len(mark)
+    # A break in the first half would waste most of the space asked for.
+    middle = start + max_chars // 2
+    for kind in _BREAKS:
+        ends = [match.end() for match in kind.finditer(markdown, middle, limit)]
+        if ends:
+            return ends[-1]
     return limit
 
 

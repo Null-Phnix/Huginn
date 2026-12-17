@@ -22,6 +22,7 @@ _WALL_MARKERS = (
     ("akamai", "errors.edgesuite.net", "access denied"),
     ("imperva", "_incapsula_resource", ""),
     ("proof-of-work", "/_pow/solve", ""),
+    ("duckduckgo", "", "unfortunately, bots use duckduckgo too"),
     ("unknown", "", "enable javascript and cookies to continue"),
     ("unknown", "", "verify you are human"),
     ("unknown", "", "are you a robot"),
