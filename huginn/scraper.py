@@ -29,6 +29,7 @@ from .documents import (
     looks_like_pdf_url,
 )
 from .domain_rate_limiter import DomainRateLimiter, get_domain_rate_limiter
+from .errors import HuginnRuntimeError
 from .models import OutputFormat, ScrapeData
 from .pdf import extract_pdf_text
 from .selector_memory import SelectorMemory, get_selector_memory
@@ -630,7 +631,7 @@ class Scraper:
             try:
                 from . import starsearch_scrape
                 if not starsearch_scrape.tcp_addr():
-                    raise RuntimeError("StarSearch TCP is not configured")
+                    raise HuginnRuntimeError("StarSearch TCP is not configured")
                 languages = (location or {}).get("languages") or []
                 locale = str(languages[0]) if languages else "en-US"
                 ss = await starsearch_scrape.scrape(
@@ -672,7 +673,7 @@ class Scraper:
                     return await self._postprocess_result(
                         url, ss, remove_base64_images, change_tracking, backend="starsearch"
                     )
-                raise RuntimeError("StarSearch returned no usable content")
+                raise HuginnRuntimeError("StarSearch returned no usable content")
             except StarSearchEmptyPageError as empty:
                 # Many PDF addresses do not end in .pdf (arxiv.org/pdf/1706.03762).
                 # An empty error page is no sign of one, and asking again would not help.
@@ -693,7 +694,7 @@ class Scraper:
                 wants_rest = bool(failed_download and _unhealthy_status(failed_download.status or 200))
                 if failed_download and may_be_document and (starsearch_enforced or wants_rest):
                     raise DocumentFetchError(
-                        f"{empty}. {failed_download}", failed_download.status, failed_download.url or empty.final_url
+                        f"{own_words(empty)}. {own_words(failed_download)}", failed_download.status, failed_download.url or empty.final_url
                     ) from failed_download
                 if starsearch_enforced or _unhealthy_status(empty.status or 200):
                     raise
@@ -710,7 +711,7 @@ class Scraper:
                     logger.warning(f"StarSearch scrape failed for {shown(url)}: {own_words(e)}, falling back to Playwright")
 
         if mode != RenderMode.LIGHT and starsearch_enforced:
-            raise RuntimeError("StarSearch production path could not serve the request")
+            raise HuginnRuntimeError("StarSearch production path could not serve the request")
 
         # ── Lightweight rendering path ────────────────────────────────────
         # If render_mode is "light" or "auto", try lightweight HTTP fetch first.
@@ -938,7 +939,7 @@ class Scraper:
                     return ScrapeData(
                         metadata={
                             "url": url,
-                            "error": str(e),
+                            "error": own_words(e, url),
                             "status_code": resolved_status,
                             "error_type": error_type,
                         }
@@ -957,7 +958,7 @@ class Scraper:
                     return ScrapeData(
                         metadata={
                             "url": url,
-                            "error": str(e),
+                            "error": own_words(e, url),
                             "status_code": resolved_status,
                             "error_type": error_type,
                         }
@@ -975,7 +976,7 @@ class Scraper:
                 return ScrapeData(
                     metadata={
                         "url": url,
-                        "error": str(e),
+                        "error": own_words(e, url),
                         "status_code": resolved_status,
                         "error_type": error_type,
                     }
@@ -989,7 +990,7 @@ class Scraper:
                         pass
 
         # Should never reach here, but guard
-        return ScrapeData(metadata={"url": url, "error": str(last_error), "status_code": 500})
+        return ScrapeData(metadata={"url": url, "error": own_words(last_error, url) if last_error else "Nothing was tried", "status_code": 500})
 
     async def _postprocess_result(
         self,

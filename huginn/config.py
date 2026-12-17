@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from . import _branding
+from .errors import HuginnRuntimeError
 
 
 def _default_user_agent() -> str:
@@ -181,7 +182,7 @@ def read_secret_file(path: str, setting: str, owner_env: str) -> str:
     """
     nofollow = getattr(os, "O_NOFOLLOW", None)
     if nofollow is None:
-        raise RuntimeError(f"Cannot safely read {setting}: O_NOFOLLOW is unavailable")
+        raise HuginnRuntimeError(f"Cannot safely read {setting}: O_NOFOLLOW is unavailable")
 
     configured_owner = os.environ.get(owner_env)
     if configured_owner is None:
@@ -190,9 +191,9 @@ def read_secret_file(path: str, setting: str, owner_env: str) -> str:
         try:
             expected_owner = int(configured_owner, 10)
         except ValueError as exc:
-            raise RuntimeError(f"{owner_env} must be a non-negative integer UID") from exc
+            raise HuginnRuntimeError(f"{owner_env} must be a non-negative integer UID") from exc
         if expected_owner < 0:
-            raise RuntimeError(f"{owner_env} must be a non-negative integer UID")
+            raise HuginnRuntimeError(f"{owner_env} must be a non-negative integer UID")
 
     flags = os.O_RDONLY | nofollow
     if hasattr(os, "O_CLOEXEC"):
@@ -200,17 +201,17 @@ def read_secret_file(path: str, setting: str, owner_env: str) -> str:
     try:
         fd = os.open(path, flags)
     except OSError as exc:
-        raise RuntimeError(f"Cannot securely open {setting} {path}: {exc}") from exc
+        raise HuginnRuntimeError(f"Cannot securely open {setting} {path}: {exc}") from exc
 
     try:
         metadata = os.fstat(fd)
         if not stat.S_ISREG(metadata.st_mode):
-            raise RuntimeError(f"{setting} {path} must be a regular file")
+            raise HuginnRuntimeError(f"{setting} {path} must be a regular file")
         if metadata.st_uid != expected_owner:
-            raise RuntimeError(f"{setting} {path} must be owned by UID {expected_owner}")
+            raise HuginnRuntimeError(f"{setting} {path} must be owned by UID {expected_owner}")
         mode = stat.S_IMODE(metadata.st_mode)
         if mode & ~0o600:
-            raise RuntimeError(
+            raise HuginnRuntimeError(
                 f"{setting} {path} permissions must be 0600 or stricter"
             )
         with os.fdopen(fd, "r", encoding="utf-8") as key_file:
@@ -221,7 +222,7 @@ def read_secret_file(path: str, setting: str, owner_env: str) -> str:
             os.close(fd)
 
     if not api_key:
-        raise RuntimeError(f"{setting} {path} is empty")
+        raise HuginnRuntimeError(f"{setting} {path} is empty")
     return api_key
 
 

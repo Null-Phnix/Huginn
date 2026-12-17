@@ -17,6 +17,8 @@ import re
 import urllib.parse
 from typing import Any
 
+from .errors import HuginnValueError
+
 # StarSearch's own limit for one piece (`PIECE_BYTES` in daemon/src/downloads.rs).
 PIECE_BYTES = 8 * 1024 * 1024
 
@@ -79,7 +81,7 @@ def checked_name(name: str) -> str:
     file there, before a browser is asked.
     """
     if not is_file_name(name):
-        raise ValueError("name must be one file name from the session's download list")
+        raise HuginnValueError("name must be one file name from the session's download list")
     return name
 
 
@@ -87,7 +89,7 @@ def checked_files(result: Any) -> list[dict[str, Any]]:
     """The file list of a `list_downloads` answer. Raises ValueError on any other shape."""
     files = result.get("files") if isinstance(result, dict) else None
     if not isinstance(files, list):
-        raise ValueError("StarSearch list_downloads returned no file list")
+        raise HuginnValueError("StarSearch list_downloads returned no file list")
     checked = []
     for entry in files:
         if (
@@ -97,7 +99,7 @@ def checked_files(result: Any) -> list[dict[str, Any]]:
             or entry["size"] < 0
             or not isinstance(entry.get("complete"), bool)
         ):
-            raise ValueError("StarSearch list_downloads returned an invalid file entry")
+            raise HuginnValueError("StarSearch list_downloads returned an invalid file entry")
         checked.append(
             {"name": entry["name"], "size": entry["size"], "complete": entry["complete"]}
         )

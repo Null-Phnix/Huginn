@@ -35,6 +35,7 @@ from rich.syntax import Syntax
 from rich.table import Table
 
 from huginn import __version__, _branding
+from huginn.errors import HuginnRuntimeError
 
 console = Console()
 err_console = Console(stderr=True)
@@ -238,8 +239,9 @@ async def _do_scrape(url: str, fmt: str, out: str, outfmt: str = "json"):
                 scraper = Scraper(browser)
                 data = await scraper.scrape(url=url, formats=formats)
             except Exception as exc:
-                # No page was opened before the browser runs, so its own text holds no address.
-                error = own_words(exc) if browser else str(exc) or type(exc).__name__
+                error = own_words(exc, url)
+                if not browser:
+                    error = f"The browser did not start ({own_words(exc)}). huginn doctor says more"
                 data = ScrapeData(metadata={"url": without_credentials(url), "error": error})
 
         # Everything is decided here, before anything is written.
@@ -557,7 +559,7 @@ async def _do_batch(source: str, operation: str, tpl_name, out: str, output_form
                         # Some failures come back as a result, not as an exception.
                         failure = scrape_failure(data)
                         if failure:
-                            raise RuntimeError(failure[1])
+                            raise HuginnRuntimeError(failure[1])
                         all_results.append({"url": url, "status": "ok",
                                             "title": data.metadata.get("title","") if data.metadata else "",
                                             "markdown": (data.markdown or "")[:2000]})

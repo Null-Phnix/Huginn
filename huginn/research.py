@@ -31,6 +31,7 @@ from .extractor import Extractor
 from .mapper import Mapper
 from .models import OutputFormat
 from .scraper import Scraper
+from .web_address import own_words
 
 logger = logging.getLogger(__name__)
 
@@ -298,7 +299,7 @@ class ResearchAgent:
                         report.add_finding(finding)
                 except Exception as e:
                     sq.status = "failed"
-                    sq.error = str(e)[:200]
+                    sq.error = own_words(e)[:200]
                     logger.error(f"Sub-query failed: {sq.text[:50]} -- {e}")
 
         await asyncio.gather(*[worker(sq) for sq in sub_queries])
@@ -517,7 +518,7 @@ class ResearchAgent:
             draft = await self.extractor._call_llm(messages, schema=None)
         except Exception as e:
             logger.error(f"Synthesis failed: {e}")
-            return f"Synthesis failed: {e}"
+            return f"Synthesis failed: {own_words(e)}"
 
         # Additional refinement passes
         for i in range(passes - 1):

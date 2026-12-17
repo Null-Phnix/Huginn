@@ -23,6 +23,7 @@ from slowapi.errors import RateLimitExceeded
 from . import __version__, _branding
 from .browser import BrowserManager
 from .config import HuginnConfig
+from .errors import HuginnRuntimeError
 from .job_store import JobStore
 
 # ─── Module-level LLM helpers (re-exported from huginn.llm) ───────────────────
@@ -166,7 +167,7 @@ def create_app(config: Optional[HuginnConfig] = None) -> FastAPI:
         if origin.strip()
     ]
     if "*" in cors_origins and not config.server.api_key:
-        raise RuntimeError(
+        raise HuginnRuntimeError(
             "HUGINN_CORS_ORIGINS=* requires HUGINN_API_KEY or HUGINN_API_KEY_FILE"
         )
     if cors_origins:

@@ -10,6 +10,8 @@ from urllib.parse import urlparse
 
 from aiohttp.abc import AbstractResolver, ResolveResult
 
+from .errors import HuginnValueError
+
 _BLOCKED_HOSTS = {
     "localhost",
     "metadata.google.internal",
@@ -33,9 +35,9 @@ def _require_global_ip(value: str) -> None:
     if isinstance(ip, ipaddress.IPv6Address) and ip in _NAT64_WELL_KNOWN_PREFIX:
         embedded = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
         if not embedded.is_global:
-            raise ValueError(f"SSRF blocked NAT64-encoded non-public address: {embedded}")
+            raise HuginnValueError(f"SSRF blocked NAT64-encoded non-public address: {embedded}")
     if not ip.is_global:
-        raise ValueError(f"SSRF blocked non-public address: {ip}")
+        raise HuginnValueError(f"SSRF blocked non-public address: {ip}")
 
 
 def _parse_http_target(url: str) -> tuple[str, int]:
@@ -44,14 +46,14 @@ def _parse_http_target(url: str) -> tuple[str, int]:
         hostname = parsed.hostname
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
     except ValueError as exc:
-        raise ValueError("URL must be an absolute http(s) URL") from exc
+        raise HuginnValueError("URL must be an absolute http(s) URL") from exc
 
     if parsed.scheme not in {"http", "https"} or not hostname:
-        raise ValueError("URL must be an absolute http(s) URL")
+        raise HuginnValueError("URL must be an absolute http(s) URL")
 
     hostname = hostname.rstrip(".").encode("idna").decode("ascii").lower()
     if not hostname:
-        raise ValueError("URL must be an absolute http(s) URL")
+        raise HuginnValueError("URL must be an absolute http(s) URL")
     return hostname, port
 
 
@@ -62,7 +64,7 @@ def refuse_credentials(url: str) -> None:
     would inherit them.
     """
     if "@" in urlparse(url).netloc:
-        raise ValueError("URL must not contain a user name or password")
+        raise HuginnValueError("URL must not contain a user name or password")
 
 
 async def validate_public_url(
@@ -83,7 +85,7 @@ async def validate_public_url(
         return
 
     if hostname in _BLOCKED_HOSTS or hostname.endswith(".localhost"):
-        raise ValueError(f"SSRF blocked hostname: {hostname}")
+        raise HuginnValueError(f"SSRF blocked hostname: {hostname}")
 
     try:
         _require_global_ip(hostname)
@@ -161,7 +163,7 @@ async def resolve_public_url_target(
             addresses.append(candidate)
 
     if not addresses:
-        raise ValueError(f"Hostname returned no usable addresses: {hostname}")
+        raise HuginnValueError(f"Hostname returned no usable addresses: {hostname}")
     return ResolvedPublicTarget(hostname, port, tuple(addresses))
 
 

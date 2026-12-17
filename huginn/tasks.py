@@ -35,6 +35,7 @@ from .utils import (
     scrape_options_kwargs,
     sse_event,
 )
+from .web_address import own_words
 from .webhook import fire_webhook_for_job
 
 logger = logging.getLogger(__name__)
@@ -153,7 +154,7 @@ async def run_crawl(job_id: str, req: CrawlRequest):
         await _job_store.update_job(job_id, status="cancelled", error="Job cancelled")
     except Exception as e:
         logger.error(f"Crawl job {job_id} failed: {e}", exc_info=True)
-        await _job_store.update_job(job_id, status="failed", error=str(e))
+        await _job_store.update_job(job_id, status="failed", error=own_words(e))
     finally:
         await _close_scraper(crawler.scraper)
         state.crawl_tasks.pop(job_id, None)
@@ -215,7 +216,7 @@ async def run_distill(job_id: str, req: DistillRequest):
         await _job_store.update_job(job_id, status="cancelled", error="Job cancelled")
     except Exception as e:
         logger.error(f"Extract job {job_id} failed: {e}", exc_info=True)
-        await _job_store.update_job(job_id, status="failed", error=str(e))
+        await _job_store.update_job(job_id, status="failed", error=own_words(e))
     finally:
         await http_client.aclose()
         state.crawl_tasks.pop(job_id, None)
@@ -315,15 +316,15 @@ async def run_flock(job_id: str, req: FlockRequest):
                 )
             except ProxyUnavailable as e:
                 return FlockResultItem(
-                    url=url, success=False, error=str(e),
+                    url=url, success=False, error=own_words(e, url),
                     error_code=ErrorCode.SERVICE_UNAVAILABLE,
                 )
             except Exception as e:
                 if proxy_lease and proxy_failure_likely(message=str(e)):
-                    proxy_lease.report_failure(str(e))
+                    proxy_lease.report_failure(own_words(e))
                 return FlockResultItem(
                     url=url, success=False,
-                    error=str(e),
+                    error=own_words(e, url),
                     error_code=_map_exception_to_error_code(e),
                 )
 
@@ -339,7 +340,7 @@ async def run_flock(job_id: str, req: FlockRequest):
             elif isinstance(item, Exception):
                 results.append(FlockResultItem(
                     url=req.urls[i] if i < len(req.urls) else "unknown",
-                    success=False, error=str(item),
+                    success=False, error=own_words(item),
                     error_code=ErrorCode.NAVIGATION_FAILED,
                 ))
 
@@ -361,7 +362,7 @@ async def run_flock(job_id: str, req: FlockRequest):
         await _job_store.update_job(job_id, status="cancelled", error="Job cancelled")
     except Exception as e:
         logger.error(f"Flock job {job_id} failed: {e}", exc_info=True)
-        await _job_store.update_job(job_id, status="failed", error=str(e))
+        await _job_store.update_job(job_id, status="failed", error=own_words(e))
     finally:
         await _close_scraper(scraper)
         state.crawl_tasks.pop(job_id, None)
@@ -413,7 +414,7 @@ async def stream_crawl(req: CrawlRequest):
                 await page_queue.put(("done", result))
             except Exception as e:
                 logger.error(f"Stream crawl failed: {e}", exc_info=True)
-                await page_queue.put(("error", str(e)))
+                await page_queue.put(("error", own_words(e)))
 
         # Start the crawl task
         crawl_task = asyncio.create_task(_crawl_and_enqueue())
@@ -458,7 +459,7 @@ async def stream_crawl(req: CrawlRequest):
 
     except Exception as e:
         logger.error(f"SSE crawl stream error: {e}", exc_info=True)
-        yield sse_event("done", {"type": "done", "data": {"success": False, "status": "failed", "error": str(e)}})
+        yield sse_event("done", {"type": "done", "data": {"success": False, "status": "failed", "error": own_words(e)}})
     finally:
         await _close_scraper(crawler.scraper)
 
@@ -546,7 +547,7 @@ async def jsonl_stream_crawl(req: CrawlRequest):
 
     except Exception as e:
         logger.error(f"JSONL crawl stream error: {e}", exc_info=True)
-        yield json.dumps({"type": "__done__", "success": False, "status": "failed", "error": str(e)}) + "\n"
+        yield json.dumps({"type": "__done__", "success": False, "status": "failed", "error": own_words(e)}) + "\n"
     finally:
         await _close_scraper(crawler.scraper)
 
@@ -626,4 +627,4 @@ async def stream_distill(req: DistillRequest):
 
     except Exception as e:
         logger.error(f"SSE extract stream error: {e}", exc_info=True)
-        yield sse_event("done", {"type": "done", "data": {"success": False, "status": "failed", "error": str(e)}})
+        yield sse_event("done", {"type": "done", "data": {"success": False, "status": "failed", "error": own_words(e)}})

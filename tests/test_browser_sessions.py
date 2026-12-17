@@ -11,6 +11,7 @@ from httpx import ASGITransport, AsyncClient
 
 from huginn.api import create_app
 from huginn.config import HuginnConfig
+from huginn.errors import StarSearchError
 from huginn.proxy import ProxyEndpoint, StaticProxyProvider
 from huginn.state import get_state, reset_state
 
@@ -255,7 +256,7 @@ async def test_create_failure_is_structured_and_redacts_proxy(monkeypatch):
     proxy = "http://user:password@proxy.invalid:8080"
 
     async def fail(payload, timeout=30.0):
-        raise RuntimeError(f"BrowserLaunchFailed using {proxy}")
+        raise StarSearchError("new_session", "BrowserLaunchFailed", f"using {proxy}")
 
     monkeypatch.setattr("huginn.routers.browser_sessions.daemon_command", fail)
     app = create_app(HuginnConfig())
@@ -266,7 +267,7 @@ async def test_create_failure_is_structured_and_redacts_proxy(monkeypatch):
     detail = response.json()["detail"]
     assert detail["layer"] == "starsearch"
     assert proxy not in detail["message"]
-    assert "[redacted]" in detail["message"]
+    assert detail["message"] == "StarSearch new_session failed: BrowserLaunchFailed"
 
 
 @pytest.mark.asyncio
@@ -613,9 +614,7 @@ async def test_context_daemon_errors_map_to_stable_codes(
     monkeypatch, daemon_error, expected_code
 ):
     async def fail(payload, timeout=30.0):
-        raise RuntimeError(
-            f"StarSearch delete_context failed: {daemon_error}: hermes-research"
-        )
+        raise StarSearchError("delete_context", daemon_error, "hermes-research")
 
     monkeypatch.setattr("huginn.routers.browser_sessions.daemon_command", fail)
     config = HuginnConfig()

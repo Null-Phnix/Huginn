@@ -26,6 +26,7 @@ import httpx
 from pydantic import BaseModel, ValidationError
 
 from .browser import BrowserManager
+from .errors import HuginnRuntimeError
 from .models import OutputFormat
 from .scraper import Scraper
 from .utils import scrape_failure
@@ -463,7 +464,7 @@ class Extractor:
         config = provider_config.get(self.llm_provider, provider_config["openai"])
         api_key = os.environ.get(config["key_env"], "")
         if self.llm_provider not in ("ollama",) and not api_key:
-            raise RuntimeError(
+            raise HuginnRuntimeError(
                 f"LLM provider '{self.llm_provider}' requires {config['key_env']} environment variable. "
                 f"Set it or use --llm-provider ollama for local models."
             )
@@ -543,7 +544,7 @@ class Extractor:
             )
             return response.content[0].text
         except ImportError:
-            raise RuntimeError("anthropic package not installed. pip install anthropic")
+            raise HuginnRuntimeError("anthropic package not installed. pip install anthropic")
 
     async def _call_google(
         self, messages: List[Dict], schema: Optional[Dict], force_json: bool
@@ -552,7 +553,7 @@ class Extractor:
         model = self.llm_model or "gemini-2.0-flash"
         api_key = os.environ.get("GOOGLE_API_KEY", "")
         if not api_key:
-            raise RuntimeError(
+            raise HuginnRuntimeError(
                 "LLM provider 'google' requires GOOGLE_API_KEY environment variable. "
                 "Set it or use --llm-provider ollama for local models."
             )

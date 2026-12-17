@@ -12,6 +12,9 @@ from typing import Any, Dict, List, Optional
 
 from croniter import croniter
 
+from .errors import HuginnValueError
+from .web_address import own_words
+
 logger = logging.getLogger(__name__)
 
 # Global registry of job-type -> handler function
@@ -60,7 +63,7 @@ class Scheduler:
     ) -> Dict[str, Any]:
         """Create a new schedule and return it as a dict."""
         if not cron and not interval_seconds:
-            raise ValueError("Either 'cron' or 'interval_seconds' is required")
+            raise HuginnValueError("Either 'cron' or 'interval_seconds' is required")
         schedule_id = str(uuid.uuid4())
         now = datetime.now(timezone.utc)
         next_run = _calculate_next_run(cron, interval_seconds)
@@ -228,7 +231,7 @@ class Scheduler:
             )
             if webhook_url:
                 await self._fire_webhook(
-                    webhook_url, schedule, now, error=str(e)
+                    webhook_url, schedule, now, error=own_words(e)
                 )
             return False
 

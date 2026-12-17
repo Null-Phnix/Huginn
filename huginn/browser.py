@@ -21,6 +21,7 @@ from playwright.async_api import Browser, BrowserContext, Page, async_playwright
 from pydantic import BaseModel, Field
 
 from .config import BrowserConfig
+from .errors import HuginnRuntimeError, StarSearchError
 
 logger = logging.getLogger(__name__)
 
@@ -159,7 +160,7 @@ class StarSearchBackend:
                 {"starsearch": "1.0", "client_version": "huginn"}
             )
             if not handshake.get("compatible"):
-                raise RuntimeError(f"incompatible StarSearch daemon: {handshake}")
+                raise StarSearchError("handshake", handshake.get("error") or "IncompatibleProtocol")
             created = await self._exchange({
                 "v": 1,
                 "cmd": "new_session",
@@ -167,7 +168,7 @@ class StarSearchBackend:
                 "opts": {"human_level": 1},
             })
             if not created.get("ok") or not created.get("sid"):
-                raise RuntimeError(created.get("error") or "new_session failed")
+                raise StarSearchError("new_session", created.get("error"))
             self._sid = created["sid"]
             self._connected = True
             logger.info(f"StarSearch backend connected to {self.socket_path}")
@@ -200,7 +201,7 @@ class StarSearchBackend:
     async def _exchange(self, command: Dict[str, Any]) -> Dict[str, Any]:
         """Send one raw JSON-lines message and receive one response."""
         if self._writer is None or self._reader is None:
-            raise RuntimeError("StarSearch transport is not connected")
+            raise HuginnRuntimeError("StarSearch transport is not connected")
         payload = json.dumps(command) + "\n"
         self._writer.write(payload.encode("utf-8"))
         await self._writer.drain()
@@ -208,20 +209,17 @@ class StarSearchBackend:
         # Read response line
         data = await asyncio.wait_for(self._reader.readline(), timeout=60.0)
         if not data:
-            raise RuntimeError("StarSearch daemon closed the connection")
+            raise HuginnRuntimeError("StarSearch daemon closed the connection")
         return json.loads(data.decode("utf-8").strip())
 
     async def _send_command(self, command: Dict[str, Any]) -> Dict[str, Any]:
         """Send a versioned command scoped to this adapter's session."""
         if not self._connected or not self._sid:
-            raise RuntimeError("StarSearch backend is not connected")
+            raise HuginnRuntimeError("StarSearch backend is not connected")
         payload = {"v": 1, "sid": self._sid, **command}
         response = await self._exchange(payload)
         if not response.get("ok"):
-            raise RuntimeError(
-                f"StarSearch {command.get('cmd')} failed: "
-                f"{response.get('error', 'unknown error')}"
-            )
+            raise StarSearchError(str(command.get("cmd")), response.get("error"))
         return response
 
     # ── high-level API ───────────────────────────────────────────────────
@@ -345,7 +343,7 @@ class BrowserManager:
             else:
                 message = "browser.backend=starsearch but HUGINN_STARSEARCH_TCP is unset"
                 if not self.allow_playwright_fallback:
-                    raise RuntimeError(message)
+                    raise HuginnRuntimeError(message)
                 logger.warning("%s; explicit Playwright compatibility fallback enabled", message)
 
         # Playwright path (default or fallback)
@@ -422,7 +420,7 @@ class BrowserManager:
         if ignore_https_errors is None:
             ignore_https_errors = getattr(self, "ignore_https_errors", True)
         if self._backend_name == "starsearch" and not self.allow_playwright_fallback:
-            raise RuntimeError(
+            raise HuginnRuntimeError(
                 "Playwright context requested while StarSearch-only production mode is active"
             )
         if not self._browser:

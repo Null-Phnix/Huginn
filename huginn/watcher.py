@@ -26,7 +26,9 @@ from typing import Any, Dict, List, Optional
 
 from .browser import BrowserManager
 from .circuit_breaker import extract_domain, get_circuit_breaker
+from .errors import HuginnRuntimeError, HuginnValueError
 from .scraper import Scraper
+from .web_address import shown
 
 # ─── Data Models ───────────────────────────────────────────────────────────────
 
@@ -290,7 +292,7 @@ class PageWatcher:
         """Take a snapshot of a URL."""
         domain = extract_domain(url)
         if self._cb.is_open(domain):
-            raise RuntimeError(f"Circuit breaker open for {domain}")
+            raise HuginnRuntimeError(f"Circuit breaker open for {domain}")
 
         scraped = await self.scraper.scrape(
             url=url,
@@ -321,7 +323,7 @@ class PageWatcher:
         """
         entry = await self.store.get(url)
         if not entry:
-            raise ValueError(f"URL {url} is not being watched. POST /v1/watch first.")
+            raise HuginnValueError(f"{shown(url)} is not being watched. POST /v1/watch first.")
 
         # Take new snapshot
         snapshot = await self.check(url)

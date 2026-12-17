@@ -13,6 +13,7 @@ from ..models import (
 )
 from ..state import get_state
 from ..utils import _map_exception_to_error_code
+from ..web_address import own_words
 
 logger = logging.getLogger(__name__)
 
@@ -87,7 +88,7 @@ def create_research_router(config: HuginnConfig, verify_api_key) -> APIRouter:
             logger.error(f"Deep research failed: {e}", exc_info=True)
             return ResearchResponse(
                 success=False,
-                error=str(e),
+                error=own_words(e),
                 error_code=_map_exception_to_error_code(e),
             )
 

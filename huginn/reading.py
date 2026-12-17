@@ -13,6 +13,8 @@ from collections import Counter
 from dataclasses import dataclass, replace
 from typing import Any
 
+from .errors import HuginnValueError
+
 # The start of a line that opens or closes a code block, or is a heading.
 _MARKED_LINE = re.compile(r"^ {0,3}(`{3,}|~{3,}|#{1,6}(?=[ \t]))(.*)", re.MULTILINE)
 _WORD = re.compile(r"\w+")
@@ -229,7 +231,7 @@ def read_relevant(markdown: str, query: str, max_chars: int) -> tuple[str, dict[
     Each range in ``passages`` is the exact place of its text on the page.
     """
     if max_chars < 1:
-        raise ValueError("max_chars must be at least 1")
+        raise HuginnValueError("max_chars must be at least 1")
     passages = _passages(markdown, _PASSAGE_CHARS)
     scores = _scores(passages, markdown, query) if passages else []
     if max_chars < _PASSAGE_CHARS:

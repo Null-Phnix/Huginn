@@ -22,6 +22,7 @@ from ..utils import (
     proxy_failure_likely,
     scrape_failure,
 )
+from ..web_address import own_words
 
 logger = logging.getLogger(__name__)
 
@@ -88,7 +89,7 @@ async def _page_response(
         # A long page takes a moment to search, so other requests get the loop meanwhile.
         part = await asyncio.to_thread(_read_as_asked, req, data)
     except PageChangedError as exc:
-        return ScrapeResponse(success=False, error=str(exc), error_code=ErrorCode.PAGE_CHANGED)
+        return ScrapeResponse(success=False, error=own_words(exc, req.url), error_code=ErrorCode.PAGE_CHANGED)
     return ScrapeResponse(success=True, data=part, warnings=warnings, **fields)
 
 
@@ -247,19 +248,19 @@ async def _do_scrape(request: Request, req: ScrapeRequest, config: HuginnConfig)
         )
     except ProxyUnavailable as e:
         _replay_status = "blocked"
-        _replay_error = str(e)
+        _replay_error = own_words(e, req.url)
         return ScrapeResponse(
             success=False,
-            error=str(e),
+            error=own_words(e, req.url),
             error_code=ErrorCode.SERVICE_UNAVAILABLE,
         )
     except Exception as e:
         if proxy_lease and proxy_failure_likely(message=str(e)):
-            proxy_lease.report_failure(str(e))
+            proxy_lease.report_failure(own_words(e))
         error_code = _map_exception_to_error_code(e)
         _replay_status = "error"
-        _replay_error = str(e)
-        return ScrapeResponse(success=False, error=str(e), error_code=error_code)
+        _replay_error = own_words(e, req.url)
+        return ScrapeResponse(success=False, error=own_words(e, req.url), error_code=error_code)
     finally:
         if state.replay_log:
             duration_ms = int((time.perf_counter() - _t0) * 1000)

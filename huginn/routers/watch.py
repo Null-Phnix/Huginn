@@ -8,6 +8,7 @@ from ..config import HuginnConfig
 from ..models import WatchRequest, WatchResponse, WatchSnapshot, WatchStatusResponse
 from ..state import get_state
 from ..utils import _map_exception_to_error_code
+from ..web_address import own_words
 
 logger = logging.getLogger(__name__)
 
@@ -58,7 +59,7 @@ def create_watch_router(config: HuginnConfig, verify_api_key) -> APIRouter:
                 url=req.url,
                 domain=domain,
                 content_hash="",
-                error=str(e),
+                error=own_words(e),
                 error_code=_map_exception_to_error_code(e),
             )
 
@@ -141,7 +142,7 @@ def create_watch_router(config: HuginnConfig, verify_api_key) -> APIRouter:
                 url=url,
                 domain=domain,
                 content_hash="",
-                error=str(e),
+                error=own_words(e),
                 error_code=_map_exception_to_error_code(e),
             )
 

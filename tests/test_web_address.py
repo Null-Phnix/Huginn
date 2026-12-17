@@ -1,16 +1,20 @@
 """Addresses are taken apart in one place, and an error never repeats a secret in one."""
 
+import ast
 import logging
 import subprocess
 import sys
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
 from bs4 import BeautifulSoup
 
+import huginn
 from huginn import official, starsearch_scrape
 from huginn.circuit_breaker import CircuitBreaker
+from huginn.errors import HuginnRuntimeError, HuginnValueError, StarSearchError
 from huginn.models import ScrapeData
 from huginn.page_content import absolute_link, page_base_url
 from huginn.scraper import Scraper
@@ -131,7 +135,40 @@ def test_text_of_a_library_is_not_repeated():
     assert own_words(OSError(SIGNED)) == "OSError"
     refused = httpx.HTTPStatusError(SIGNED, request=httpx.Request("GET", SIGNED), response=httpx.Response(401))
     assert own_words(refused) == "httpx raised HTTPStatusError (HTTP 401)"
-    assert own_words(RuntimeError("too busy")) == "too busy"
+    for library_raises_these in (ValueError(SIGNED), RuntimeError(SIGNED)):
+        assert own_words(library_raises_these) == type(library_raises_these).__name__
+    assert own_words(HuginnRuntimeError("too busy"), SIGNED) == "too busy"
+    assert own_words(HuginnValueError()) == "HuginnValueError"
+    assert own_words(OSError(SIGNED), SIGNED) == "OSError at files.example"
+    gone = LibraryError(f"Page.goto: net::ERR_NAME_NOT_RESOLVED at {SIGNED}")
+    assert own_words(gone, SIGNED) == "library raised LibraryError (net::ERR_NAME_NOT_RESOLVED) at files.example"
+
+
+def test_daemon_error_tells_a_caller_only_its_kind():
+    error = StarSearchError("navigate", f"NavigationFailed: net::ERR_ABORTED at {SIGNED}", "page said Secret")
+    assert "Secret" in str(error)  # Decisions inside Huginn still see all of it.
+    assert own_words(error, SIGNED) == "StarSearch navigate failed: NavigationFailed (net::ERR_ABORTED) at files.example"
+    assert own_words(StarSearchError("click", "the page https://a.example/?Secret")) == "StarSearch click failed: no kind given"
+    assert own_words(StarSearchError("click", None)) == "StarSearch click failed: no kind given"
+
+
+# These two keep ValueError, because pydantic turns it into the answer itself.
+_VALIDATORS = {"models.py", "health.py"}
+
+
+def test_huginn_raises_its_words_in_classes_of_its_own():
+    """A plain ValueError or RuntimeError would reach the caller as its name alone."""
+    root = Path(huginn.__file__).parent
+    plain = [
+        f"{path.relative_to(root)}:{node.lineno}"
+        for path in root.rglob("*.py")
+        if path.name not in _VALIDATORS and "tests" not in path.parts
+        for node in ast.walk(ast.parse(path.read_text()))
+        if isinstance(node, ast.Raise)
+        and isinstance(node.exc, ast.Call)
+        and getattr(node.exc.func, "id", "") in {"ValueError", "RuntimeError", "ConnectionError"}
+    ]
+    assert plain == []
     assert own_words(official.OfficialSourceError("no text")) == "no text"
 
 

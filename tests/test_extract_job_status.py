@@ -14,6 +14,7 @@ import pytest
 
 from huginn import tasks
 from huginn.config import HuginnConfig
+from huginn.errors import HuginnRuntimeError
 from huginn.extractor import Extractor
 from huginn.job_store import JobStore
 from huginn.models import DistillRequest, JobStatus, ScrapeData
@@ -35,7 +36,7 @@ def _extractor_with_page() -> Extractor:
 class TestExtractorSurfacesErrors:
     async def test_every_llm_call_raising_reports_last_error(self):
         extractor = _extractor_with_page()
-        extractor._call_llm = AsyncMock(side_effect=RuntimeError(MISSING_KEY))
+        extractor._call_llm = AsyncMock(side_effect=HuginnRuntimeError(MISSING_KEY))
 
         result = await extractor.extract(urls=["https://shop.example/w"], prompt="title")
 
@@ -78,7 +79,7 @@ class TestExtractorSurfacesErrors:
     async def test_scrape_failure_reason_is_kept_per_url(self):
         extractor = Extractor(browser=None, llm_provider="openai")
         extractor.scraper = AsyncMock()
-        extractor.scraper.scrape = AsyncMock(side_effect=RuntimeError("HTTP 403 bot wall"))
+        extractor.scraper.scrape = AsyncMock(side_effect=HuginnRuntimeError("HTTP 403 bot wall"))
 
         result = await extractor.extract(urls=["https://shop.example/w"], prompt="title")
 

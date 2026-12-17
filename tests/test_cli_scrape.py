@@ -99,7 +99,9 @@ def test_exception_still_writes_json(tmp_path, broken):
     start = AsyncMock(side_effect=RuntimeError("no browser") if broken == "browser" else None)
     scraper = AsyncMock()
     scraper.scrape.side_effect = TimeoutError()
-    said = "no browser" if broken == "browser" else "TimeoutError"
+    said = "TimeoutError at example.com"
+    if broken == "browser":
+        said = "The browser did not start (RuntimeError). huginn doctor says more"
     with patch("huginn.cli._get_browser", start), patch("huginn.scraper.Scraper", return_value=scraper):
         to_file = runner.invoke(cli, ["scrape", "https://example.com", "-o", str(out)])
         piped = runner.invoke(cli, ["scrape", "https://example.com", "-F", "json"])

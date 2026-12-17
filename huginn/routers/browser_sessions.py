@@ -18,6 +18,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
 from ..config import HuginnConfig
+from ..errors import HuginnValueError
 from ..models import (
     BrowserCommand,
     BrowserContextDeleteResponse,
@@ -50,6 +51,7 @@ from ..session_downloads import (
 from ..starsearch_scrape import daemon_command, daemon_status, validate_egress_descriptor
 from ..state import get_state
 from ..utils import get_proxy_provider, proxy_failure_likely
+from ..web_address import own_words
 
 logger = logging.getLogger(__name__)
 
@@ -118,7 +120,7 @@ def _require(value: Any, field: str, command: BrowserCommand) -> Any:
 
 def _safe_daemon_error(exc: Exception, secret: str | None = None) -> str:
     """Keep useful daemon categories while never reflecting proxy credentials."""
-    message = str(exc)
+    message = own_words(exc)
     if secret:
         message = message.replace(secret, "[redacted]")
     return message[:1000]
@@ -335,7 +337,7 @@ def _public_context(raw: dict[str, Any]) -> dict[str, Any]:
         "prune_eligible",
     }
     if not isinstance(raw, dict) or not required.issubset(raw):
-        raise ValueError("context summary is missing required fields")
+        raise HuginnValueError("context summary is missing required fields")
     if (
         raw["profile_persistent"] is not True
         or raw["runtime_restart_survival"] is not False
@@ -345,11 +347,11 @@ def _public_context(raw: dict[str, Any]) -> dict[str, Any]:
         or not isinstance(raw["retention_expired"], bool)
         or not isinstance(raw["prune_eligible"], bool)
     ):
-        raise ValueError("context summary has unsupported persistence semantics")
+        raise HuginnValueError("context summary has unsupported persistence semantics")
     quarantine = raw.get("quarantine")
     if quarantine is not None:
         if not isinstance(quarantine, dict):
-            raise ValueError("context quarantine metadata is invalid")
+            raise HuginnValueError("context quarantine metadata is invalid")
         quarantine = dict(quarantine)
         if quarantine.get("quarantined_at") is not None:
             quarantine["quarantined_at"] = _context_timestamp(quarantine["quarantined_at"])
@@ -387,9 +389,9 @@ def _public_prune_report(raw: Any, requested_dry_run: bool) -> dict[str, Any]:
         "remaining_over_limit",
     }
     if not isinstance(raw, dict) or not required.issubset(raw):
-        raise ValueError("context prune response is missing required fields")
+        raise HuginnValueError("context prune response is missing required fields")
     if raw["dry_run"] is not requested_dry_run or not isinstance(raw["candidates"], list):
-        raise ValueError("context prune response did not honor the requested mode")
+        raise HuginnValueError("context prune response did not honor the requested mode")
     result = dict(raw)
     candidates = []
     for candidate in raw["candidates"]:
@@ -399,7 +401,7 @@ def _public_prune_report(raw: Any, requested_dry_run: bool) -> dict[str, Any]:
             or not isinstance(candidate.get("last_opened_at"), (int, float))
             or not isinstance(candidate.get("reasons"), list)
         ):
-            raise ValueError("context prune candidate is invalid")
+            raise HuginnValueError("context prune candidate is invalid")
         candidates.append(
             {
                 "name": candidate["name"],
@@ -421,7 +423,7 @@ def _public_session_context(raw: Any, requested_name: str) -> dict[str, Any]:
         "runtime_restart_survival",
     }
     if not isinstance(raw, dict) or not required.issubset(raw):
-        raise ValueError("named session response is missing context fields")
+        raise HuginnValueError("named session response is missing context fields")
     if (
         raw["name"] != requested_name
         or raw["persistent"] is not True
@@ -430,7 +432,7 @@ def _public_session_context(raw: Any, requested_name: str) -> dict[str, Any]:
         or raw["profile_persistent"] is not True
         or raw["runtime_restart_survival"] is not False
     ):
-        raise ValueError("named session response has unsupported persistence semantics")
+        raise HuginnValueError("named session response has unsupported persistence semantics")
     return {
         "context_id": raw["name"],
         "id": raw["name"],
@@ -661,7 +663,7 @@ def _select_content(result: Any, selector: str) -> dict[str, Any]:
             status_code=422,
             detail={
                 "code": "invalid_selector",
-                "message": f"Invalid CSS selector {selector!r}: {exc}",
+                "message": "The CSS selector is not valid",
                 "layer": "huginn",
                 "retryable": False,
             },
@@ -780,7 +782,7 @@ def create_browser_sessions_router(config: HuginnConfig, verify_api_key) -> APIR
             ) from exc
         except Exception as exc:
             if proxy_lease and proxy_failure_likely(message=str(exc)):
-                proxy_lease.report_failure(str(exc))
+                proxy_lease.report_failure(own_words(exc))
             if req.context_id and "Context" in str(exc):
                 raise _daemon_context_error(exc) from exc
             message = _safe_daemon_error(exc, req.proxy)
@@ -823,14 +825,14 @@ def create_browser_sessions_router(config: HuginnConfig, verify_api_key) -> APIR
             if req.context_id:
                 public_context = _public_session_context(context, req.context_id)
             elif context is not None:
-                raise ValueError("ephemeral session unexpectedly returned context metadata")
+                raise HuginnValueError("ephemeral session unexpectedly returned context metadata")
         except ValueError as exc:
             await _discard_session(session_id)
             raise HTTPException(
                 status_code=502,
                 detail={
                     "code": "invalid_daemon_response",
-                    "message": str(exc),
+                    "message": own_words(exc),
                     "layer": "starsearch",
                 },
             ) from exc
@@ -942,7 +944,7 @@ def create_browser_sessions_router(config: HuginnConfig, verify_api_key) -> APIR
             except Exception as exc:
                 lease = metadata.get("proxy_lease")
                 if lease and proxy_failure_likely(message=str(exc)):
-                    lease.report_failure(str(exc))
+                    lease.report_failure(own_words(exc))
                 # The category, never the whole message: the detail holds the URL.
                 category = daemon_category(exc)
                 if category == "SessionNotFound":
@@ -1210,7 +1212,7 @@ def create_browser_sessions_router(config: HuginnConfig, verify_api_key) -> APIR
                 status_code=502,
                 detail={
                     "code": "invalid_daemon_response",
-                    "message": str(exc),
+                    "message": own_words(exc),
                     "layer": "starsearch",
                 },
             ) from exc
@@ -1233,7 +1235,7 @@ def create_browser_sessions_router(config: HuginnConfig, verify_api_key) -> APIR
                 status_code=502,
                 detail={
                     "code": "invalid_daemon_response",
-                    "message": str(exc),
+                    "message": own_words(exc),
                     "layer": "starsearch",
                 },
             ) from exc

@@ -27,6 +27,7 @@ from bs4 import BeautifulSoup
 
 from .config import read_secret_file
 from .documents import PDF_CONTENT_TYPE
+from .errors import HuginnRuntimeError, HuginnValueError, StarSearchError
 from .models import OutputFormat, ScrapeData
 from .page_content import (
     absolute_links,
@@ -38,7 +39,7 @@ from .page_content import (
     unwrap_layout_tables,
 )
 from .proxy import ProxyEndpoint
-from .web_address import resolve, shown, web_parts, without_credentials
+from .web_address import own_words, resolve, shown, web_parts, without_credentials
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +79,10 @@ _DOCUMENT_STATE_SCRIPT = (
     "JSON.stringify({type: document.contentType, url: location.href, "
     "status: (performance.getEntriesByType('navigation')[0] || {}).responseStatus || null})"
 )
+
+
+class StarSearchClosedError(ConnectionError):
+    """The daemon hung up before it answered."""
 
 
 class StarSearchProtocolError(RuntimeError):
@@ -254,12 +259,12 @@ async def daemon_status(timeout: float = 2.0) -> dict:
             await writer.drain()
             line = await asyncio.wait_for(reader.readline(), timeout=timeout)
             if not line:
-                raise ConnectionError("daemon closed health connection")
+                raise StarSearchClosedError("StarSearch closed the connection")
             return json.loads(line.decode())
 
         handshake = await exchange(_handshake("huginn-health"))
         if not handshake.get("compatible"):
-            raise RuntimeError(handshake.get("error") or "incompatible protocol")
+            raise StarSearchError("handshake", handshake.get("error") or "IncompatibleProtocol")
         response = await exchange({"v": 1, "cmd": "status"})
         if not response.get("ok"):
             raise _response_error(response, "status")
@@ -274,7 +279,7 @@ async def daemon_status(timeout: float = 2.0) -> dict:
             "configured": True,
             "reachable": False,
             "address": addr,
-            "error": f"{type(exc).__name__}: {exc}",
+            "error": own_words(exc),
         }
     finally:
         if writer is not None:
@@ -289,7 +294,7 @@ async def daemon_command(payload: dict, timeout: float = 30.0) -> dict:
     """Send one authenticated command over a short-lived TCP connection."""
     addr = tcp_addr()
     if not addr:
-        raise RuntimeError("StarSearch TCP is not configured")
+        raise HuginnRuntimeError("StarSearch TCP is not configured")
     host, _, port = addr.partition(":")
     writer = None
     try:
@@ -303,12 +308,12 @@ async def daemon_command(payload: dict, timeout: float = 30.0) -> dict:
             await writer.drain()
             line = await asyncio.wait_for(reader.readline(), timeout=timeout)
             if not line:
-                raise ConnectionError("StarSearch daemon closed the connection")
+                raise StarSearchClosedError("StarSearch closed the connection")
             return json.loads(line.decode())
 
         handshake = await exchange(_handshake("huginn-session-api"))
         if not handshake.get("compatible"):
-            raise RuntimeError(handshake.get("error") or "incompatible StarSearch protocol")
+            raise StarSearchError("handshake", handshake.get("error") or "IncompatibleProtocol")
         response = await exchange(payload)
         if not response.get("ok"):
             raise _response_error(response, str(payload.get("cmd", "command")))
@@ -322,12 +327,8 @@ async def daemon_command(payload: dict, timeout: float = 30.0) -> dict:
                 pass
 
 
-def _response_error(response: dict, command: str) -> RuntimeError:
-    detail = response.get("detail")
-    message = response.get("error") or "unknown daemon error"
-    if detail:
-        message = f"{message}: {detail}"
-    return RuntimeError(f"StarSearch {command} failed: {message}")
+def _response_error(response: dict, command: str) -> StarSearchError:
+    return StarSearchError(command, response.get("error"), response.get("detail"))
 
 
 def validate_egress_descriptor(
@@ -343,28 +344,28 @@ def validate_egress_descriptor(
     navigation, rather than silently degrading to Chromium-managed networking.
     """
     if not isinstance(raw, dict):
-        raise ValueError("StarSearch session is missing its egress descriptor")
+        raise HuginnValueError("StarSearch session is missing its egress descriptor")
     expected_mode = "upstream" if proxy_configured else "direct"
     allowed_schemes = {"http", "https", "socks5"}
     if raw.get("gateway_enforced") is not True:
-        raise ValueError("StarSearch did not confirm socket-enforced egress")
+        raise HuginnValueError("StarSearch did not confirm socket-enforced egress")
     if raw.get("mode") != expected_mode:
-        raise ValueError(
+        raise HuginnValueError(
             f"StarSearch egress mode mismatch: expected {expected_mode}, got {raw.get('mode')!r}"
         )
     if raw.get("resolution") != "local_frozen":
-        raise ValueError("StarSearch did not confirm locally frozen destination resolution")
+        raise HuginnValueError("StarSearch did not confirm locally frozen destination resolution")
     scheme = raw.get("upstream_scheme")
     identity = raw.get("upstream_identity")
     if proxy_configured:
         if scheme not in allowed_schemes:
-            raise ValueError("StarSearch returned an invalid upstream proxy scheme")
+            raise HuginnValueError("StarSearch returned an invalid upstream proxy scheme")
         if not isinstance(identity, str) or not re.fullmatch(r"[0-9a-f]{64}", identity):
-            raise ValueError("StarSearch returned an invalid upstream routing identity")
+            raise HuginnValueError("StarSearch returned an invalid upstream routing identity")
         if identity != expected_upstream_identity:
-            raise ValueError("StarSearch upstream routing identity does not match its proxy lease")
+            raise HuginnValueError("StarSearch upstream routing identity does not match its proxy lease")
     elif scheme is not None or identity is not None:
-        raise ValueError("StarSearch direct egress unexpectedly reported an upstream proxy")
+        raise HuginnValueError("StarSearch direct egress unexpectedly reported an upstream proxy")
     return {
         "gateway_enforced": True,
         "mode": expected_mode,
@@ -412,7 +413,7 @@ async def _fetch_page(
         await writer.drain()
         line = await asyncio.wait_for(reader.readline(), timeout=timeout + 15)
         if not line:
-            raise RuntimeError("StarSearch daemon closed the connection")
+            raise HuginnRuntimeError("StarSearch daemon closed the connection")
         response = json.loads(line.decode())
         if expect_ok and not response.get("ok"):
             raise _response_error(response, str(obj.get("cmd", "command")))
@@ -478,14 +479,14 @@ async def _fetch_page(
             response = await command("screenshot")
             return (response.get("result") or {}).get("data")
         elif action_type:
-            raise ValueError(f"Unsupported StarSearch action: {action_type}")
+            raise HuginnValueError(f"Unsupported StarSearch action: {action_type}")
         return None
 
     sid = None
     try:
         hs = await send(_handshake("huginn"))
         if not hs.get("compatible"):
-            raise RuntimeError(f"handshake rejected: {hs.get('error') or 'incompatible protocol'}")
+            raise StarSearchError("handshake", hs.get("error") or "IncompatibleProtocol")
         proxy_options: Any = proxy if proxy else None
         r = await send(
             {
@@ -508,7 +509,7 @@ async def _fetch_page(
         )
         sid = r.get("sid")
         if not sid:
-            raise RuntimeError("StarSearch new_session returned no session id")
+            raise HuginnRuntimeError("StarSearch new_session returned no session id")
         egress = validate_egress_descriptor(
             (r.get("result") or {}).get("egress"),
             proxy_configured=bool(proxy),
@@ -592,7 +593,7 @@ async def _fetch_page(
                 if state.url == on or (state.url is None and not moved):
                     return html, None, state
                 on, moved = state.url or on, True
-            raise RuntimeError(f"{shown(url)} kept moving to another page, so nobody knows which one was read")
+            raise HuginnRuntimeError(f"{shown(url)} kept moving to another page, so nobody knows which one was read")
 
         async def read_settled_document() -> tuple[str, Optional[str], _DocumentState, bool]:
             """The document, and whether a visitor still sees nothing after a few looks."""
@@ -624,7 +625,7 @@ async def _fetch_page(
                 # The browser moved on or loaded again, so this is a picture of another page.
                 html, content_url, state, blank = await read_settled_document()
             else:
-                raise RuntimeError(f"{shown(url)} kept changing, so no picture fits its text")
+                raise HuginnRuntimeError(f"{shown(url)} kept changing, so no picture fits its text")
         if navigation is not None:
             final_url = content_url or state.url or navigated_url
             # A page can move on after navigate answered. A status goes only
@@ -1073,10 +1074,10 @@ async def search_web(
     """
     config = STARSEARCH_SEARCH_ENGINES.get(engine)
     if config is None:
-        raise ValueError(f"unsupported StarSearch search engine: {engine}")
+        raise HuginnValueError(f"unsupported StarSearch search engine: {engine}")
     addr = tcp_addr()
     if not addr:
-        raise RuntimeError("StarSearch TCP is not configured")
+        raise HuginnRuntimeError("StarSearch TCP is not configured")
     url = config["url"].format(query=urllib.parse.quote_plus(query))
     if params:
         url += "&" + urllib.parse.urlencode(params)
@@ -1093,10 +1094,10 @@ async def search_web(
             if wall := bot_wall(html, page):
                 raise SearchBlockedError(f"{engine} answered with a bot check ({wall} captcha), not results")
             if status >= 400:
-                raise RuntimeError(f"{engine} answered HTTP {status}")
+                raise HuginnRuntimeError(f"{engine} answered HTTP {status}")
             results = config["parser"](html, limit)
             if not results and shows_nothing(page):
-                raise RuntimeError(f"{engine} returned an empty rendered document")
+                raise HuginnRuntimeError(f"{engine} returned an empty rendered document")
             return [{**result, "_egress": egress} for result in results]
         except SearchBlockedError:
             raise

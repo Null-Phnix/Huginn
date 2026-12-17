@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from .browser import BrowserManager
+from .errors import HuginnRuntimeError, HuginnValueError
 from .models import (
     OutputFormat,
     SearchEngineAttempt,
@@ -28,6 +29,7 @@ from .reading import content_words, fair_share
 from .scraper import Scraper
 from .search_filters import SearchFilters, filters_for
 from .utils import build_egress_metadata, proxy_failure_likely, scrape_failure
+from .web_address import own_words
 
 logger = logging.getLogger(__name__)
 
@@ -220,7 +222,7 @@ class Searcher:
 
     def _report_proxy_failure(self, exc: Exception) -> None:
         if self.proxy_lease and proxy_failure_likely(message=str(exc)):
-            self.proxy_lease.report_failure(str(exc))
+            self.proxy_lease.report_failure(own_words(exc))
 
     def _egress_metadata(self, existing: Any) -> Any:
         if self.proxy_provider is None or self.proxy_lease is None:
@@ -229,8 +231,7 @@ class Searcher:
 
     @staticmethod
     def _classify_engine_error(exc: Exception) -> SearchEngineError:
-        message = str(exc) or type(exc).__name__
-        lowered = message.lower()
+        lowered = (str(exc) or type(exc).__name__).lower()
         if isinstance(exc, (asyncio.TimeoutError, TimeoutError)) or "timeout" in lowered:
             code = "timeout"
         elif isinstance(exc, (ConnectionError, OSError)) or "connection" in lowered:
@@ -245,7 +246,7 @@ class Searcher:
             code = "navigation_failed"
         else:
             code = "upstream_error"
-        return SearchEngineError(code=code, message=message, retryable=True)
+        return SearchEngineError(code=code, message=own_words(exc), retryable=True)
 
     async def search(
         self,
@@ -276,7 +277,7 @@ class Searcher:
         if scrape_formats is None:
             scrape_formats = [OutputFormat.MARKDOWN]
         if engine not in {"auto", *STARSEARCH_ENGINE_NAMES}:
-            raise ValueError(f"unsupported search engine: {engine}")
+            raise HuginnValueError(f"unsupported search engine: {engine}")
 
         from . import starsearch_scrape
 
@@ -442,7 +443,7 @@ class Searcher:
                     data = await self.scraper.scrape(**kwargs)
                     failure = scrape_failure(data)
                     if failure:
-                        raise RuntimeError(failure[1])
+                        raise HuginnRuntimeError(failure[1])
                     self._report_proxy_success()
                     if self.proxy_provider is not None and self.proxy_lease is not None:
                         data.metadata = data.metadata or {}

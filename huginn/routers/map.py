@@ -8,6 +8,7 @@ from ..config import HuginnConfig
 from ..mapper import Mapper
 from ..models import ErrorCode, GraphRequest, GraphResponse, MapRequest, MapResponse
 from ..state import get_state, limiter
+from ..web_address import own_words
 
 logger = logging.getLogger(__name__)
 
@@ -30,7 +31,7 @@ async def _do_chart_site(req: MapRequest) -> MapResponse:
         return MapResponse(success=True, links=links)
     except Exception as e:
         logger.error(f"Map failed: {e}", exc_info=True)
-        return MapResponse(success=False, error=str(e))
+        return MapResponse(success=False, error=own_words(e))
 
 
 def create_map_router(config: HuginnConfig, verify_api_key) -> APIRouter:
@@ -67,6 +68,6 @@ def create_map_router(config: HuginnConfig, verify_api_key) -> APIRouter:
             return GraphResponse(success=True, data=graph)
         except Exception as e:
             logger.error(f"Graph failed: {e}", exc_info=True)
-            return GraphResponse(success=False, error=str(e), error_code=ErrorCode.INTERNAL_ERROR)
+            return GraphResponse(success=False, error=own_words(e), error_code=ErrorCode.INTERNAL_ERROR)
 
     return router

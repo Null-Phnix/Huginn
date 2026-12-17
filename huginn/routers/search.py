@@ -11,6 +11,7 @@ from ..proxy import ProxyConfigurationError, ProxyUnavailable
 from ..searcher import SEARCH_ENGINE_HEALTH, Searcher
 from ..state import get_state, limiter
 from ..utils import get_proxy_provider, scrape_options_kwargs
+from ..web_address import own_words
 
 logger = logging.getLogger(__name__)
 
@@ -27,7 +28,7 @@ async def _do_search(req: SearchRequest) -> SearchResponse:
     except (ProxyConfigurationError, ProxyUnavailable) as exc:
         return SearchResponse(
             success=False,
-            error=str(exc),
+            error=own_words(exc),
             error_code=(
                 "invalid_proxy"
                 if isinstance(exc, ProxyConfigurationError)
@@ -77,7 +78,7 @@ async def _do_search(req: SearchRequest) -> SearchResponse:
         )
     except Exception as e:
         logger.error(f"Search failed: {e}", exc_info=True)
-        return SearchResponse(success=False, error=str(e), error_code="search_failed")
+        return SearchResponse(success=False, error=own_words(e), error_code="search_failed")
 
 
 def create_search_router(config: HuginnConfig, verify_api_key) -> APIRouter:

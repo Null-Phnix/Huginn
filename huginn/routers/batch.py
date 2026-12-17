@@ -20,6 +20,7 @@ from ..utils import (
     proxy_failure_likely,
     scrape_failure,
 )
+from ..web_address import own_words
 
 logger = logging.getLogger(__name__)
 
@@ -122,15 +123,15 @@ async def _do_flock_scrape(req: FlockRequest, config: HuginnConfig) -> FlockResp
                 )
             except ProxyUnavailable as e:
                 return FlockResultItem(
-                    url=url, success=False, error=str(e),
+                    url=url, success=False, error=own_words(e, url),
                     error_code=ErrorCode.SERVICE_UNAVAILABLE,
                 )
             except Exception as e:
                 if proxy_lease and proxy_failure_likely(message=str(e)):
-                    proxy_lease.report_failure(str(e))
+                    proxy_lease.report_failure(own_words(e))
                 return FlockResultItem(
                     url=url, success=False,
-                    error=str(e),
+                    error=own_words(e, url),
                     error_code=_map_exception_to_error_code(e),
                 )
 
@@ -143,7 +144,7 @@ async def _do_flock_scrape(req: FlockRequest, config: HuginnConfig) -> FlockResp
         elif isinstance(item, Exception):
             results.append(FlockResultItem(
                 url=req.urls[i] if i < len(req.urls) else "unknown",
-                success=False, error=str(item),
+                success=False, error=own_words(item),
                 error_code=ErrorCode.NAVIGATION_FAILED,
             ))
 

@@ -8,6 +8,7 @@ from typing import Any, Optional
 from urllib.parse import SplitResult, unquote, urlsplit, urlunsplit
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
+_NET_CODE = re.compile(r"net::ERR_[A-Z_]+")
 # A browser refuses a host name with one of these in it.
 _NOT_IN_A_HOST = frozenset("#/<>?@[\\]^|%")
 
@@ -117,16 +118,21 @@ def shown(address: Any) -> str:
     return urlunsplit((parts.scheme, parts.netloc.rpartition("@")[2], parts.path, "", ""))
 
 
-def own_words(exc: BaseException) -> str:
-    """What an error says, when Huginn wrote it. A library's text can quote a whole address.
+def own_words(exc: BaseException, address: Any = None) -> str:
+    """What to tell a caller about an error.
 
-    The HTTP status of a library's error is kept, because it says what to do.
+    An error class of Huginn's own says it in its own text. The text of any
+    other error can quote a whole address or a key, so only its kind is given,
+    with the site of *address*. An HTTP status and a code such as
+    net::ERR_NAME_NOT_RESOLVED are kept, because they say what to do.
     """
     kind = type(exc)
     library = kind.__module__.partition(".")[0]
-    # Huginn raises these two with words of its own.
-    if library == "huginn" or kind in (ValueError, RuntimeError):
+    said = getattr(exc, "public", None)  # Words for a caller beside a text that is not for one.
+    if library == "huginn" and said is None:
         return str(exc) or kind.__name__
-    said = kind.__name__ if library == "builtins" else f"{library} raised {kind.__name__}"
+    said = said or (kind.__name__ if library == "builtins" else f"{library} raised {kind.__name__}")
     status = getattr(getattr(exc, "response", None), "status_code", None)
-    return f"{said} (HTTP {status})" if type(status) is int else said
+    code = f"HTTP {status}" if type(status) is int else "".join(_NET_CODE.findall(str(exc))[:1])
+    site = origin(address)
+    return said + (f" ({code})" if code else "") + (f" at {site[1]}" if site else "")
