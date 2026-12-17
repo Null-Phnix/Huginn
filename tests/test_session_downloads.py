@@ -1,0 +1,382 @@
+"""Files a browser session downloaded, through Huginn's session routes."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import urllib.parse
+from unittest.mock import AsyncMock
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+
+from huginn.api import create_app
+from huginn.config import HuginnConfig
+from huginn.session_downloads import PIECE_BYTES, PieceError, checked_piece
+from huginn.starsearch_scrape import _response_error
+from huginn.state import get_state, reset_state
+
+KEY = "key-a"
+AUTH = {"Authorization": f"Bearer {KEY}"}
+SID = "sid-dl"
+
+
+def _egress() -> dict:
+    return {
+        "gateway_enforced": True,
+        "mode": "direct",
+        "upstream_scheme": None,
+        "upstream_identity": None,
+        "resolution": "local_frozen",
+    }
+
+
+class FakeDaemon:
+    """A StarSearch daemon with a download folder, as `get_download` answers it.
+
+    `files` maps a name to its bytes and whether it is complete. `piece_bytes`
+    is the daemon's piece size. `tamper(offset, piece)` may change a piece
+    before it is sent.
+    """
+
+    def __init__(self) -> None:
+        self.files: dict[str, tuple[bytes, bool]] = {}
+        self.piece_bytes = PIECE_BYTES
+        self.knows_downloads = True
+        self.tamper = None
+        self.calls: list[dict] = []
+
+    def fail(self, payload: dict, error: str):
+        raise _response_error({"ok": False, "error": error}, payload["cmd"])
+
+    async def __call__(self, payload: dict, timeout: float = 30.0) -> dict:
+        self.calls.append(payload)
+        cmd = payload["cmd"]
+        if cmd in {"list_downloads", "get_download"} and not self.knows_downloads:
+            self.fail(payload, f"ParseError: unknown variant `{cmd}`, expected one of `status`")
+        if cmd == "new_session":
+            result = {"sid": SID, "daemon_instance_id": "a" * 32, "egress": _egress()}
+            return {"ok": True, "sid": SID, "result": result}
+        if cmd == "list_downloads":
+            files = [
+                {"name": name, "size": len(body), "complete": complete}
+                for name, (body, complete) in sorted(self.files.items())
+            ]
+            return {"ok": True, "sid": SID, "result": {"files": files}}
+        if cmd == "get_download":
+            return {"ok": True, "sid": SID, "result": self.piece(payload)}
+        if cmd == "navigate" and payload["url"].endswith(".pdf"):
+            return {
+                "ok": True,
+                "sid": SID,
+                "result": {
+                    "url": payload["url"],
+                    "status": None,
+                    "download": {"url": payload["url"], "suggested_filename": "report.pdf"},
+                },
+            }
+        if cmd == "navigate" and payload["url"].endswith(".zip"):
+            self.fail(payload, f"DownloadRefused: {payload['url']} is a download")
+        if cmd == "close_session":
+            return {"ok": True, "sid": SID, "result": {"closed": True, "warnings": []}}
+        return {"ok": True, "sid": SID, "result": {"url": payload.get("url")}}
+
+    def piece(self, payload: dict) -> dict:
+        name, offset = payload["name"], payload["offset"]
+        if name not in self.files:
+            self.fail(payload, "DownloadNotFound: no such file")
+        body, complete = self.files[name]
+        data = body[offset : offset + self.piece_bytes]
+        piece = {
+            "name": name,
+            "offset": offset,
+            "size": len(body),
+            "data": base64.b64encode(data).decode(),
+            "last": offset + len(data) >= len(body),
+            "complete": complete,
+        }
+        if self.tamper:
+            piece = self.tamper(offset, piece)
+        return piece
+
+
+@pytest.fixture(autouse=True)
+def clean_state():
+    reset_state()
+    yield
+    reset_state()
+
+
+@pytest.fixture
+def daemon(monkeypatch) -> FakeDaemon:
+    fake = FakeDaemon()
+    monkeypatch.setattr("huginn.routers.browser_sessions.daemon_command", fake)
+    monkeypatch.setattr(
+        "huginn.routers.browser_sessions.daemon_status",
+        AsyncMock(return_value={"configured": True, "reachable": True, "instance_id": "a" * 32}),
+    )
+    return fake
+
+
+@pytest.fixture
+def config() -> HuginnConfig:
+    config = HuginnConfig()
+    config.server.api_key = KEY
+    return config
+
+
+def _client(config: HuginnConfig) -> AsyncClient:
+    return AsyncClient(transport=ASGITransport(app=create_app(config)), base_url="http://test")
+
+
+async def _open(client: AsyncClient, **options) -> dict:
+    response = await client.post("/v1/browser/sessions", json=options, headers=AUTH)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _file_url(name: str) -> str:
+    return f"/v1/browser/sessions/{SID}/downloads/file?" + urllib.parse.urlencode({"name": name})
+
+
+@pytest.mark.asyncio
+async def test_downloads_are_off_unless_the_session_asks(daemon, config):
+    async with _client(config) as client:
+        session = await _open(client)
+        listed = await client.get(f"/v1/browser/sessions/{SID}/downloads", headers=AUTH)
+
+    assert daemon.calls[0]["opts"]["capabilities"]["download"] is False
+    assert session["allow_downloads"] is False
+    assert listed.status_code == 403
+    assert listed.json()["detail"]["code"] == "downloads_disabled"
+    assert "allow_downloads=true" in listed.json()["detail"]["message"]
+    assert [call["cmd"] for call in daemon.calls] == ["new_session"]
+
+
+@pytest.mark.asyncio
+async def test_downloads_need_a_configured_api_key(daemon):
+    async with _client(HuginnConfig()) as client:
+        response = await client.post("/v1/browser/sessions", json={"allow_downloads": True})
+
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "downloads_auth_required"
+    assert daemon.calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_session_with_downloads_lists_its_files(daemon, config):
+    daemon.files = {"b.pdf": (b"12345", True), "a.zip": (b"12", False)}
+    async with _client(config) as client:
+        session = await _open(client, allow_downloads=True)
+        listed = await client.get(f"/v1/browser/sessions/{SID}/downloads", headers=AUTH)
+
+    assert daemon.calls[0]["opts"]["capabilities"]["download"] is True
+    assert session["allow_downloads"] is True
+    assert listed.json()["files"] == [
+        {"name": "a.zip", "size": 2, "complete": False},
+        {"name": "b.pdf", "size": 5, "complete": True},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_another_key_cannot_read_a_sessions_files(daemon, config):
+    daemon.files = {"secret.pdf": (b"secret", True)}
+    async with _client(config) as client:
+        await _open(client, allow_downloads=True)
+        # Huginn has one key at a time: a caller with the next key is another caller.
+        config.server.api_key = "key-b"
+        other = {"Authorization": "Bearer key-b"}
+        listed = await client.get(f"/v1/browser/sessions/{SID}/downloads", headers=other)
+        fetched = await client.get(_file_url("secret.pdf"), headers=other)
+
+    assert listed.status_code == 404
+    assert fetched.status_code == 404
+    assert listed.json()["detail"]["code"] == "session_not_found"
+    assert [call["cmd"] for call in daemon.calls] == ["new_session", "list_downloads"]
+
+
+@pytest.mark.asyncio
+async def test_a_session_huginn_did_not_open_has_no_files_here(daemon, config):
+    async with _client(config) as client:
+        response = await client.get("/v1/browser/sessions/someone-else/downloads", headers=AUTH)
+
+    assert response.status_code == 404
+    assert daemon.calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_file_larger_than_one_piece_arrives_whole(daemon, config):
+    body = bytes(range(256)) * (PIECE_BYTES // 256) + b"tail of the file"
+    daemon.files = {"big.bin": (body, True)}
+    async with _client(config) as client:
+        await _open(client, allow_downloads=True)
+        response = await client.get(_file_url("big.bin"), headers=AUTH)
+
+    assert response.status_code == 200
+    assert response.headers["content-length"] == str(len(body))
+    assert response.headers["content-type"] == "application/octet-stream"
+    assert hashlib.sha256(response.content).hexdigest() == hashlib.sha256(body).hexdigest()
+    offsets = [call["offset"] for call in daemon.calls if call["cmd"] == "get_download"]
+    assert offsets == [0, PIECE_BYTES]
+
+
+@pytest.mark.asyncio
+async def test_a_first_piece_at_the_wrong_offset_is_refused(daemon, config):
+    daemon.files = {"f.bin": (b"0123456789", True)}
+    daemon.tamper = lambda offset, piece: {**piece, "offset": offset + 1}
+    async with _client(config) as client:
+        await _open(client, allow_downloads=True)
+        response = await client.get(_file_url("f.bin"), headers=AUTH)
+
+    assert response.status_code == 502
+    assert response.json()["detail"]["code"] == "invalid_daemon_response"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"offset": 0},  # the first piece again, in place of the second
+        {"size": 11},  # the file grew between pieces
+    ],
+)
+async def test_a_later_piece_that_does_not_fit_ends_the_body_early(daemon, config, change):
+    daemon.files = {"f.bin": (b"0123456789", True)}
+    daemon.piece_bytes = 4
+    daemon.tamper = lambda offset, piece: {**piece, **change} if offset == 4 else piece
+    async with _client(config) as client:
+        await _open(client, allow_downloads=True)
+        with pytest.raises(RuntimeError, match="response already started") as raised:
+            await client.get(_file_url("f.bin"), headers=AUTH)
+
+    # The headers were sent, so the server can only end the body early.
+    assert raised.value.__cause__.detail["code"] == "invalid_daemon_response"
+
+
+@pytest.mark.asyncio
+async def test_an_unfinished_file_is_not_sent(daemon, config):
+    daemon.files = {"f.bin": (b"0123", False)}
+    async with _client(config) as client:
+        await _open(client, allow_downloads=True)
+        response = await client.get(_file_url("f.bin"), headers=AUTH)
+
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "download_incomplete"
+    assert response.json()["detail"]["retryable"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_hostile_file_name_reaches_the_header_only_encoded(daemon, config):
+    name = 'a"b\r\nSet-Cookie: x=1; \\ é.pdf'
+    daemon.files = {name: (b"%PDF-1.7", True)}
+    async with _client(config) as client:
+        await _open(client, allow_downloads=True)
+        response = await client.get(_file_url(name), headers=AUTH)
+
+    disposition = response.headers["content-disposition"]
+    quoted = disposition.split('filename="', 1)[1].split('"', 1)[0]
+    encoded = disposition.split("filename*=UTF-8''", 1)[1]
+    assert response.status_code == 200
+    assert "set-cookie" not in response.headers
+    assert quoted == "a_b__Set-Cookie_ x_1_ _ _.pdf"
+    assert urllib.parse.unquote(encoded) == name
+    assert response.content == b"%PDF-1.7"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["../etc/passwd", "..", "a/b"])
+async def test_a_path_is_never_a_download_name(daemon, config, name):
+    async with _client(config) as client:
+        await _open(client, allow_downloads=True)
+        response = await client.get(_file_url(name), headers=AUTH)
+
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "invalid_download_name"
+    assert "get_download" not in [call["cmd"] for call in daemon.calls]
+
+
+@pytest.mark.asyncio
+async def test_an_old_starsearch_is_refused_when_the_session_opens(daemon, config):
+    daemon.knows_downloads = False
+    async with _client(config) as client:
+        response = await client.post(
+            "/v1/browser/sessions", json={"allow_downloads": True}, headers=AUTH
+        )
+
+    detail = response.json()["detail"]
+    assert response.status_code == 502
+    assert detail["code"] == "starsearch_downloads_unsupported"
+    assert "5e83fc3" in detail["message"]
+    assert [call["cmd"] for call in daemon.calls] == [
+        "new_session",
+        "list_downloads",
+        "close_session",
+    ]
+    assert SID not in get_state().browser_sessions
+
+
+@pytest.mark.asyncio
+async def test_a_visit_that_becomes_a_download_names_the_file(daemon, config):
+    async with _client(config) as client:
+        await _open(client, allow_downloads=True)
+        response = await client.post(
+            f"/v1/browser/sessions/{SID}/commands",
+            json={"command": "navigate", "url": "https://example.com/report.pdf"},
+            headers=AUTH,
+        )
+
+    assert response.status_code == 200
+    assert response.json()["result"]["download"]["suggested_filename"] == "report.pdf"
+
+
+@pytest.mark.asyncio
+async def test_a_refused_download_says_how_to_allow_it(daemon, config):
+    async with _client(config) as client:
+        await _open(client)
+        response = await client.post(
+            f"/v1/browser/sessions/{SID}/commands",
+            json={"command": "navigate", "url": "https://example.com/file.zip"},
+            headers=AUTH,
+        )
+
+    assert response.status_code == 403
+    assert response.json()["detail"]["code"] == "downloads_disabled"
+    assert "allow_downloads=true" in response.json()["detail"]["message"]
+
+
+def _piece(**change) -> dict:
+    piece = {
+        "name": "f",
+        "offset": 0,
+        "size": 4,
+        "data": base64.b64encode(b"abcd").decode(),
+        "last": True,
+        "complete": True,
+    }
+    return {**piece, **change}
+
+
+@pytest.mark.parametrize(
+    "piece",
+    [
+        _piece(last=False),  # the bytes reach the end, the flag says more follow
+        _piece(size=8, data="", last=False),  # empty before the end: would loop forever
+        _piece(data="YWJj!ZA=="),  # "abcd" with a stray mark a loose decoder drops
+        _piece(name="g"),  # another file
+    ],
+)
+def test_a_piece_that_contradicts_itself_is_refused(piece):
+    with pytest.raises(PieceError):
+        checked_piece(piece, name="f", offset=0, size=None)
+
+
+def test_a_piece_past_the_end_of_the_file_is_refused():
+    with pytest.raises(PieceError, match="past the file"):
+        checked_piece(_piece(size=2), name="f", offset=0, size=None)
+
+
+def test_a_piece_larger_than_starsearch_sends_is_refused():
+    data = base64.b64encode(bytes(PIECE_BYTES + 1)).decode()
+    piece = _piece(size=PIECE_BYTES + 2, data=data, last=False)
+    with pytest.raises(PieceError, match="past the file"):
+        checked_piece(piece, name="f", offset=0, size=None)

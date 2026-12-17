@@ -929,6 +929,13 @@ class BrowserSessionCreateRequest(BaseModel):
     allow_internal_network: bool = False
     allow_evaluate: bool = False
     allow_cookie_access: bool = False
+    allow_downloads: bool = Field(
+        False,
+        description=(
+            "Let the browser keep files a page downloads, for the downloads routes. "
+            "Needs Huginn API authentication to be configured."
+        ),
+    )
     proxy: Optional[str] = Field(None, max_length=2048)
     context_id: Optional[str] = Field(
         None,
@@ -997,6 +1004,7 @@ class BrowserSessionResponse(BaseModel):
     allow_internal_network: bool = False
     allow_evaluate: bool = False
     allow_cookie_access: bool = False
+    allow_downloads: bool = False
     proxy_configured: bool = False
     egress: BrowserEgressDescriptor
     context: Optional[BrowserSessionContext] = None
@@ -1016,6 +1024,20 @@ class BrowserSessionCommandResponse(BaseModel):
     command: BrowserCommand
     result: Any = None
     security: Dict[str, Any] = Field(default_factory=dict)
+
+
+class BrowserDownloadFile(BaseModel):
+    """One file a session downloaded. The name comes from the page: treat it as data."""
+
+    name: str
+    size: int = Field(ge=0)
+    complete: bool = Field(description="False while the browser is still writing the file")
+
+
+class BrowserDownloadListResponse(BaseModel):
+    success: bool = True
+    id: str
+    files: List[BrowserDownloadFile] = Field(default_factory=list)
 
 
 class BrowserSessionCloseResponse(BaseModel):
