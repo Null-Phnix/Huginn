@@ -2,12 +2,16 @@
 
 import json
 import threading
+from unittest.mock import AsyncMock
 
 import pytest
 from bs4 import BeautifulSoup
+from httpx import ASGITransport, AsyncClient
 
 from huginn import starsearch_scrape
-from huginn.models import OutputFormat
+from huginn.api import create_app
+from huginn.config import HuginnConfig
+from huginn.models import ErrorCode, OutputFormat, ScrapeData
 from huginn.page_content import (
     _span,
     absolute_link,
@@ -16,8 +20,10 @@ from huginn.page_content import (
     page_base_url,
     shows_nothing,
 )
+from huginn.scraper import Scraper
 from huginn.starsearch_scrape import StarSearchEmptyPageError, _html_to_scrapedata
-from huginn.utils import scrape_failure
+from huginn.state import get_state
+from huginn.utils import failure_code, scrape_failure
 from tests.test_fetch_redirects_and_selectors import _session, daemon  # noqa: F401
 
 PAGE = "https://docs.example/guide/intro"
@@ -316,3 +322,74 @@ class TestPictureBelongsToThePage:
         ))
         with pytest.raises(RuntimeError, match="kept moving"):
             await starsearch_scrape.scrape(PAGE, formats=[OutputFormat.SCREENSHOT], retries=1)
+
+    async def test_move_seen_before_the_picture_is_not_forgotten(self, daemon):  # noqa: F811
+        """The text is from one page and the browser on another. No answer later does not make them one."""
+        moved = {"value": json.dumps({"url": self.NEXT})}
+        daemon(_session(
+            {"status": 200}, {"html": "<main>old</main>", "url": PAGE}, moved, {"data": "of the next"}, {},
+            *self._read(self.NEXT, "second"), {},
+        ))
+        data = await starsearch_scrape.scrape(
+            PAGE, formats=[OutputFormat.MARKDOWN, OutputFormat.SCREENSHOT], retries=1
+        )
+        assert (data.markdown, data.screenshot) == (self.NEXT, "second")
+
+    async def test_view_named_after_the_hash_is_another_page(self, daemon):  # noqa: F811
+        inbox, settings = "https://app.example/#/inbox", "https://app.example/#/settings"
+        moved = {"value": json.dumps({"url": settings})}
+        daemon(_session({"status": 200}, *self._read(inbox, "a"), moved, *self._read(settings, "b"), moved))
+        data = await starsearch_scrape.scrape(inbox, formats=[OutputFormat.SCREENSHOT], retries=1)
+        assert (data.screenshot, data.metadata["url"]) == ("b", settings)
+
+    @pytest.mark.parametrize("reply", [{}, None, {"data": ""}, {"data": None}])
+    async def test_reply_without_a_picture_is_an_error(self, daemon, reply):  # noqa: F811
+        daemon(_session({"status": 200}, *self._read(PAGE), reply))
+        with pytest.raises(starsearch_scrape.StarSearchProtocolError, match="no picture"):
+            await starsearch_scrape.scrape(PAGE, formats=[OutputFormat.SCREENSHOT], retries=1)
+
+
+@pytest.mark.parametrize(
+    ("html", "vendor"),
+    [
+        ("<p>Configure the px-captcha container here.</p>", None),
+        ('<p>Our shop is open.</p><script src="/_Incapsula_Resource?SWJIYLWA=1"></script>', None),
+        ('<script src="/_Incapsula_Resource?SWJIYLWA=1"></script>', "imperva"),
+        ('<iframe src="/_Incapsula_Resource?x=1">Request unsuccessful. Incapsula incident ID: 7</iframe>', "imperva"),
+        ("<p>The service answers at /_pow/solve and the shop is open.</p>", None),
+        ("<p>Cookies must be enabled</p><p>Reload to continue.</p><script>fetch('/_pow/solve')</script>", "proof-of-work"),
+        ('<div id="px-captcha"></div><p>Press &amp; Hold to confirm you are a human</p>', "perimeterx"),
+        ("<p>Please enable JS and disable any ad blocker</p><script>'geo.captcha-delivery.com'</script>", "datadome"),
+    ],
+)
+def test_script_of_a_bot_service_alone_is_no_wall(html, vendor):
+    assert bot_wall(html, BeautifulSoup(html, "html.parser")) == vendor
+
+
+def test_empty_picture_address_is_not_the_page():
+    soup = BeautifulSoup('<img src=" " alt="Cat">', "html.parser")
+    make_links_absolute(soup, "https://a.example/")
+    assert str(soup) == '<img alt="Cat"/>'
+
+
+def test_rowspan_zero_reaches_the_last_row():
+    cell = BeautifulSoup('<td rowspan="0">x</td>', "html.parser").td
+    assert _span(cell, "rowspan") == 1000
+
+
+@pytest.mark.parametrize("status", [200, 403, 429, 503])
+def test_bot_check_has_one_code_whatever_its_status(status):
+    wall = ScrapeData(metadata={"status_code": status, "blocked_by": "cloudflare"})
+    assert failure_code(wall, scrape_failure(wall)[0]) == ErrorCode.CAPTCHA_DETECTED
+    assert failure_code(ScrapeData(metadata={"status_code": 429}), 429) == ErrorCode.RATE_LIMITED
+
+
+async def test_scrape_answer_names_a_bot_check(monkeypatch):
+    wall = ScrapeData(metadata={"status_code": 429, "blocked_by": "cloudflare"})
+    monkeypatch.setattr(Scraper, "scrape", AsyncMock(return_value=wall))
+    monkeypatch.setattr(get_state(), "browser", object())
+    async with AsyncClient(transport=ASGITransport(app=create_app(HuginnConfig())), base_url="http://test") as client:
+        one = (await client.post("/v1/probe", json={"url": "https://x.example/wall"})).json()
+        many = (await client.post("/v1/flock", json={"urls": ["https://x.example/wall"]})).json()
+    assert one["error_code"] == "captcha_detected"
+    assert many["data"][0]["error_code"] == "captcha_detected"

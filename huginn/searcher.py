@@ -157,11 +157,12 @@ def fitting_share(query: str, results: List[Dict[str, Any]]) -> float:
     """Share of the results that hold a fair part of the question's words, 0 to 1.
 
     An engine that distrusts a visitor can return a full page of results for
-    one word of the question, and they look like a success. A question of one
-    word cannot be judged, so everything fits it.
+    one word of the question, and they look like a success. A question with no
+    such word cannot be judged, so everything fits it. Neither can one word in a
+    script that is often written without spaces.
     """
     words = content_words(query)
-    if len(words) < 2 or not results:
+    if not words or not results or (len(words) == 1 and not "".join(words).isascii()):
         return 1.0
     needed = fair_share(words)
     fitting = sum(

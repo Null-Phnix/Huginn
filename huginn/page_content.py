@@ -10,6 +10,9 @@ from bs4 import BeautifulSoup, Tag
 # A wall shows a sentence or two. An article about bot walls is longer than this.
 _WALL_MAX_TEXT = 1500
 # (who, needs both) pairs: text in the raw HTML, and text a visitor sees.
+# An empty sentence: the marker is enough, when it is not itself text on the page.
+# None: the visitor must see no text at all, because these services put their script
+# on ordinary pages too.
 _WALL_MARKERS = (
     # Turnstile also sits on ordinary login forms, so its script alone proves nothing.
     ("cloudflare", "challenges.cloudflare.com", "just a moment"),
@@ -18,9 +21,12 @@ _WALL_MARKERS = (
     ("cloudflare", "/cdn-cgi/challenge-platform/", "cookies to continue"),
     ("cloudflare", "cf-error-details", "you have been blocked"),
     ("datadome", "captcha-delivery.com", ""),
-    ("perimeterx", "px-captcha", ""),
+    ("perimeterx", "px-captcha", None),
+    ("perimeterx", "px-captcha", "press & hold"),
+    ("perimeterx", "px-captcha", "access to this page has been denied"),
     ("akamai", "errors.edgesuite.net", "access denied"),
-    ("imperva", "_incapsula_resource", ""),
+    ("imperva", "_incapsula_resource", None),
+    ("imperva", "_incapsula_resource", "incapsula incident id"),
     ("proof-of-work", "/_pow/solve", ""),
     ("duckduckgo", "", "unfortunately, bots use duckduckgo too"),
     ("unknown", "", "enable javascript and cookies to continue"),
@@ -67,8 +73,12 @@ def bot_wall(html: str, soup: BeautifulSoup) -> Optional[str]:
     if len(text) > _WALL_MAX_TEXT:
         return None
     source = html.lower()
+    silent = not (soup.body or soup).get_text(strip=True)
     for vendor, marker, sentence in _WALL_MARKERS:
-        if marker in source and sentence in text:
+        if marker not in source:
+            continue
+        seen = silent if sentence is None else sentence in text if sentence else not marker or marker not in text
+        if seen:
             if sentence in _FORM_SENTENCES and _has_form_to_fill(soup):
                 continue
             return vendor
@@ -138,7 +148,9 @@ def make_links_absolute(root: Tag, base_url: str) -> None:
             anchor.unwrap()
     for image in root.find_all("img", src=True):
         source = image["src"].strip()
-        if not source.startswith("data:"):
+        if not source:
+            del image["src"]  # It would become the address of the page.
+        elif not source.startswith("data:"):
             try:
                 image["src"] = urljoin(base_url, source)
             except ValueError:
@@ -152,6 +164,8 @@ def _span(cell: Tag, name: str) -> int:
         return 1
     # int() refuses a number of thousands of digits.
     digits = value.lstrip("0")
+    if not digits and name == "rowspan":
+        return 1000  # Zero means all the rows that are left.
     return int(digits or 1) if len(digits) <= 3 else 1000
 
 

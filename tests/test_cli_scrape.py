@@ -86,3 +86,19 @@ async def test_backend_is_reported_and_missing_starsearch_warns(monkeypatch, cap
         result = await Scraper(_mock_browser(True, 200)).scrape("https://example.com", render_mode="full")
     assert result.metadata["backend"] == "playwright"
     assert "StarSearch is not configured (set HUGINN_STARSEARCH_TCP)" in caplog.text
+
+
+@pytest.mark.parametrize("broken", ["browser", "scraper"])
+def test_exception_still_writes_json(tmp_path, broken):
+    out = tmp_path / "out.json"
+    out.write_text('{"markdown": "from an older run"}')
+    start = AsyncMock(side_effect=RuntimeError("no browser") if broken == "browser" else None)
+    scraper = AsyncMock()
+    scraper.scrape.side_effect = TimeoutError()
+    said = "no browser" if broken == "browser" else "TimeoutError"
+    with patch("huginn.cli._get_browser", start), patch("huginn.scraper.Scraper", return_value=scraper):
+        to_file = runner.invoke(cli, ["scrape", "https://example.com", "-o", str(out)])
+        piped = runner.invoke(cli, ["scrape", "https://example.com", "-F", "json"])
+    assert (to_file.exit_code, piped.exit_code) == (1, 1)
+    for text in (out.read_text(), piped.stdout):
+        assert json.loads(text)["metadata"] == {"url": "https://example.com", "error": said}

@@ -446,8 +446,10 @@ def _select_content(result: Any, selector: str) -> dict[str, Any]:
     if "matches" in result:
         matches = result["matches"]
         # An element always has HTML, so a count and an empty text disagree.
-        if type(matches) is not int or matches < 0 or (matches == 0) != (result["html"] == ""):
+        if type(matches) is not int or matches < 0 or (matches == 0) != (not result["html"].strip()):
             raise _malformed_content("returned an invalid match count")
+        if matches == 0 and result.get("text"):
+            raise _malformed_content("returned text, and says that nothing matched")
         return result
     if not result["html"].strip():
         raise _malformed_content("returned an empty page, so nothing can be said about the selector")

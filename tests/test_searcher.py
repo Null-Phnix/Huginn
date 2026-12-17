@@ -516,7 +516,9 @@ class TestResultsFit:
             (QUESTION, GOOD, 1),
             (QUESTION, JUNK, 0),
             (QUESTION, GOOD * 5 + JUNK, 0.5),
-            ("prometheus", JUNK, 1),
+            ("prometheus", JUNK, 0),
+            ("melatonin", GOOD, 1),
+            ("東京タワー観光", JUNK, 1),
             ("what is the", JUNK, 1),
         ],
     )
@@ -528,13 +530,18 @@ class TestResultsFit:
         assert fitting_share("python timeout", python) == 0
 
 
-async def _search(monkeypatch, answers, **kwargs):
+async def _search(monkeypatch, answers, query=None, **kwargs):
     async def fake_search(engine, query, limit, *, proxy=None, params=None):
         return answers[engine]
 
     monkeypatch.setattr(starsearch_scrape, "search_web", fake_search)
     searcher = Searcher(browser=None, health_registry=SearchEngineHealthRegistry())
-    return searcher, await searcher.search(QUESTION, scrape_results=False, **kwargs)
+    return searcher, await searcher.search(query or QUESTION, scrape_results=False, **kwargs)
+
+
+async def test_engine_without_the_one_word_asked_for_is_passed_over(monkeypatch):
+    searcher, results = await _search(monkeypatch, {"duckduckgo": JUNK, "bing": GOOD}, query="melatonin")
+    assert results[0].metadata["engine"] == "bing"
 
 
 async def test_engine_that_answers_another_question_is_passed_over(monkeypatch):
@@ -547,7 +554,7 @@ async def test_engine_that_answers_another_question_is_passed_over(monkeypatch):
 
 @pytest.mark.parametrize(("good", "low"), [(1, True), (2, True), (3, False)])
 async def test_three_fitting_results_in_ten_are_enough(monkeypatch, good, low):
-    answers = {"duckduckgo": GOOD * good + JUNK, "bing": [], "brave": []}
+    answers = {"duckduckgo": GOOD * good + JUNK[:1] * (10 - good), "bing": [], "brave": []}
     searcher, _ = await _search(monkeypatch, answers)
     assert searcher.last_metadata.low_relevance is low
 
@@ -615,6 +622,9 @@ def test_brave_result_hidden_behind_its_redirect_is_dropped():
         ("<body></body>", 200, "upstream_error", 3),
         ("", 200, "upstream_error", 3),
         (GOOD_PAGE, 500, "upstream_error", 3),
+        (GOOD_PAGE + "Unfortunately, bots use DuckDuckGo too.", 200, "captcha_detected", 1),
+        (RuntimeError("get_content failed"), 429, "rate_limited", 1),
+        (RuntimeError("get_content failed"), 200, "upstream_error", 3),
     ],
 )
 async def test_failed_page_of_an_engine_is_no_empty_search(monkeypatch, html, status, code, asked):
@@ -623,6 +633,8 @@ async def test_failed_page_of_an_engine_is_no_empty_search(monkeypatch, html, st
     async def fetch(addr, url, *, navigation, **_):
         calls.append(url)
         navigation["status"] = status
+        if isinstance(html, Exception):
+            raise html
         return html, None, {}
 
     monkeypatch.setenv("HUGINN_STARSEARCH_TCP", "127.0.0.1:1")

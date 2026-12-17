@@ -15,6 +15,7 @@ from ..utils import (
     EGRESS_CACHE_CONTRACT,
     _map_exception_to_error_code,
     attach_egress_metadata,
+    failure_code,
     get_proxy_provider,
     proxy_failure_likely,
     scrape_failure,
@@ -99,7 +100,7 @@ async def _do_flock_scrape(req: FlockRequest, config: HuginnConfig) -> FlockResp
                         success=False,
                         data=data,
                         error=message,
-                        error_code=ErrorCode.from_http_status(status),
+                        error_code=failure_code(data, status),
                     )
                 proxy_lease.report_success()
                 attach_egress_metadata(data, proxy_provider, proxy_lease)

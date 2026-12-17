@@ -17,6 +17,7 @@ from ..utils import (
     EGRESS_CACHE_CONTRACT,
     _map_exception_to_error_code,
     attach_egress_metadata,
+    failure_code,
     get_proxy_provider,
     proxy_failure_likely,
     scrape_failure,
@@ -142,12 +143,14 @@ async def _do_scrape(request: Request, req: ScrapeRequest, config: HuginnConfig)
     cache_context = _cache_context(req, proxy_provider.cache_identity())
     cached = await get_cached_scrape_result(req.url, formats, extra=cache_context) if cacheable else None
     if cached:
+        response = await _page_response(req, cached, cached=True)
         if state.replay_log:
             await state.replay_log.log_scrape(
-                url=req.url, method="scrape", status="cache_hit",
+                url=req.url, method="scrape", status="cache_hit" if response.success else "error",
+                error=None if response.success else f"from the cache: {response.error}",
                 request=req.model_dump(exclude_none=True),
             )
-        return await _page_response(req, cached, cached=True)
+        return response
 
     scraper = Scraper(state.browser, cb)
     proxy_lease = None
@@ -191,7 +194,7 @@ async def _do_scrape(request: Request, req: ScrapeRequest, config: HuginnConfig)
                 success=False,
                 data=data,
                 error=message,
-                error_code=ErrorCode.from_http_status(status),
+                error_code=failure_code(data, status),
             )
 
         if proxy_lease:

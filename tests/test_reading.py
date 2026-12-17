@@ -2,6 +2,7 @@
 
 import threading
 import time
+from unittest.mock import AsyncMock
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -304,6 +305,14 @@ class TestContinuation:
             text += answer["data"]["markdown"]
         assert text == GUIDE * 20
 
+    async def test_log_tells_a_changed_page_from_a_cache_hit(self, read, monkeypatch):
+        first = await read()
+        log = AsyncMock()
+        monkeypatch.setattr(get_state(), "replay_log", log)
+        assert (await read(**self._next(first)))["success"] is True
+        await read(**{**self._next(first), "page_version": "0" * 16})
+        assert [call.kwargs["status"] for call in log.log_scrape.await_args_list] == ["cache_hit", "error"]
+
     @pytest.mark.parametrize("private", [{}, {"cookies": {"a": "b"}}])
     async def test_changed_page_is_not_joined_to_the_old_one(self, read, private):
         first = await read(**private)
@@ -338,3 +347,10 @@ class TestContinuation:
 
 def test_broken_address_still_has_a_key():
     assert cache.make_cache_key("http://[broken", ())
+
+
+@pytest.mark.parametrize("filler", ["foo\t", "foo,", "foo/"])
+def test_word_at_a_cut_is_still_found(filler):
+    for length in range(220, 230):
+        text, info = read_relevant(filler * length + "needle", "needle", 900)
+        assert "needle" in text, length

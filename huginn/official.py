@@ -104,7 +104,16 @@ def _search_words(query: str) -> str:
 
 def _plain(html: str) -> str:
     """Text of a title or snippet that arrives as HTML."""
+    # A block or a line break ends a word. Bold inside a word does not.
+    html = re.sub(r"</?(?:p|br|div|li|ul|ol|pre|blockquote|h[1-6]|tr|td|th|hr)\b[^>]*>", " ", html, flags=re.I)
     return " ".join(unescape(re.sub(r"<[^>]+>", "", html)).split())
+
+
+def _list(value: Any) -> list[Any]:
+    """The list an API promised. An empty text or object is no empty list of results."""
+    if not isinstance(value, list):
+        raise OfficialSourceError("The API gave something else where a list belongs")
+    return value
 
 
 # ── Stack Exchange ───────────────────────────────────────────────────────────
@@ -128,6 +137,15 @@ def _leave_stack_alone(seconds: float) -> None:
     _stack_quiet_until = max(_stack_quiet_until, time.monotonic() + seconds)
 
 
+def _refused_for_too_many(response: httpx.Response) -> bool:
+    if response.status_code == 429:
+        return True
+    try:
+        return response.json().get("error_name") == "throttle_violation"
+    except (ValueError, AttributeError):
+        return False
+
+
 async def _get_stack(path: str, params: dict[str, Any]) -> list[dict[str, Any]]:
     """The items of one answer. Keeps the pause that Stack Exchange asks for.
 
@@ -138,14 +156,14 @@ async def _get_stack(path: str, params: dict[str, Any]) -> list[dict[str, Any]]:
     try:
         answer = (await _get(f"{_STACK_API}/{path}", params)).json()
     except httpx.HTTPStatusError as exc:
-        if "throttle_violation" in exc.response.text or exc.response.status_code == 429:
+        if _refused_for_too_many(exc.response):
             asked = exc.response.headers.get("Retry-After", "")
             _leave_stack_alone(max(_STACK_REFUSED_PAUSE, int(asked) if asked.isdecimal() else 0))
         raise
     _leave_stack_alone(answer.get("backoff") or 0)
     if answer.get("quota_remaining") == 0:
         _leave_stack_alone(_STACK_REFUSED_PAUSE)
-    return answer["items"]
+    return _list(answer["items"])
 
 
 async def _read_stack_question(site: str, question_id: str, url: str) -> OfficialPage:
@@ -189,6 +207,8 @@ async def _search_stack(site: str, host: str, query: str, limit: int) -> list[Hi
         "search/excerpts",
         {"site": site, "q": _search_words(query), "sort": "relevance", "order": "desc", "pagesize": limit},
     )
+    if not all(type(item["question_id"]) is int and item["question_id"] > 0 for item in found):
+        raise OfficialSourceError("Stack Exchange gave a question without a number")
     return [
         Hit(f"https://{host}/q/{item['question_id']}", unescape(item["title"]), _plain(item["body"]))
         for item in found
@@ -228,8 +248,10 @@ async def _read_pubmed(pubmed_id: str) -> OfficialPage:
         f"{_NCBI_API}/efetch.fcgi",
         {"db": "pubmed", "id": pubmed_id, "rettype": "abstract", "retmode": "text", "tool": "huginn"},
     )
-    blocks = [" ".join(block.split()) for block in response.text.strip().split("\n\n") if block.strip()]
-    if len(blocks) < 2:
+    text = response.text.replace("\r\n", "\n").strip()
+    blocks = [" ".join(block.split()) for block in text.split("\n\n") if block.strip()]
+    # Each record ends with its own number. A page about an error does not.
+    if len(blocks) < 2 or not re.search(rf"^PMID: {pubmed_id}\b", text, re.MULTILINE):
         raise OfficialSourceError("PubMed has no such record")
     # The first block is the citation and the second the title.
     title = blocks[1]
@@ -270,7 +292,7 @@ async def _search_pubmed(query: str, limit: int) -> list[Hit]:
     answer = found.json()["esearchresult"]
     if "ERROR" in answer:
         raise OfficialSourceError(f"PubMed could not search: {answer['ERROR']}")
-    ids = answer["idlist"]
+    ids = _list(answer["idlist"])
     if not ids:
         return []
     summary = await _get_ncbi(
@@ -300,7 +322,7 @@ async def _search_wikipedia(query: str, limit: int) -> list[Hit]:
             page["title"],
             f"{_plain(page['excerpt'])} {page.get('description') or ''}".strip(),
         )
-        for page in found.json()["pages"]
+        for page in _list(found.json()["pages"])
     ]
 
 

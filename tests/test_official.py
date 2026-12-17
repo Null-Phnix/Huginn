@@ -154,21 +154,38 @@ class TestStackExchange:
             await official._get_stack("questions/42", {})
 
 
-    @pytest.mark.parametrize("waits", [["1200", "5"], ["5", "1200"], ["1200", None]])
-    async def test_longest_pause_asked_for_is_kept(self, api, waits):
-        began = time.monotonic()
-        for wait in waits:
-            request = httpx.Request("GET", "https://a")
-            headers = {"Retry-After": wait} if wait else {}
-            refused = httpx.Response(429, text="", headers=headers, request=request)
-            api["/questions/42"] = httpx.HTTPStatusError("429", request=request, response=refused)
-            official_until, official._stack_quiet_until = official._stack_quiet_until, 0.0
-            in_flight = asyncio.create_task(official._get_stack("questions/42", {}))
-            await asyncio.sleep(0)  # It was sent before the other answer came.
-            official._stack_quiet_until = max(official_until, official._stack_quiet_until)
+    @pytest.mark.parametrize("waits", [("1200", "5"), ("5", "1200"), ("1200", None)])
+    async def test_longest_pause_asked_for_is_kept(self, monkeypatch, waits):
+        """Both requests are on their way before either answer comes."""
+        monkeypatch.setattr(official, "_stack_quiet_until", 0.0)
+        began, answers, sent = time.monotonic(), [asyncio.Event(), asyncio.Event()], []
+
+        async def get(url, params=None):
+            turn = len(sent)
+            sent.append(url)
+            await answers[turn].wait()
+            headers = {"Retry-After": waits[turn]} if waits[turn] else {}
+            request = httpx.Request("GET", url)
+            raise httpx.HTTPStatusError("429", request=request, response=httpx.Response(429, headers=headers, request=request))
+
+        monkeypatch.setattr(official, "_get", get)
+        asking = [asyncio.create_task(official._get_stack("questions/42", {})) for _ in waits]
+        await asyncio.sleep(0)
+        assert len(sent) == 2
+        for answer, task in zip(answers, asking):
+            answer.set()
             with pytest.raises(httpx.HTTPStatusError):
-                await in_flight
+                await task
         assert 1190 < official._stack_quiet_until - began < 1210
+
+    async def test_other_error_that_names_the_limit_starts_no_pause(self, api):
+        request = httpx.Request("GET", "https://a")
+        body = {"error_name": "bad_parameter", "error_message": "not a throttle_violation"}
+        refused = httpx.Response(400, json=body, request=request)
+        api["/questions/42"] = httpx.HTTPStatusError("400", request=request, response=refused)
+        with pytest.raises(httpx.HTTPStatusError):
+            await official._get_stack("questions/42", {})
+        assert official._stack_quiet_until == 0.0
 
 
 class TestLibraryOfMedicine:
@@ -200,8 +217,15 @@ class TestLibraryOfMedicine:
         with pytest.raises(official.OfficialSourceError, match="does not offer"):
             await official.reader_for("https://pmc.ncbi.nlm.nih.gov/articles/PMC12/")()
 
-    async def test_abstract_starts_with_its_title(self, api):
-        api["efetch"] = "1. J Cat. 2020.\n\nPurring in\ncats.\n\nMiaou A.\n\nCats purr.\n"
+    @pytest.mark.parametrize("text", ["Service down\n\nPlease come back later", "1. J.\n\nOther\n\nPMID: 55"])
+    async def test_text_that_is_not_the_record_is_an_error(self, api, text):
+        api["efetch"] = text
+        with pytest.raises(official.OfficialSourceError):
+            await official.reader_for("https://pubmed.ncbi.nlm.nih.gov/5/")()
+
+    @pytest.mark.parametrize("ending", ["\n", "\r\n"])
+    async def test_abstract_starts_with_its_title(self, api, ending):
+        api["efetch"] = ending.join(["1. J Cat. 2020.", "", "Purring in", "cats.", "", "Miaou A.", "", "Cats purr.", "", "PMID: 5 [Indexed]", ""])
         page = await official.reader_for("https://pubmed.ncbi.nlm.nih.gov/5/")()
         assert page.title == "Purring in cats."
         assert page.markdown.startswith("# Purring in cats.\n\n1. J Cat. 2020.")
@@ -267,6 +291,26 @@ class TestSearch:
         ]}
         assert [hit.snippet for hit in await official.search("cats purr loudly")] == ["cats purr loudly"] * 2
 
+    @pytest.mark.parametrize("empty", [{}, "", None, False])
+    @pytest.mark.parametrize("source", list(NOTHING_FOUND))
+    async def test_something_else_than_a_list_is_a_failure(self, api, source, empty):
+        api[source] = {
+            "wikipedia": {"pages": empty},
+            "esearch": {"esearchresult": {"idlist": empty}},
+            "search/excerpts": {"items": empty},
+        }[source]
+        with pytest.raises(official.OfficialSourceError, match="Every official source failed"):
+            await official.search("cats purr")
+
+    @pytest.mark.parametrize("number", [None, False, True, 0, "7"])
+    async def test_question_without_a_number_is_no_result(self, api, number):
+        api["search/excerpts"] = {"items": [{"question_id": number, "title": "cats purr", "body": ""}]}
+        with pytest.raises(official.OfficialSourceError):
+            await official.search("cats purr")
+
+    def test_blocks_end_a_word_and_bold_does_not(self):
+        assert official._plain("<p>needle</p><p>nex<b>t</b></p>one<br/>two &amp; three") == "needle next one two & three"
+
     async def test_malformed_result_of_one_source_does_not_lose_the_others(self, api):
         api.update(NOTHING_FOUND)
         api["wikipedia"] = {"pages": [{"key": "Cat", "title": ["Cat"], "excerpt": "cats purr"}]}
@@ -306,7 +350,7 @@ def blocked(monkeypatch):
     monkeypatch.setenv("HUGINN_STARSEARCH_TCP", "127.0.0.1:1")
 
     async def wall(url, **_):
-        metadata = {"blocked_by": "cloudflare", "status_code": 403, "url": run.lands_on or url}
+        metadata = {"blocked_by": "cloudflare", "status_code": 403, "url": url if run.lands_on is None else run.lands_on}
         return ScrapeData(markdown="", metadata=metadata)
 
     monkeypatch.setattr("huginn.starsearch_scrape.scrape", wall)
@@ -334,12 +378,15 @@ class TestScraper:
         api.update(stack())
         blocked.lands_on = QUESTION
         data = await blocked("https://stackoverflow.com/questions/7/moved")
+        assert len(api["asked"]) == 2
         assert all("questions/42" in url for url, _ in api["asked"])
+        assert "Answer (7 votes" in data.markdown
         assert (data.metadata["url"], data.metadata["redirected"]) == (QUESTION, True)
         assert data.metadata["source_url"] == "https://stackoverflow.com/questions/7/moved"
 
-    async def test_refusal_stands_when_the_page_led_somewhere_unknown(self, blocked, api):
-        blocked.lands_on = "https://stackoverflow.com/nocaptcha"
+    @pytest.mark.parametrize("lands_on", ["https://stackoverflow.com/nocaptcha", ""])
+    async def test_refusal_stands_when_the_page_led_somewhere_unknown(self, blocked, api, lands_on):
+        blocked.lands_on = lands_on
         assert (await blocked()).metadata["blocked_by"] == "cloudflare"
         assert api["asked"] == []
 

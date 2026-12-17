@@ -391,7 +391,7 @@ class Extractor:
 
             except Exception as e:
                 logger.warning("Extraction attempt %d failed: %s", attempt, e)
-                last_error = str(e)
+                last_error = str(e) or type(e).__name__
                 if self.mental_model:
                     beliefs[f"attempt_{attempt}_error"] = str(e)[:200]
 

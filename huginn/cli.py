@@ -189,7 +189,7 @@ async def _i_scrape():
 
 
 async def _do_scrape(url: str, fmt: str, out: str, outfmt: str = "json"):
-    from .models import OutputFormat
+    from .models import OutputFormat, ScrapeData
     from .scraper import Scraper
     fmt_map = {
         "markdown": OutputFormat.MARKDOWN,
@@ -214,9 +214,12 @@ async def _do_scrape(url: str, fmt: str, out: str, outfmt: str = "json"):
         with Progress(SpinnerColumn(), TextColumn("[bold cyan]Scraping..."),
                       console=err_console, transient=True) as p:
             p.add_task("scrape")
-            browser = await _get_browser()
-            scraper = Scraper(browser)
-            data = await scraper.scrape(url=url, formats=formats)
+            try:
+                browser = await _get_browser()
+                scraper = Scraper(browser)
+                data = await scraper.scrape(url=url, formats=formats)
+            except Exception as exc:
+                data = ScrapeData(metadata={"url": url, "error": str(exc) or type(exc).__name__})
 
         # If screenshot was requested and we have one, write it separately
         if data.screenshot:

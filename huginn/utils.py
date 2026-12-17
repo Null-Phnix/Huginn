@@ -150,6 +150,16 @@ def scrape_failure(data: Optional[ScrapeData]) -> Optional[tuple[int, str]]:
     return None
 
 
+def failure_code(data: Optional[ScrapeData], status: int) -> ErrorCode:
+    """The code for a scrape that scrape_failure() called a failure.
+
+    A bot check comes with any status, and trying again later does not help.
+    """
+    if data is not None and (data.metadata or {}).get("blocked_by"):
+        return ErrorCode.CAPTCHA_DETECTED
+    return ErrorCode.from_http_status(status)
+
+
 def scrape_options_kwargs(options: Optional[ScrapeOptions]) -> dict[str, Any]:
     """Translate public ScrapeOptions into the internal Scraper call contract."""
     if options is None:

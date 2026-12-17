@@ -25,7 +25,8 @@ _BREAKS = (
     re.compile(r"\n(?=[ \t]*(?:[-*+|>]|\d+[.)][ \t]))"),
     re.compile(r"[.!?][)\"'\u201d\u2019]*\s"),
     re.compile(r"\n"),
-    re.compile(r" "),
+    re.compile(r"\s"),
+    re.compile(r"\W"),  # A cut inside a word would hide it from a question.
 )
 _OUTLINE_MAX = 60
 _PASSAGE_CHARS = 900

@@ -12,7 +12,7 @@ from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, Optional
-from urllib.parse import urldefrag, urlsplit
+from urllib.parse import urlsplit
 
 from .models import EvidenceSource, ScrapeResponse, SkippedSource
 
@@ -29,6 +29,11 @@ class Candidate:
     title: str = ""
 
 
+def _page(url: str) -> str:
+    """The address without its "#part", which only says where to look on the page."""
+    return url.partition("#")[0]
+
+
 def _site(url: str) -> str:
     try:
         return (urlsplit(url).hostname or "").removeprefix("www.")
@@ -37,14 +42,14 @@ def _site(url: str) -> str:
 
 
 def spread_over_sites(candidates: list[Candidate]) -> list[Candidate]:
-    """Drop repeated addresses, and all but the first few results of each site."""
+    """Drop repeated pages, and all but the first few results of each site."""
     seen: Counter[str] = Counter()
     kept = {}
     for candidate in candidates:
         site = _site(candidate.url)
-        if candidate.url not in kept and seen[site] < MAX_PER_SITE:
+        if _page(candidate.url) not in kept and seen[site] < MAX_PER_SITE:
             seen[site] += 1
-            kept[candidate.url] = candidate
+            kept[_page(candidate.url)] = candidate
     return list(kept.values())
 
 
@@ -52,9 +57,10 @@ def _as_source(candidate: Candidate, response: ScrapeResponse) -> EvidenceSource
     if not response.success or response.data is None:
         return SkippedSource(url=candidate.url, reason=response.error or "The page gave no content")
     metadata: dict[str, Any] = response.data.metadata or {}
-    if not (response.data.markdown or "").strip():
-        return SkippedSource(url=candidate.url, reason="No passage on the page fits the question")
     reading = metadata.get("reading") or {}
+    # Text with an empty list of passages was not chosen for the question.
+    if not (response.data.markdown or "").strip() or reading.get("passages") == []:
+        return SkippedSource(url=candidate.url, reason="No passage on the page fits the question")
     version = reading.get("page_version")
     return EvidenceSource(
         url=metadata.get("url") or candidate.url,
@@ -75,8 +81,7 @@ async def _read(candidate: Candidate, fetch: Fetch) -> EvidenceSource | SkippedS
 
 def _repeats(source: EvidenceSource, kept: list[EvidenceSource]) -> Optional[str]:
     """Why a page adds nothing to the ones already kept. Two addresses can lead to one page."""
-    page = urldefrag(source.url).url
-    if any(page == urldefrag(other.url).url for other in kept):
+    if any(_page(source.url) == _page(other.url) for other in kept):
         return f"It leads to {source.url}, which is already a source"
     if sum(_site(other.url) == _site(source.url) for other in kept) >= MAX_PER_SITE:
         return f"There are already {MAX_PER_SITE} sources from this site"

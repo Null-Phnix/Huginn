@@ -60,7 +60,7 @@ def create_evidence_router(config: HuginnConfig, verify_api_key) -> APIRouter:
             if not found.success:
                 error, code = found.error or "The search failed", found.error_code
             # Passages from pages about something else would read like evidence.
-            if not found.success or (found.metadata and found.metadata.low_relevance):
+            if not candidates or not found.success or (found.metadata and found.metadata.low_relevance):
                 candidates = []
                 if _may_go_around_the_browser(config):
                     try:

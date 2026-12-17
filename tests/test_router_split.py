@@ -608,14 +608,13 @@ class TestRunFlock:
 
 
 async def test_request_limit_still_works_when_it_is_on(monkeypatch):
-    """The other tests run without it, because it counts once for each app built so far."""
+    """The other tests run without it, because it counts once for each app built so far. So build one."""
     from httpx import ASGITransport, AsyncClient
 
     from huginn.api import create_app
     from huginn.state import limiter
 
     monkeypatch.setattr(limiter, "_route_limits", {})  # forget the apps of other tests
-    create_app()
     app = create_app()
     monkeypatch.setattr(limiter, "enabled", True)
     limiter.reset()
@@ -624,4 +623,4 @@ async def test_request_limit_still_works_when_it_is_on(monkeypatch):
             statuses = [(await client.get("/v1/search/engines")).status_code for _ in range(61)]
     finally:
         limiter.reset()
-    assert (statuses[0], statuses[-1]) == (200, 429)
+    assert statuses == [200] * 60 + [429]

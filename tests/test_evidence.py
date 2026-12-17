@@ -276,3 +276,28 @@ class TestRoute:
         ask.asked["lands_on"] = "https://real.example/page"
         assert len((await ask())["sources"]) == 1
         assert len((await ask(urls=["https://a.example/a", "https://b.example/b"]))["sources"]) == 2
+
+    async def test_search_without_a_usable_address_is_useless_too(self, ask, monkeypatch):
+        ask.asked["found"] = SearchResponse(success=True, data=[SearchResultItem(metadata={"title": "no address"})])
+        hits = AsyncMock(return_value=[Hit("https://wiki.example/Cat", "Cat", "")])
+        monkeypatch.setattr(evidence_router.official, "search", hits)
+        assert (await ask())["searched"] == "official_sources"
+
+
+async def test_parts_of_one_page_do_not_use_up_the_places_of_a_site():
+    found = [Candidate(f"https://one.example/{path}") for path in ("a#one", "a#two", "b")]
+    kept = spread_over_sites(found)
+    assert [c.url for c in kept] == ["https://one.example/a#one", "https://one.example/b"]
+    sources, _ = await gather(kept, reader_by_address, 2, distinct=True)
+    assert len(sources) == 2
+
+
+async def reader_by_address(url):
+    return page(url)
+
+
+async def test_text_that_was_not_chosen_for_the_question_is_no_evidence():
+    unfiltered = page("https://a.example/a", "The whole page")
+    unfiltered.data.metadata["reading"]["passages"] = []
+    sources, skipped = await gather(urls("a", "b"), reader(a=unfiltered), 1)
+    assert [s.url[8] for s in sources] == ["b"]

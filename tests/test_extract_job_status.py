@@ -42,6 +42,12 @@ class TestExtractorSurfacesErrors:
         assert "All 2 extraction attempts failed" in result["error"]
         assert MISSING_KEY in result["error"]
 
+    async def test_error_without_words_is_named(self):
+        extractor = _extractor_with_page()
+        extractor._call_llm = AsyncMock(side_effect=TimeoutError())
+        result = await extractor.extract(urls=["https://shop.example/w"], prompt="title")
+        assert result["error"].endswith("Last error: TimeoutError")
+
     async def test_llm_answer_with_low_confidence_is_not_an_error(self):
         extractor = _extractor_with_page()
         extractor._call_llm = AsyncMock(return_value=({"title": "Widget"}, '{"title": "Widget"}'))

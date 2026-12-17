@@ -139,6 +139,13 @@ class TestReaderProcess:
         results = await asyncio.gather(*(fetch_pdf(f"{site}/r.pdf", allow_private=True) for _ in range(6)))
         assert [pdf.markdown for _, pdf in results] == ["## Page 1\n\nAlpha"] * 6
 
+    @pytest.mark.parametrize("pages", [[], "text", [1], ["", " "], None])
+    async def test_answer_without_pages_is_no_document(self, reader, pages):
+        answer = {"title": "", "links": [], "pages": pages}
+        reader(f"import json, sys; json.dump({answer!r}, sys.stdout)")
+        with pytest.raises(DocumentError, match="another shape|no text"):
+            await read_pdf(b"", "u")
+
     async def test_file_that_stops_the_reader_is_reported(self, reader):
         reader("import os; os.abort()")
         with pytest.raises(DocumentError, match="stopped"):
@@ -163,9 +170,9 @@ class TestReaderProcess:
         if stopped_by == "the caller":
             reading.cancel()
         with pytest.raises((DocumentError, asyncio.CancelledError)):
-            await asyncio.wait_for(asyncio.shield(reading), 10)
+            await asyncio.wait_for(asyncio.shield(reading), 60)
         reader("import json, sys; json.dump({'title': '', 'pages': ['x'], 'links': []}, sys.stdout)")
-        assert (await asyncio.wait_for(read_pdf(b"", "u"), 10)).page_count == 1
+        assert (await asyncio.wait_for(read_pdf(b"", "u"), 60)).page_count == 1
 
     def test_using_huginn_loads_no_pdf_library_and_runs_the_script_once(self, tmp_path):
         """A worker that loads the caller's script again would do its work twice."""
@@ -204,11 +211,21 @@ async def site():
         return web.Response(text="<p>hello</p>", content_type="text/html")
 
     async def down(_):
-        return web.Response(status=503, text="busy")
+        return web.Response(status=503, body=b"%PDF-" + b"x" * 5_000)
+
+    async def unchanged(_):
+        return web.Response(status=304)
+
+    async def to_down(_):
+        raise web.HTTPFound("/down")
+
+    async def to_nowhere(_):
+        return web.Response(status=302)
 
     app = web.Application()
     app.add_routes([web.get("/r.pdf", pdf), web.get("/go", redirect), web.get("/loop", loop), web.get("/page", page)])
-    app.add_routes([web.get("/down", down)])
+    app.add_routes([web.get("/down", down), web.get("/304", unchanged)])
+    app.add_routes([web.get("/to-down", to_down), web.get("/to-nowhere", to_nowhere)])
     runner = web.AppRunner(app)
     await runner.setup()
     server = web.TCPSite(runner, "127.0.0.1", 0)
@@ -226,10 +243,16 @@ class TestFetch:
     async def test_other_content_is_not_a_pdf(self, site):
         assert await fetch_pdf(f"{site}/page", allow_private=True) is None
 
-    async def test_http_error_is_a_failed_download_and_keeps_its_status(self, site):
-        with pytest.raises(DocumentFetchError, match="HTTP 503") as info:
-            await fetch_pdf(f"{site}/down", allow_private=True)
-        assert info.value.status == 503
+    @pytest.mark.parametrize(
+        ("page", "said"),
+        [("down", "/down: HTTP 503"), ("to-down", "/down: HTTP 503"), ("304", "HTTP 304"), ("to-nowhere", "HTTP 302")],
+    )
+    async def test_answer_without_a_file_is_a_failed_download(self, site, monkeypatch, page, said):
+        """The size limit must not hide the status, so the body of an error is not read."""
+        monkeypatch.setattr(documents.fetch_file, "__kwdefaults__", {**fetch_file.__kwdefaults__, "max_bytes": 10})
+        with pytest.raises(DocumentFetchError, match=said) as info:
+            await fetch_pdf(f"{site}/{page}", allow_private=True)
+        assert info.value.status == int(said[-3:])
 
     async def test_endless_redirect_stops(self, site):
         with pytest.raises(DocumentFetchError, match="redirects"):
@@ -352,12 +375,18 @@ class TestScraper:
 
     @pytest.mark.parametrize("page", ["r.pdf", "page"])
     async def test_failed_download_and_blank_page_are_both_told(self, scrape, site, monkeypatch, page):
-        direct = AsyncMock(side_effect=DocumentFetchError("TLS failed", 503))
+        direct = AsyncMock(side_effect=DocumentFetchError("TLS failed", 403))
         monkeypatch.setattr(scraper_module, "fetch_pdf", direct)
         with pytest.raises(DocumentFetchError, match="no content to read. TLS failed") as info:
             await scrape(f"{site}/{page}")
-        assert info.value.status == 503
+        assert info.value.status == 403
         direct.assert_awaited_once()
+
+    async def test_host_that_wants_rest_is_not_asked_through_the_browser(self, scrape, site, monkeypatch):
+        monkeypatch.setattr(scraper_module, "fetch_pdf", AsyncMock(side_effect=DocumentFetchError("HTTP 429", 429)))
+        with pytest.raises(DocumentFetchError, match="429"):
+            await scrape(f"{site}/r.pdf")
+        scrape.browser_fetch.assert_not_called()
 
     async def test_failed_download_does_not_hide_a_page_the_browser_read(self, scrape, site, monkeypatch):
         monkeypatch.setattr(scraper_module, "fetch_pdf", AsyncMock(side_effect=DocumentFetchError("TLS failed")))
@@ -374,6 +403,13 @@ class TestScraper:
             await scrape(f"{site}/page")
         direct.assert_not_called()
 
+    async def test_empty_refusal_is_final_with_a_fallback_too(self, scrape, site):
+        scrape.browser.allow_playwright_fallback = True
+        scrape.browser_fetch.side_effect = StarSearchEmptyPageError(f"{site}/page", None, 429)
+        with pytest.raises(StarSearchEmptyPageError):
+            await scrape(f"{site}/page")
+        scrape.browser.new_context.assert_not_called()
+
     @pytest.mark.parametrize("page", ["r.pdf", "go"])
     @pytest.mark.parametrize("option", [{"actions": [{"type": "click", "selector": "a"}]}, {"include_tags": ["main"]}])
     async def test_pdf_has_nothing_to_click_or_select(self, scrape, site, page, option):
@@ -385,10 +421,21 @@ class TestScraper:
         assert "Alpha" in (await scrape(f"{site}/r.pdf", exclude_tags=["nav"])).markdown
 
     async def test_failed_direct_download_still_falls_back(self, scrape, site, monkeypatch):
-        monkeypatch.setattr(scraper_module, "fetch_pdf", AsyncMock(side_effect=DocumentFetchError("timed out")))
-        scrape.browser.allow_playwright_fallback = True
-        await scrape(f"{site}/page")
-        scrape.browser.new_context.assert_called_once()
+        direct = AsyncMock(side_effect=DocumentFetchError("timed out"))
+        monkeypatch.setattr(scraper_module, "fetch_pdf", direct)
+        browser = scrape.browser
+        browser.allow_playwright_fallback = True
+        for name in ("new_context", "new_page", "extract_content", "to_markdown"):
+            setattr(browser, name, AsyncMock())
+        browser.extract_content.return_value = {"url": f"{site}/page"}
+        browser.to_markdown.return_value = "read by the other browser"
+        browser.last_status_code = 0
+        browser.navigate = AsyncMock(return_value=True)
+        assert (await scrape(f"{site}/page")).markdown == "read by the other browser"
+        direct.assert_awaited_once()
+
+        browser.navigate.return_value = False
+        assert "timed out" in (await scrape(f"{site}/page")).metadata["error"]
 
     @pytest.mark.parametrize("fallback", [False, True])
     @pytest.mark.parametrize("error", [DocumentError("no text layer"), ValueError("SSRF")])

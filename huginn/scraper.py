@@ -592,6 +592,8 @@ class Scraper:
             try:
                 pdf = await self._scrape_pdf(url, formats, timeout, picks_elements=picks_elements)
             except DocumentFetchError as exc:
+                if exc.status and _unhealthy_status(exc.status):
+                    raise  # The host wants to be left alone.
                 # The browser may still reach it.
                 logger.info(f"No direct download of {url}: {exc}")
                 pdf, failed_download = None, exc
@@ -667,7 +669,7 @@ class Scraper:
                     raise DocumentFetchError(
                         f"{empty}. {failed_download}", failed_download.status
                     ) from failed_download
-                if starsearch_enforced:
+                if starsearch_enforced or _unhealthy_status(empty.status or 200):
                     raise
                 logger.warning(f"{empty}, falling back to Playwright")
             except Exception as e:
@@ -780,16 +782,17 @@ class Scraper:
                     status = getattr(self.browser, "last_status_code", 0)
                     if isinstance(status, int) and status >= 400:
                         landed = getattr(self.browser, "last_url", None)
-                        landed = landed if isinstance(landed, str) and landed else url
+                        known = isinstance(landed, str) and bool(landed)
                         return ScrapeData(metadata={
-                            "url": landed,
+                            "url": landed if known else url,
                             "source_url": url,
-                            "redirected": landed != url,
+                            "redirected": landed != url if known else None,
                             "status_code": status,
                             "error": f"HTTP {status}",
                             "backend": "playwright",
                         })
-                    return ScrapeData(metadata={"url": url, "status_code": 500, "error": "Navigation failed", "backend": "playwright"})
+                    reason = f"Navigation failed. {failed_download}" if failed_download else "Navigation failed"
+                    return ScrapeData(metadata={"url": url, "status_code": 500, "error": reason, "backend": "playwright"})
 
                 # Check if response is a PDF -- use PDF extractor instead
                 try:
@@ -1041,8 +1044,8 @@ class Scraper:
         """
         wanted = formats or [OutputFormat.MARKDOWN]
         refusal = blocked.metadata or {}
-        landed = refusal.get("url") or url
-        read = official.reader_for(landed) if OutputFormat.MARKDOWN in wanted else None
+        landed = refusal.get("url")
+        read = official.reader_for(landed) if landed and OutputFormat.MARKDOWN in wanted else None
         if read is None:
             return None
         try:

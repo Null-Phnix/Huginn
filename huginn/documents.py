@@ -46,7 +46,7 @@ class DocumentError(RuntimeError):
 class DocumentFetchError(DocumentError):
     """The file did not arrive, so nothing is known about what the address holds.
 
-    *status* is the HTTP status when the host answered with an error.
+    *status* is the HTTP status when the host answered, and not with a file.
     """
 
     def __init__(self, message: str, status: Optional[int] = None):
@@ -120,6 +120,9 @@ async def _follow(url: str, allow_private: bool, max_bytes: int) -> FetchedFile:
                 if response.status in _REDIRECT_STATUSES and location:
                     url = urljoin(url, location)
                     continue
+                if not 200 <= response.status < 300:
+                    # The status says enough. Reading on could only hide it.
+                    return FetchedFile(url, response.status, b"")
                 body = bytearray()
                 async for chunk in response.content.iter_chunked(64 * 1024):
                     body += chunk
@@ -172,7 +175,11 @@ async def read_pdf(body: bytes, url: str, *, timeout: float = 30.0) -> PdfText:
     answer = await _run_reader(body, timeout)
     if "error" in answer:
         raise DocumentError(answer["error"])
-    pages = answer["pages"]
+    pages = answer.get("pages")
+    if not isinstance(pages, list) or not all(isinstance(text, str) for text in pages):
+        raise DocumentError("The PDF reader gave an answer of another shape")
+    if not any(text.strip() for text in pages):
+        raise DocumentError("The PDF reader found no text")
     markdown = "\n\n".join(
         f"## Page {number}\n\n{text or '[No text on this page]'}" for number, text in enumerate(pages, 1)
     )
@@ -189,8 +196,8 @@ async def fetch_pdf(
     An HTTP error is a DocumentFetchError. It does not say what the file is.
     """
     fetched = await fetch_file(url, timeout=timeout, allow_private=allow_private)
-    if fetched.status >= 400:
-        raise DocumentFetchError(f"Could not download {url}: HTTP {fetched.status}", fetched.status)
+    if not 200 <= fetched.status < 300:
+        raise DocumentFetchError(f"Could not download {fetched.url}: HTTP {fetched.status}", fetched.status)
     if not fetched.is_pdf:
         return None
     return fetched, await read_pdf(fetched.body, fetched.url, timeout=timeout)

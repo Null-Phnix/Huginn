@@ -147,13 +147,21 @@ class TestStatusBelongsToTheDocument:
         )
         assert (metadata["title"], metadata["url"], metadata["status_code"]) == ("new", LANDED, 404)
 
-    async def test_page_that_keeps_moving_has_no_known_status(self, daemon):
+    @pytest.mark.parametrize("shape", [lambda html: {"html": html}, lambda html: html])
+    async def test_page_that_moves_twice_is_read_where_it_rests(self, daemon, shape):
+        third = "https://third.example/"
         metadata = await self._metadata(
-            daemon, {"url": REQUESTED},
-            {"html": "<main>a</main>"}, self._state(LANDED, 200),
-            {"html": "<main>b</main>"}, self._state("https://third.example/", 404),
+            daemon, {"url": REQUESTED, "status": 200},
+            shape("<main>a</main>"), self._state(LANDED, 200),
+            shape("<main>b</main>"), self._state(third, 404),
+            shape("<main>c</main>"), self._state(third, 404),
         )
-        assert metadata["status_code_reported"] is False
+        assert (metadata["url"], metadata["status_code"]) == (third, 404)
+
+    async def test_page_that_never_rests_is_an_error(self, daemon):
+        moves = [x for n in range(3) for x in ({"html": "<main>a</main>"}, self._state(f"https://m{n}.example/", 200))]
+        with pytest.raises(RuntimeError, match="kept moving"):
+            await self._metadata(daemon, {"url": REQUESTED}, *moves)
 
     async def test_page_is_kept_when_the_browser_moves_on_to_a_pdf(self, daemon):
         moved = {"value": json.dumps({"type": "application/pdf", "url": LANDED, "status": 404})}
@@ -388,6 +396,8 @@ class TestSessionGetContentSelector:
             {"html": PAGE, "matches": "2"},
             {"html": PAGE, "matches": 0},
             {"html": "", "matches": 1},
+            {"html": "  ", "matches": 1},
+            {"html": "", "matches": 0, "text": "the whole page"},
             {"matches": 1},
         ],
     )
@@ -455,3 +465,10 @@ class TestSessionGetContentSelector:
         assert resp.status_code == 422
         assert resp.json()["detail"]["code"] == "invalid_selector"
 
+
+
+async def test_rate_limited_engine_is_asked_once_even_when_its_page_cannot_be_read(daemon):
+    holder = daemon(_session({"url": "https://www.bing.com/search", "status": 429}, {"nothing": "readable"}))
+    with pytest.raises(starsearch_scrape.SearchBlockedError, match="429"):
+        await starsearch_scrape.search_web("bing", "cats")
+    assert [payload.get("cmd") for payload in holder["writer"].payloads].count("navigate") == 1

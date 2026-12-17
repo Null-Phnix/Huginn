@@ -69,6 +69,7 @@ EMPTY_CONTENT_RETRY_DELAY_S = 1.0
 EMPTY_CONTENT_RETRIES = 2
 # How often to take the picture again when the page changed under it.
 PICTURE_ATTEMPTS = 2
+READS_OF_A_MOVING_PAGE = 3
 
 # What the browser knows about the document it shows. A daemon older than the
 # one that reports a status from navigate can still answer this.
@@ -125,6 +126,7 @@ class _DocumentState:
     content_type: Optional[str] = None
     url: Optional[str] = None
     status: Optional[int] = None
+    moved: bool = False  # The browser was already on another page when this was read.
 
 
 def _document_state(response: dict) -> _DocumentState:
@@ -146,13 +148,6 @@ def _document_state(response: dict) -> _DocumentState:
     except (TypeError, ValueError, AttributeError, StarSearchProtocolError) as exc:
         logger.warning("StarSearch gave a malformed document state: %s", exc)
         return _DocumentState()
-
-
-def _same_page(one: Optional[str], other: Optional[str]) -> bool:
-    """False only when both addresses are known and name two pages."""
-    if not one or not other:
-        return True
-    return urllib.parse.urldefrag(one).url == urllib.parse.urldefrag(other).url
 
 
 def _needs_another_look(html: str) -> bool:
@@ -512,6 +507,8 @@ async def _fetch_page(
         if navigated_url is not None and not isinstance(navigated_url, str):
             raise StarSearchProtocolError("StarSearch navigate returned an address that is not text")
         navigated_status = _http_status(nav_result.get("status"))
+        if navigation is not None:
+            navigation["status"] = navigated_status  # Known even when reading the page fails.
 
         if wait_for is not None:
             if isinstance(wait_for, (int, float)):
@@ -544,19 +541,21 @@ async def _fetch_page(
             )
 
         async def read_document() -> tuple[str, Optional[str], _DocumentState]:
-            html, content_url = _page_content(await command("get_content"))
-            state = await read_state()
-            if not content_url and state.url not in (None, navigated_url or url):
-                # This daemon does not say which page the HTML is from, and the
-                # browser is on another one. Read again until both reads agree.
+            on = navigated_url or url
+            for _ in range(READS_OF_A_MOVING_PAGE):
                 html, content_url = _page_content(await command("get_content"))
-                before, state = state, await read_state()
-                if state.url != before.url:
-                    state = _DocumentState()
-            if content_url and state.url not in (None, content_url):
-                # The page moved on between the two reads. This is about the next one.
-                state = _DocumentState()
-            return html, content_url, state
+                state = await read_state()
+                if content_url:
+                    if state.url not in (None, content_url):
+                        # The page moved on between the two reads. This is about the next one.
+                        state = _DocumentState(moved=True)
+                    return html, content_url, state
+                # This daemon does not say which page the HTML is from. It is
+                # known when the browser was on one page before and after.
+                if state.url in (None, on):
+                    return html, None, state
+                on = state.url
+            raise RuntimeError(f"{url} kept moving to another page, so nobody knows which one was read")
 
         async def read_settled_document() -> tuple[str, Optional[str], _DocumentState, bool]:
             """The document, and whether a visitor still sees nothing after a few looks."""
@@ -574,12 +573,15 @@ async def _fetch_page(
             return html, content_url, state, await asyncio.to_thread(_needs_another_look, html)
 
         html, content_url, state, blank = await read_settled_document()
-        if screenshot and not captured:
+        if screenshot and not captured and state.content_type != PDF_CONTENT_TYPE:
             for _ in range(PICTURE_ATTEMPTS):
                 shot = await command("screenshot")
-                captured = (shot.get("result") or {}).get("data")
-                shown = (await read_state()).url
-                if _same_page(content_url or state.url, shown):
+                captured = _result_object(shot, "screenshot").get("data")
+                if not isinstance(captured, str) or not captured:
+                    raise StarSearchProtocolError("StarSearch screenshot returned no picture")
+                shown, read = (await read_state()).url, content_url or state.url
+                # With no address there is no sign of a move, unless one was seen before.
+                if shown == read or (not (shown and read) and not state.moved):
                     break
                 # The browser moved on, so this is a picture of another page.
                 html, content_url, state, blank = await read_settled_document()
@@ -1031,25 +1033,24 @@ async def search_web(
         url += "&" + urllib.parse.urlencode(params)
     last_error: Optional[Exception] = None
     for attempt in range(retries):
+        navigation: dict[str, Any] = {}
         try:
-            navigation: dict[str, Any] = {}
             html, _, egress = await _fetch_page(addr, url, proxy=proxy, navigation=navigation)
             status = navigation.get("status") or 200
-            if status == 429:
-                raise SearchBlockedError(f"{engine} answered HTTP 429, too many requests")
-            results = config["parser"](html, limit)
-            if not results:
-                page = BeautifulSoup(html, "html.parser")
-                if wall := bot_wall(html, page):
-                    raise SearchBlockedError(f"{engine} answered with a bot check ({wall} captcha), not results")
-                if status < 400 and shows_nothing(page):
-                    raise RuntimeError(f"{engine} returned an empty rendered document")
+            page = BeautifulSoup(html, "html.parser")
+            if wall := bot_wall(html, page):
+                raise SearchBlockedError(f"{engine} answered with a bot check ({wall} captcha), not results")
             if status >= 400:
                 raise RuntimeError(f"{engine} answered HTTP {status}")
+            results = config["parser"](html, limit)
+            if not results and shows_nothing(page):
+                raise RuntimeError(f"{engine} returned an empty rendered document")
             return [{**result, "_egress": egress} for result in results]
         except SearchBlockedError:
             raise
         except Exception as exc:
+            if navigation.get("status") == 429:
+                raise SearchBlockedError(f"{engine} answered HTTP 429, too many requests") from exc
             last_error = exc
             if attempt == retries - 1:
                 break

@@ -11,6 +11,7 @@ opened never recovered, tripped too easily, and could not be seen or cleared.
 """
 
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -205,28 +206,37 @@ class TestIsOpenRecovers:
         assert not cb.is_open(D)
 
     @pytest.mark.parametrize("looked_at", [False, True])
+    @pytest.mark.parametrize("slots", [1, 2])
     @pytest.mark.parametrize("outcome", [lambda: "page", lambda: 1 / 0])
-    async def test_probe_past_its_time_decides_nothing(self, looked_at, outcome):
-        """Whether somebody looked at the circuit meanwhile makes no difference."""
-        cb = CircuitBreaker(failure_threshold=1, recovery_timeout=30)
+    async def test_probe_past_its_time_decides_nothing(self, monkeypatch, looked_at, slots, outcome):
+        """Neither a look at the circuit nor a newer probe makes a difference."""
+        clock = SimpleNamespace(now=0.0)
+        monkeypatch.setattr("huginn.circuit_breaker.time", SimpleNamespace(monotonic=lambda: clock.now))
+        cb = CircuitBreaker(failure_threshold=1, recovery_timeout=10, half_open_max_calls=slots)
         await _open(cb)
-        cb._domains[D].state_since -= 30
-        release = asyncio.Event()
+        clock.now = 11
+        release, release_newer = asyncio.Event(), asyncio.Event()
 
         async def probe():
             await release.wait()
             return outcome()
 
-        task = asyncio.create_task(cb.call(D, probe))
+        late = asyncio.create_task(cb.call(D, probe))
         await asyncio.sleep(0)
-        info = cb._domains[D]
-        info.state_since -= 31
-        info.last_probe_at -= 31
+        clock.now = 17
+        if slots == 2:
+            newer = asyncio.create_task(cb.call(D, release_newer.wait))
+            await asyncio.sleep(0)
+        clock.now = 22
         if looked_at:
             await cb.get_stats()
         release.set()
-        await asyncio.gather(task, return_exceptions=True)
+        await asyncio.gather(late, return_exceptions=True)
         assert cb.get_state(D) == CircuitState.HALF_OPEN
+        if slots == 2:
+            release_newer.set()
+            await newer
+            assert cb.get_state(D) == CircuitState.CLOSED
 
     async def test_idle_half_open_circuit_gives_its_probe_the_full_time(self):
         """The probe's time starts when it is let through, not when the window opened."""

@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import logging
+import math
 import time
 from enum import Enum
 from typing import Optional
@@ -99,8 +100,9 @@ class CircuitBreaker:
                     raise CircuitOpenError(f"Circuit half-open, probe already in flight for {domain}")
                 info.half_open_calls += 1
                 info.last_probe_at = now
-            # The result counts only while this window lasts.
+            # The result counts only while this window lasts, and a probe's only in time.
             window = info.window
+            deadline = now + self.recovery_timeout if state == CircuitState.HALF_OPEN else math.inf
 
         # Allow the call
         try:
@@ -109,14 +111,14 @@ class CircuitBreaker:
             if not_asked_if is not None and not_asked_if(exc):
                 await self._release(domain, window)
             elif host_ok_if is not None and host_ok_if(exc):
-                await self._record_success(domain, window)
+                await self._record_success(domain, window, deadline)
             else:
-                await self._record_failure(domain, window)
+                await self._record_failure(domain, window, deadline)
             raise
         if failure_if is not None and failure_if(result):
-            await self._record_failure(domain, window)
+            await self._record_failure(domain, window, deadline)
         else:
-            await self._record_success(domain, window)
+            await self._record_success(domain, window, deadline)
         return result
 
     def is_open(self, domain: str) -> bool:
@@ -262,26 +264,24 @@ class CircuitBreaker:
             if info.state == CircuitState.HALF_OPEN and window == info.window:
                 info.half_open_calls -= 1
 
-    async def _record_success(self, domain: str, window: Optional[int] = None):
+    async def _record_success(self, domain: str, window: Optional[int] = None, deadline: float = math.inf):
         async with self._lock:
             info = self._info(domain)
             info.total_successes += 1
             info.last_success_time = now = time.monotonic()
-            self._advance(domain, info, now)  # A probe past its time is given up, seen or not.
-            if not self._still_counts(info, window):
+            if now >= deadline or not self._still_counts(info, window):
                 return
             info.consecutive_failures = 0
             if info.state == CircuitState.HALF_OPEN:
                 self._enter(info, CircuitState.CLOSED)
                 logger.info(f"Circuit breaker CLOSED (recovered) for {domain}")
 
-    async def _record_failure(self, domain: str, window: Optional[int] = None):
+    async def _record_failure(self, domain: str, window: Optional[int] = None, deadline: float = math.inf):
         async with self._lock:
             info = self._info(domain)
             info.total_failures += 1
             info.last_failure_time = now = time.monotonic()
-            self._advance(domain, info, now)
-            if not self._still_counts(info, window):
+            if now >= deadline or not self._still_counts(info, window):
                 return
             info.consecutive_failures += 1
             if info.state == CircuitState.HALF_OPEN:
