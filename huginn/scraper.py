@@ -14,14 +14,27 @@ from urllib.parse import urlparse
 
 import httpx
 import markdownify
-from bs4 import BeautifulSoup, Tag
+from bs4 import BeautifulSoup
 
-from .browser import BrowserManager, WaitStrategy, parse_wait_for
+from . import official
+from .browser import BrowserManager, parse_wait_for
 from .circuit_breaker import CircuitBreaker, CircuitOpenError, extract_domain, get_circuit_breaker
+from .documents import (
+    PDF_CONTENT_TYPE,
+    DocumentError,
+    DocumentFetchError,
+    UnsupportedDocumentFormatError,
+    UnsupportedDocumentOptionError,
+    fetch_pdf,
+    looks_like_pdf_url,
+)
 from .domain_rate_limiter import DomainRateLimiter, get_domain_rate_limiter
 from .models import OutputFormat, ScrapeData
+from .pdf import extract_pdf_text
 from .selector_memory import SelectorMemory, get_selector_memory
-from .pdf import extract_pdf_text, is_pdf_content
+from .starsearch_scrape import StarSearchEmptyPageError, is_noise_class
+from .utils import scrape_failure
+from .web_address import shown, web_parts, without_credentials
 
 logger = logging.getLogger(__name__)
 
@@ -275,6 +288,70 @@ def classify_error(error: Exception) -> tuple:
     return ("unknown", 500)
 
 
+
+def _unhealthy_status(status: int) -> bool:
+    return status == 429 or status >= 500
+
+
+def _host_answered(error: Exception) -> bool:
+    """True when the host is fine and only this page or request was unusable.
+
+    Such an error doesn't count against the host's circuit breaker.
+    """
+    if isinstance(error, StarSearchEmptyPageError):
+        return not _unhealthy_status(error.status or 200)
+    if isinstance(error, DocumentFetchError):
+        return error.status is not None and not _unhealthy_status(error.status)
+    return isinstance(error, DocumentError)
+
+
+def _host_not_asked(error: Exception) -> bool:
+    """True when the request was refused here, before anything was sent."""
+    return isinstance(error, (UnsupportedStarSearchOptionError, UnsupportedRenderModeError))
+
+
+# What the document reader can make. A PDF has no HTML, and the browser draws
+# only an empty frame for one, so it has no picture either.
+_DOCUMENT_FORMATS = {OutputFormat.MARKDOWN, OutputFormat.LINKS, OutputFormat.METADATA, OutputFormat.PDF}
+
+
+def _counts_against_domain(result: Optional[ScrapeData]) -> bool:
+    """Should this returned scrape result count as a failure for the domain breaker?
+
+    The breaker is per host, so it should only trip on signs that the *host*
+    is unhealthy or pushing back: 429 and 5xx. A 403 bot wall or a 404 is
+    about one page, and counting those let a few broken product URLs block
+    working pages on the same site (Scriptorium blackreach#3). Exceptions are
+    always counted by ``CircuitBreaker.call()``.
+    """
+    if result is None:
+        return True
+    metadata = result.metadata or {}
+    if metadata.get("circuit_open"):
+        return False
+    try:
+        # A page read through an API says nothing about the host that refused the browser.
+        status = int(metadata.get("browser_status_code", metadata.get("status_code", 200)))
+    except (TypeError, ValueError):
+        return True
+    return _unhealthy_status(status)
+
+
+def _led_to(url: str, outcome: Union[ScrapeData, Exception, None]) -> Optional[str]:
+    """The domain of another host that gave this outcome, when *url* redirected there."""
+    if isinstance(outcome, ScrapeData):
+        metadata = outcome.metadata or {}
+        landed = metadata.get("url") if metadata.get("redirected") else None
+    elif isinstance(outcome, StarSearchEmptyPageError):
+        landed = outcome.final_url
+    else:
+        landed = getattr(outcome, "url", None) if isinstance(outcome, DocumentFetchError) else None
+    there, here = web_parts(landed), web_parts(url)
+    if there is None or here is None or there.hostname == here.hostname:
+        return None
+    return extract_domain(landed)
+
+
 class Scraper:
     """Scrapes a single URL and returns content in requested formats.
 
@@ -363,8 +440,9 @@ class Scraper:
         verification (e.g. when scraping sites you don't control and
         don't want to be MITM'd).
         """
-        from .security import validate_public_url
+        from .security import refuse_credentials, validate_public_url
 
+        refuse_credentials(url)
         await validate_public_url(
             url,
             allow_private=getattr(self.browser, "allow_private_network", False) is True,
@@ -395,7 +473,8 @@ class Scraper:
                 }
             )
 
-        # 3. Wrap the actual scrape in the circuit breaker
+        # 3. Wrap the actual scrape in the circuit breaker. A host that redirected
+        # did answer, so a refusal after that belongs to the host it led to.
         try:
             result = await cb.call(
                 domain,
@@ -406,7 +485,12 @@ class Scraper:
                 render_mode, skip_tls_verification, summary, mobile,
                 block_ads, remove_base64_images, change_tracking,
                 cookies, location,
+                failure_if=lambda found: _counts_against_domain(found) and not _led_to(url, found),
+                host_ok_if=lambda exc: _host_answered(exc) or bool(_led_to(url, exc)),
+                not_asked_if=_host_not_asked,
             )
+            if other := _led_to(url, result):
+                await (cb.record_failure if _counts_against_domain(result) else cb.record_success)(other)
 
             # ── Layer 3 hooks: record outcome + selector memory ───────────
             # Adaptive throttling: record success so the rate multiplier
@@ -417,13 +501,13 @@ class Scraper:
             # non-error result, remember which selectors worked for this URL.
             # Next time the same URL is scraped without include_tags, we'll
             # surface them as suggestions in metadata.
-            if include_tags and result.metadata.get("status_code", 200) < 400:
+            if include_tags and not scrape_failure(result):
                 if self._selector_memory is None:
                     self._selector_memory = get_selector_memory()
                 for sel in include_tags:
                     self._selector_memory.record_success(url, sel)
             # When include_tags is empty, provide suggestions from memory
-            elif not include_tags and result.metadata.get("status_code", 200) < 400:
+            elif not include_tags and not scrape_failure(result):
                 if self._selector_memory is None:
                     self._selector_memory = get_selector_memory()
                 suggestions = self._selector_memory.get_suggestions(url, limit=3)
@@ -443,9 +527,15 @@ class Scraper:
                     "circuit_open": True,
                 }
             )
-        except Exception as e:
-            # Record the failure so circuit breaker tracks it
-            await cb.record_failure(domain)
+        except (UnsupportedStarSearchOptionError, UnsupportedRenderModeError):
+            raise  # The host was not asked, so it is not slowed down either.
+        except Exception as exc:
+            if other := _led_to(url, exc):
+                await (cb.record_success if _host_answered(exc) else cb.record_failure)(other)
+                raise  # This host redirected, as it should.
+            # cb.call() already counted this failure for the breaker. Callers
+            # used to count it again here and once more in the router, so one
+            # bad page counted three times toward the threshold.
             # Adaptive throttling: record failure so the rate multiplier
             # backs off for this domain.
             await rl.record_outcome(domain, success=False)
@@ -515,6 +605,27 @@ class Scraper:
             raise UnsupportedStarSearchOptionError(
                 "StarSearch does not yet support: " + ", ".join(unsupported_options)
             )
+        # Chromium opens a PDF in a viewer with no HTML. Cookies and a proxy belong
+        # to the browser route, so a request with either is never sent around it.
+        can_fetch_directly = not (proxy or cookies or headers)
+        tried_directly = can_fetch_directly and looks_like_pdf_url(url)
+        picks_elements = bool(actions or include_tags)
+        failed_download: Optional[DocumentFetchError] = None
+        if tried_directly:
+            try:
+                pdf = await self._scrape_pdf(url, formats, timeout, picks_elements=picks_elements)
+            except DocumentFetchError as exc:
+                if exc.status and _unhealthy_status(exc.status):
+                    raise  # The host wants to be left alone.
+                # The browser may still reach it.
+                logger.info(f"No direct download from {extract_domain(url)}: {type(exc).__name__}")
+                pdf, failed_download = None, exc
+            if pdf:
+                return await self._postprocess_result(
+                    url, pdf, remove_base64_images, change_tracking, backend="document"
+                )
+        empty_status: Optional[int] = None
+        ss: Optional[ScrapeData] = None
         if mode != RenderMode.LIGHT and not starsearch_unsupported:
             try:
                 from . import starsearch_scrape
@@ -546,16 +657,57 @@ class Scraper:
                     ss.raw_html,
                     ss.links,
                     ss.screenshot,
+                    (ss.metadata or {}).get("blocked_by"),
                 )):
+                    # The API knows the whole text, not what a click or a selector
+                    # would leave of it, and its wording is no change of the page.
+                    needs_the_page = actions or include_tags or exclude_tags or change_tracking
+                    if (ss.metadata or {}).get("blocked_by") and can_fetch_directly and not needs_the_page:
+                        page = await self._read_officially(url, formats, ss)
+                        if page:
+                            return await self._postprocess_result(
+                                url, page, remove_base64_images, change_tracking, backend="official_api"
+                            )
                     logger.info(f"Scraped {url} via StarSearch (anti-detect)")
                     return await self._postprocess_result(
-                        url, ss, remove_base64_images, change_tracking
+                        url, ss, remove_base64_images, change_tracking, backend="starsearch"
                     )
                 raise RuntimeError("StarSearch returned no usable content")
-            except Exception as e:
-                if starsearch_enforced:
+            except StarSearchEmptyPageError as empty:
+                # Many PDF addresses do not end in .pdf (arxiv.org/pdf/1706.03762).
+                # An empty error page is no sign of one, and asking again would not help.
+                pdf = None
+                may_be_document = can_fetch_directly and (empty.status or 200) < 400
+                if may_be_document and not (tried_directly and empty.final_url == url):
+                    try:
+                        pdf = await self._scrape_pdf(
+                            empty.final_url, formats, timeout, source_url=url, picks_elements=picks_elements
+                        )
+                        failed_download = None
+                    except DocumentFetchError as exc:
+                        failed_download = exc
+                if pdf:
+                    return await self._postprocess_result(
+                        url, pdf, remove_base64_images, change_tracking, backend="document"
+                    )
+                wants_rest = bool(failed_download and _unhealthy_status(failed_download.status or 200))
+                if failed_download and may_be_document and (starsearch_enforced or wants_rest):
+                    raise DocumentFetchError(
+                        f"{empty}. {failed_download}", failed_download.status, failed_download.url or empty.final_url
+                    ) from failed_download
+                if starsearch_enforced or _unhealthy_status(empty.status or 200):
                     raise
-                logger.warning(f"StarSearch scrape failed for {url}: {e}, falling back to Playwright")
+                empty_status = empty.status if (empty.status or 0) >= 400 else None
+                logger.warning(f"{empty}, falling back to Playwright")
+            except Exception as e:
+                # After a refusal no other browser asks the same host.
+                refused = ss is not None and (ss.metadata or {}).get("status_code") == 429
+                if starsearch_enforced or refused:
+                    raise
+                if str(e) == "StarSearch TCP is not configured":
+                    logger.warning("StarSearch is not configured (set HUGINN_STARSEARCH_TCP); using Playwright")
+                else:
+                    logger.warning(f"StarSearch scrape failed for {url}: {e}, falling back to Playwright")
 
         if mode != RenderMode.LIGHT and starsearch_enforced:
             raise RuntimeError("StarSearch production path could not serve the request")
@@ -588,7 +740,7 @@ class Scraper:
                     # Check if content is thin — might need JS after all
                     if result.markdown and len(result.markdown) > 200:
                         return await self._postprocess_result(
-                            url, result, remove_base64_images, change_tracking
+                            url, result, remove_base64_images, change_tracking, backend="light"
                         )
                     elif not result.markdown:
                         # Empty result — fall through to full browser
@@ -654,11 +806,27 @@ class Scraper:
                     await result
                 success = await self.browser.navigate(page, url)
                 if not success:
-                    return ScrapeData(metadata={"url": url, "status_code": 500, "error": "Navigation failed"})
+                    # Keep a real HTTP error status (404, 403, ...) when the server answered;
+                    # 500 "Navigation failed" only means no response at all.
+                    status = getattr(self.browser, "last_status_code", 0)
+                    if isinstance(status, int) and status >= 400:
+                        landed = getattr(self.browser, "last_url", None)
+                        known = web_parts(landed) is not None
+                        landed = without_credentials(landed) if known else None
+                        return ScrapeData(metadata={
+                            "url": landed if known else url,
+                            "source_url": url,
+                            "redirected": landed != url if known else None,
+                            "status_code": status,
+                            "error": f"HTTP {status}",
+                            "backend": "playwright",
+                        })
+                    reason = f"Navigation failed. {failed_download}" if failed_download else "Navigation failed"
+                    status = (failed_download and failed_download.status) or empty_status or 500
+                    return ScrapeData(metadata={"url": url, "status_code": status, "error": reason, "backend": "playwright"})
 
                 # Check if response is a PDF -- use PDF extractor instead
                 try:
-                    resp = page.url  # Current URL after navigation
                     content_type = ""
                     try:
                         resp_obj = await page.evaluate("() => document.contentType || ''")
@@ -742,7 +910,7 @@ class Scraper:
                     result.markdown = result.markdown[:500_000]
 
                 return await self._postprocess_result(
-                    url, result, remove_base64_images, change_tracking
+                    url, result, remove_base64_images, change_tracking, backend="playwright"
                 )
 
             except asyncio.TimeoutError as e:
@@ -829,8 +997,10 @@ class Scraper:
         result: ScrapeData,
         remove_base64_images: bool,
         change_tracking: bool,
+        backend: str,
     ) -> ScrapeData:
         """Apply output transforms consistently across every renderer."""
+        result.metadata = {**(result.metadata or {}), "backend": backend}
         if remove_base64_images and result.markdown:
             result.markdown = _BASE64_IMAGE_REGEX.sub("", result.markdown)
         if change_tracking and result.markdown:
@@ -891,6 +1061,108 @@ class Scraper:
                 result.html = filtered_html
 
         return result
+
+    async def _read_officially(
+        self, url: str, formats: Optional[List[OutputFormat]], blocked: ScrapeData
+    ) -> Optional[ScrapeData]:
+        """The same page from its site's own API, or None when that has no text.
+
+        Only used after the site refused the browser, and the metadata says so.
+        The browser must have been refused on that page. When *url* led to another
+        one, the text belongs to the address where the browser ended up.
+        The API gives text, so other formats are named in
+        ``metadata.unsupported_formats``. A request without markdown stays refused.
+        """
+        wanted = formats or [OutputFormat.MARKDOWN]
+        refusal = blocked.metadata or {}
+        # An address that the browser did not report may be another page.
+        landed = refusal.get("url") if refusal.get("url_reported") else None
+        read = official.reader_for(landed) if landed and OutputFormat.MARKDOWN in wanted else None
+        if read is None:
+            return None
+        try:
+            page = await read()
+        except official.OfficialSourceError as exc:
+            logger.warning(f"The official API for {extract_domain(landed)} gave nothing: {type(exc).__name__}")
+            return None
+        metadata: Dict[str, Any] = {
+            "url": landed,
+            "source_url": url,
+            "redirected": landed != url,
+            "title": page.title,
+            "status_code": 200,
+            "status_code_reported": False,
+            "render_mode": "official_api",
+            "official_source": page.source,
+            "browser_blocked_by": refusal.get("blocked_by"),
+            "browser_status_code": refusal.get("status_code", 403),
+        }
+        unsupported = [fmt.value for fmt in wanted if fmt not in (OutputFormat.MARKDOWN, OutputFormat.METADATA)]
+        if unsupported:
+            metadata["unsupported_formats"] = unsupported
+        if page.notes:
+            metadata["notes"] = list(page.notes)
+        return ScrapeData(markdown=page.markdown, metadata=metadata)
+
+    async def _scrape_pdf(
+        self,
+        url: str,
+        formats: Optional[List[OutputFormat]],
+        timeout: int,
+        *,
+        source_url: Optional[str] = None,
+        picks_elements: bool = False,
+    ) -> Optional[ScrapeData]:
+        """Read *url* as a PDF, or return None when it is something else.
+
+        Raises DocumentFetchError when the file does not arrive, and DocumentError
+        for a PDF that has no readable text, or when none of *formats* can be made
+        from a PDF. Formats that are missing from a mixed request are named in
+        ``metadata.unsupported_formats``. With *picks_elements* a PDF is refused:
+        it has nothing to click or select. Leaving elements out changes nothing in it.
+        """
+        found = await fetch_pdf(
+            url,
+            timeout=max(1.0, timeout / 1000),
+            allow_private=getattr(self.browser, "allow_private_network", False) is True,
+        )
+        if not found:
+            return None
+        fetched, pdf = found
+        if picks_elements:
+            raise UnsupportedDocumentOptionError(
+                f"{shown(fetched.url)} is a PDF. actions and include_tags need a web page"
+            )
+        wanted = formats or [OutputFormat.MARKDOWN]
+        unsupported = [fmt.value for fmt in wanted if fmt not in _DOCUMENT_FORMATS]
+        if len(unsupported) == len(wanted):
+            raise UnsupportedDocumentFormatError(
+                f"{shown(fetched.url)} is a PDF. It can be read as markdown, links or pdf, "
+                f"not as {', '.join(unsupported)}"
+            )
+        source = source_url or url
+        metadata: Dict[str, Any] = {
+            "url": fetched.url,
+            "source_url": source,
+            "redirected": fetched.url != source,
+            "title": pdf.title,
+            "status_code": fetched.status,
+            "status_code_reported": True,
+            "content_type": PDF_CONTENT_TYPE,
+            "render_mode": "document",
+            "page_count": pdf.page_count,
+        }
+        if pdf.pages_without_text:
+            metadata["pages_without_text"] = pdf.pages_without_text
+        if unsupported:
+            metadata["unsupported_formats"] = unsupported
+        return ScrapeData(
+            markdown=pdf.markdown if OutputFormat.MARKDOWN in wanted else None,
+            links=pdf.links if OutputFormat.LINKS in wanted else None,
+            pdf_text=pdf.markdown if OutputFormat.PDF in wanted else None,
+            metadata=metadata,
+        )
+
     async def lightweight_scrape(
         self,
         url: str,
@@ -949,7 +1221,7 @@ class Scraper:
         # Remove noise elements
         for tag in content_el.find_all(["script", "style", "nav", "footer", "header", "aside"]):
             tag.decompose()
-        for tag in content_el.find_all(class_=lambda c: c and any(x in c.lower() for x in ["sidebar", "nav", "ad", "cookie", "popup", "modal"])):
+        for tag in content_el.find_all(class_=is_noise_class):
             tag.decompose()
 
         # Format outputs

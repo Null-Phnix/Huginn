@@ -1,8 +1,8 @@
 """Tests for Huginn CLI."""
 
 from click.testing import CliRunner
-from huginn.cli import cli
 
+from huginn.cli import cli
 
 runner = CliRunner()
 
@@ -116,9 +116,7 @@ class TestInteractiveDispatch:
         async def fake_map():
             calls["map"] = True
         monkeypatch.setattr("huginn.cli._i_map", fake_map)
-        from huginn.cli import _interactive_mode as _im
         # need to patch _run_async to run just once then break
-        orig_run_async = __import__("huginn.cli", fromlist=["_run_async"])._run_async
         call_count = [0]
         def fake_run_async(coro):
             call_count[0] += 1
@@ -135,11 +133,9 @@ class TestInteractiveDispatch:
         import rich.console
         monkeypatch.setattr("huginn.cli.console", rich.console.Console(stderr=True, quiet=True))
         # Monkeypatch while True to only iterate once
-        import huginn.cli as cli_mod
-        orig_interactive = cli_mod._interactive_mode
 
         def oneshot_mode():
-            from huginn.cli import console, _menu, _print_banner, _run_async
+            from huginn.cli import _menu, _print_banner
             _print_banner()
             _menu()
             choice = input("").strip()
@@ -187,3 +183,25 @@ class TestCLIScreenshot:
         assert "raw_html" in result.output
         assert "metadata" in result.output
         assert "all" in result.output
+
+
+def test_batch_reports_a_failure_that_came_back_as_a_result(monkeypatch, tmp_path):
+    import json
+    from unittest.mock import AsyncMock
+
+    from huginn import cli as cli_module
+    from huginn.models import ScrapeData
+    from huginn.scraper import Scraper
+
+    answers = {
+        "https://a.example/": ScrapeData(markdown="Cats", metadata={"status_code": 200, "title": "A"}),
+        "https://b.example/": ScrapeData(metadata={"status_code": 503, "error": "HTTP 503"}),
+    }
+    monkeypatch.setattr(cli_module, "_get_browser", AsyncMock(return_value=AsyncMock()))
+    monkeypatch.setattr(Scraper, "scrape", AsyncMock(side_effect=lambda url, formats: answers[url]))
+    pages, out = tmp_path / "pages.txt", tmp_path / "out.json"
+    pages.write_text("\n".join(answers))
+    assert runner.invoke(cli, ["batch", str(pages), "-o", str(out)]).exit_code == 0
+    good, bad = json.loads(out.read_text())
+    assert (good["status"], good["markdown"]) == ("ok", "Cats")
+    assert (bad["status"], bad["error"]) == ("error", "HTTP 503")

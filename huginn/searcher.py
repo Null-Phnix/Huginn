@@ -9,10 +9,11 @@ response.
 
 import asyncio
 import logging
+import re
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from .browser import BrowserManager
 from .models import (
@@ -23,7 +24,9 @@ from .models import (
     SearchMetadata,
     SearchResultItem,
 )
+from .reading import content_words, fair_share
 from .scraper import Scraper
+from .search_filters import SearchFilters, filters_for
 from .utils import build_egress_metadata, proxy_failure_likely, scrape_failure
 
 logger = logging.getLogger(__name__)
@@ -57,14 +60,13 @@ class SearchEngineHealthRegistry:
     def __init__(self, *, failure_threshold: int = 2, cooldown_seconds: float = 30.0):
         self.failure_threshold = failure_threshold
         self.cooldown_seconds = cooldown_seconds
-        # A small Bing prior preserves the historical primary until measured
-        # health provides a reason to choose Brave (or DuckDuckGo) first.
-        # DuckDuckGo mirrors Brave's prior exactly: it is not privileged over
-        # the two proven engines, only added as a third independent option.
+        # DuckDuckGo starts first. On 2026-12-16 it answered whole questions
+        # while Bing matched one word of them and Brave hid its links. Measured
+        # health takes over from here.
         self._states = {
-            "bing": _EngineState(success_ema=0.90, latency_ema_ms=1800.0),
+            "bing": _EngineState(success_ema=0.88, latency_ema_ms=1900.0),
             "brave": _EngineState(success_ema=0.88, latency_ema_ms=1900.0),
-            "duckduckgo": _EngineState(success_ema=0.88, latency_ema_ms=1900.0),
+            "duckduckgo": _EngineState(success_ema=0.95, latency_ema_ms=1800.0),
         }
         self._lock = threading.Lock()
 
@@ -78,14 +80,20 @@ class SearchEngineHealthRegistry:
         *,
         requested: str = "auto",
         fallback_chain: bool = True,
+        shortfalls: Optional[Mapping[str, int]] = None,
     ) -> Tuple[List[str], List[str]]:
-        """Return eligible engines in score order plus currently open engines."""
+        """Return eligible engines, best first, plus currently open engines.
+
+        *shortfalls* counts what each engine cannot do of this request. The
+        engine with the fewest goes first, and the health score settles a tie.
+        """
+        missing = shortfalls or {}
         now = time.monotonic()
         with self._lock:
             names = [requested] if requested != "auto" else list(STARSEARCH_ENGINE_NAMES)
             eligible = [name for name in names if self._states[name].circuit_open_until <= now]
             opened = [name for name in names if self._states[name].circuit_open_until > now]
-            eligible.sort(key=lambda name: self._score(self._states[name]), reverse=True)
+            eligible.sort(key=lambda name: (missing.get(name, 0), -self._score(self._states[name])))
             if requested == "auto" and not fallback_chain:
                 eligible = eligible[:1]
             return eligible, opened
@@ -142,6 +150,49 @@ class SearchEngineHealthRegistry:
 
 SEARCH_ENGINE_HEALTH = SearchEngineHealthRegistry()
 
+# Thai, Lao, Burmese, Khmer, Japanese and Chinese.
+_NO_SPACES = re.compile(r"[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]")
+
+# Share of the results that must hold a fair part of the question's words.
+_FITTING_SHARE = 0.3
+
+
+def _result_text(result: Any) -> str:
+    """Title, snippet and link of a result. Raises TypeError for a malformed one."""
+    if not isinstance(result, dict):
+        raise TypeError("A search result is no record")
+    # A field may be missing or null. join() refuses anything else that is not text.
+    return " ".join("" if result.get(k) is None else result[k] for k in ("title", "snippet", "link"))
+
+
+def _pairs(word: str) -> set[str]:
+    """Each two neighbouring characters of a word, or the word when it is that short."""
+    return {word[i : i + 2] for i in range(max(1, len(word) - 1))}
+
+
+def fitting_share(query: str, results: List[Dict[str, Any]]) -> float:
+    """Share of the results that hold a fair part of the question's words, 0 to 1.
+
+    An engine that distrusts a visitor can return a full page of results for
+    one word of the question, and they look like a success. A question with no
+    such word cannot be judged, so everything fits it. Where words are written
+    without spaces, pairs of characters are compared in place of words.
+    """
+    words = content_words(query)
+    if not words or not results:
+        return 1.0
+    unspaced = {word for word in words if _NO_SPACES.search(word)}
+    pairs = {pair for word in unspaced for pair in _pairs(word)}
+    spaced = words - unspaced
+    needed = fair_share(spaced | pairs)
+    fitting = 0
+    for result in results:
+        text = _result_text(result)
+        shared = len(spaced & content_words(text)) + sum(1 for pair in pairs if pair in text.lower())
+        fitting += shared >= needed
+    return fitting / len(results)
+
+
 class Searcher:
     """Health-scored Bing/Brave/DuckDuckGo web search rendered only by StarSearch."""
 
@@ -186,6 +237,8 @@ class Searcher:
             code = "connection_error"
         elif "capacityexceeded" in lowered or "capacity" in lowered:
             code = "service_unavailable"
+        elif "http 429" in lowered:
+            code = "rate_limited"
         elif "captcha" in lowered or "challenge" in lowered:
             code = "captcha_detected"
         elif "navigate" in lowered:
@@ -213,9 +266,10 @@ class Searcher:
             query: Search query
             limit: Number of results to return
             scrape_formats: Formats for scraped results
-            tbs: Reserved search filter for schema compatibility
-            country: Reserved localization hint for schema compatibility
-            language: Reserved language hint for schema compatibility
+            tbs: Time range, such as ``week``, ``qdr:w`` or ``2026-01-01..2026-01-31``
+            country: Two-letter code of the country whose results come first
+            language: Language code, used together with a country
+                (``last_metadata`` names the filters the engine cannot keep to)
             engine: ``auto``, ``bing``, ``brave``, or ``duckduckgo``
             scrape_results: Whether to scrape result URLs (disable for fast search-only)
         """
@@ -226,9 +280,12 @@ class Searcher:
 
         from . import starsearch_scrape
 
+        wanted = SearchFilters(country=country, language=language, time_range=tbs)
+        filters = {name: filters_for(name, wanted) for name in STARSEARCH_ENGINE_NAMES}
         ordered, opened = self.health_registry.select(
             requested=engine,
             fallback_chain=self.fallback_chain,
+            shortfalls={name: len(plan.ignored) for name, plan in filters.items()},
         )
         attempts: List[SearchEngineAttempt] = [
             SearchEngineAttempt(
@@ -243,6 +300,9 @@ class Searcher:
             for name in opened
         ]
         executed = 0
+        found: Optional[Tuple[str, List[Dict]]] = None
+        weak: Optional[Tuple[str, List[Dict]]] = None
+        weak_share = -1.0
         for name in ordered:
             executed += 1
             started = time.monotonic()
@@ -252,7 +312,10 @@ class Searcher:
                     query,
                     limit,
                     proxy=self.proxy,
+                    params=filters[name].params,
                 )
+                # In here, so that a malformed result is a failure of this engine alone.
+                share = fitting_share(query, results)
             except Exception as exc:
                 self._report_proxy_failure(exc)
                 latency_ms = max(0, round((time.monotonic() - started) * 1000))
@@ -261,6 +324,7 @@ class Searcher:
                 attempts.append(
                     SearchEngineAttempt(
                         engine=name,
+                        ignored_filters=filters[name].ignored,
                         status="error",
                         latency_ms=latency_ms,
                         error=error,
@@ -280,6 +344,7 @@ class Searcher:
                 attempts.append(
                     SearchEngineAttempt(
                         engine=name,
+                        ignored_filters=filters[name].ignored,
                         status="empty",
                         latency_ms=latency_ms,
                         error=error,
@@ -288,46 +353,68 @@ class Searcher:
                 logger.warning("StarSearch->%s yielded no parseable web results", name)
                 continue
 
-            self.health_registry.record_success(name, latency_ms)
             self._report_proxy_success()
+            fits = share >= _FITTING_SHARE
+            if fits:
+                self.health_registry.record_success(name, latency_ms)
+            else:
+                self.health_registry.record_failure(name, latency_ms, "irrelevant_results")
             attempts.append(
                 SearchEngineAttempt(
                     engine=name,
-                    status="success",
+                    ignored_filters=filters[name].ignored,
+                    status="success" if fits else "error",
                     latency_ms=latency_ms,
                     result_count=len(results),
+                    error=None if fits else SearchEngineError(
+                        code="irrelevant_results",
+                        message=f"{name} returned results that do not fit the question",
+                        retryable=True,
+                    ),
                 )
             )
-            self.last_metadata = SearchMetadata(
-                selected_engine=name,
-                fallback_used=executed > 1 or bool(opened),
-                attempts=attempts,
-                engines=self.health_registry.snapshot(),
-            )
-            annotated = [{**result, "engine": name, "render_mode": "starsearch"} for result in results]
-            logger.info("Using StarSearch->%s for query with %d results", name, len(results))
-            if scrape_results:
-                return await self._scrape_results(annotated, scrape_formats, scrape_kwargs)
-            return [
-                SearchResultItem(
-                    metadata={
-                        "title": result.get("title", ""),
-                        "url": result.get("link", ""),
-                        "snippet": result.get("snippet", ""),
-                        "engine": name,
-                        "render_mode": "starsearch",
-                        "egress": self._egress_metadata(result.get("_egress")),
-                    }
-                )
-                for result in results[:limit]
-            ]
+            if not fits:
+                logger.warning("StarSearch->%s results do not fit the question", name)
+                # On a tie the engine asked first, the healthier one, stays.
+                if share > weak_share:
+                    weak, weak_share = (name, results), share
+                continue
+            found = (name, results)
+            break
 
+        selected = (found or weak or (None,))[0]
+        # An engine that was named and found nothing still says what it left out.
+        asked = selected or (engine if engine in ordered else None)
         self.last_metadata = SearchMetadata(
+            selected_engine=selected,
+            applied_filters=filters[asked].applied if asked else [],
+            ignored_filters=filters[asked].ignored if asked else [],
+            fallback_used=executed > 1 or bool(opened),
+            low_relevance=found is None and weak is not None,
             attempts=attempts,
             engines=self.health_registry.snapshot(),
         )
-        logger.error("All eligible StarSearch-rendered search engines failed")
-        return []
+        if not (found or weak):
+            logger.error("All eligible StarSearch-rendered search engines failed")
+            return []
+        name, results = found or weak
+        logger.info("Using StarSearch->%s for query with %d results", name, len(results))
+        if scrape_results:
+            annotated = [{**result, "engine": name, "render_mode": "starsearch"} for result in results]
+            return await self._scrape_results(annotated, scrape_formats, scrape_kwargs)
+        return [
+            SearchResultItem(
+                metadata={
+                    "title": result.get("title", ""),
+                    "url": result.get("link", ""),
+                    "snippet": result.get("snippet", ""),
+                    "engine": name,
+                    "render_mode": "starsearch",
+                    "egress": self._egress_metadata(result.get("_egress")),
+                }
+            )
+            for result in results[:limit]
+        ]
 
     async def _scrape_results(
         self,

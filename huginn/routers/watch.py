@@ -5,7 +5,7 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException
 
 from ..config import HuginnConfig
-from ..models import WatchRequest, WatchResponse, WatchStatusResponse, WatchSnapshot
+from ..models import WatchRequest, WatchResponse, WatchSnapshot, WatchStatusResponse
 from ..state import get_state
 from ..utils import _map_exception_to_error_code
 
@@ -15,8 +15,8 @@ logger = logging.getLogger(__name__)
 def create_watch_router(config: HuginnConfig, verify_api_key) -> APIRouter:
     router = APIRouter()
 
-    from ..watcher import PageWatcher, get_watch_store, compute_content_hash
-    from ..models import ErrorCode as EC
+    from ..models import ErrorCode as EC  # noqa: N817
+    from ..watcher import get_watch_store
 
     @router.post("/v1/watch", response_model=WatchResponse, tags=["Watch"])
     async def watch_page(req: WatchRequest, auth=Depends(verify_api_key)):
@@ -53,7 +53,6 @@ def create_watch_router(config: HuginnConfig, verify_api_key) -> APIRouter:
             # Take initial snapshot
             snapshot = await state.watcher.check(req.url)
         except Exception as e:
-            await cb.record_failure(domain)
             return WatchResponse(
                 success=False,
                 url=req.url,
@@ -63,10 +62,9 @@ def create_watch_router(config: HuginnConfig, verify_api_key) -> APIRouter:
                 error_code=_map_exception_to_error_code(e),
             )
 
-        await cb.record_success(domain)
 
         # Register watching
-        entry = await store.watch(
+        await store.watch(
             url=req.url,
             selectors=req.selectors,
             webhook_url=req.webhook_url,
@@ -90,7 +88,6 @@ def create_watch_router(config: HuginnConfig, verify_api_key) -> APIRouter:
     @router.get("/v1/watch/{url:path}", response_model=WatchStatusResponse, tags=["Watch"])
     async def get_watch_status(url: str, auth=Depends(verify_api_key)):
         """Get the current status and history of a watched page."""
-        from ..watcher import extract_domain
 
         store = get_watch_store()
         entry = await store.get(url)
@@ -126,11 +123,9 @@ def create_watch_router(config: HuginnConfig, verify_api_key) -> APIRouter:
         Manually trigger a check for a watched URL.
         Returns the new snapshot and any detected changes.
         """
-        from ..circuit_breaker import get_circuit_breaker
         from ..watcher import extract_domain
 
         state = get_state()
-        cb = get_circuit_breaker()
         domain = extract_domain(url)
         store = get_watch_store()
 
@@ -141,7 +136,6 @@ def create_watch_router(config: HuginnConfig, verify_api_key) -> APIRouter:
         try:
             snapshot = await state.watcher.check_and_notify(url)
         except Exception as e:
-            await cb.record_failure(domain)
             return WatchResponse(
                 success=False,
                 url=url,

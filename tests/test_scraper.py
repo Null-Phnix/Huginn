@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from huginn.models import ScrapeData, OutputFormat
+from huginn.models import ScrapeData
 from huginn.scraper import RenderMode, detect_render_mode
 
 
@@ -162,6 +162,7 @@ class TestScrapeRequestMaxRetries:
 
     def test_max_retries_validation(self):
         import pydantic
+
         from huginn.models import ScrapeRequest
         with pytest.raises(pydantic.ValidationError):
             ScrapeRequest(url="https://example.com", max_retries=10)
@@ -329,7 +330,6 @@ class TestScraperResilienceConstructor:
 class TestStarSearchFailClosed:
     @pytest.mark.asyncio
     async def test_explicit_starsearch_mode_uses_daemon(self):
-        from huginn.models import ScrapeData
         from huginn.scraper import Scraper
 
         browser = MagicMock()
@@ -430,3 +430,76 @@ class TestStarSearchFailClosed:
             )
 
         browser.new_context.assert_not_called()
+
+
+@pytest.mark.parametrize("landed", ["https://example.com/a", "https://example.com/b"])
+async def test_http_error_belongs_to_the_page_that_gave_it(landed):
+    from huginn.browser import BrowserManager
+    from huginn.scraper import Scraper
+
+    browser = BrowserManager()
+    page = AsyncMock()
+    page.goto.return_value = MagicMock(status=404, ok=False, url=landed)
+    page.set_default_timeout = MagicMock()
+    browser.new_context = AsyncMock()
+    browser.new_page = AsyncMock(return_value=page)
+    browser._is_challenge_page = AsyncMock(return_value=False)
+    with patch("huginn.security.validate_public_url", AsyncMock()):
+        data = await Scraper(browser).scrape("https://example.com/a", max_retries=0, render_mode="full")
+    assert (data.metadata["status_code"], data.metadata["url"]) == (404, landed)
+    assert data.metadata["source_url"] == "https://example.com/a"
+    assert data.metadata["redirected"] is (landed != "https://example.com/a")
+
+
+@pytest.mark.parametrize("landed", ["", "  ", "not a URL", "about:blank", None])
+async def test_unusable_landing_address_is_not_reported(landed):
+    from huginn.scraper import Scraper
+
+    browser = AsyncMock(last_status_code=404, last_url=landed)
+    browser.navigate.return_value = False
+    data = await Scraper(browser).scrape("https://example.com/a", max_retries=0)
+    assert (data.metadata["url"], data.metadata["redirected"]) == ("https://example.com/a", None)
+
+
+async def test_two_navigations_keep_their_own_outcome():
+    from huginn.browser import BrowserManager
+
+    browser, gate = BrowserManager(), asyncio.Event()
+
+    def page(status, url):
+        return AsyncMock(goto=AsyncMock(return_value=MagicMock(status=status, ok=status < 400, url=url)), url=url)
+
+    async def challenge(which):
+        if which.url.endswith("/slow"):
+            await gate.wait()
+        return False
+
+    browser._is_challenge_page = challenge
+
+    async def visit(which):
+        await browser.navigate(which, which.url)
+        return browser.last_status_code, browser.last_url
+
+    slow = asyncio.create_task(visit(page(404, "https://a.example/slow")))
+    await asyncio.sleep(0)
+    assert await visit(page(200, "https://b.example/")) == (200, "https://b.example/")
+    gate.set()
+    assert await slow == (404, "https://a.example/slow")
+
+
+async def test_navigation_without_an_answer_does_not_show_that_of_another():
+    from huginn.browser import BrowserManager
+
+    browser, gate = BrowserManager(), asyncio.Event()
+    browser._is_challenge_page = AsyncMock(return_value=False)
+
+    async def no_answer(*_, **__):
+        await gate.wait()
+
+    slow = asyncio.create_task(browser.navigate(AsyncMock(goto=no_answer), "https://a.example/"))
+    await asyncio.sleep(0)
+    refused = MagicMock(status=429, ok=False, url="https://b.example/")
+    await browser.navigate(AsyncMock(goto=AsyncMock(return_value=refused)), "https://b.example/")
+    gate.set()
+    assert await slow is False
+    assert (browser.last_status_code, browser.last_url) == (0, "https://a.example/")

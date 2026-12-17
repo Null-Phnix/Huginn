@@ -3,19 +3,21 @@
 import asyncio
 import logging
 import time
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from ..config import HuginnConfig
-from ..models import ErrorCode, OutputFormat, ScrapeRequest, ScrapeResponse
+from ..models import ErrorCode, OutputFormat, ScrapeData, ScrapeRequest, ScrapeResponse
 from ..proxy import ProxyUnavailable
+from ..reading import page_version, read_part, read_relevant
 from ..scraper import Scraper
 from ..state import get_state, limiter
 from ..utils import (
     EGRESS_CACHE_CONTRACT,
     _map_exception_to_error_code,
     attach_egress_metadata,
+    failure_code,
     get_proxy_provider,
     proxy_failure_likely,
     scrape_failure,
@@ -23,15 +25,71 @@ from ..utils import (
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_QUERY_CHARS = 8_000
+
 
 def _cache_context(req: ScrapeRequest, egress_identity: Optional[dict] = None) -> dict:
     """Canonical request options that materially affect scraped output."""
     payload = req.model_dump(mode="json", by_alias=True, exclude_none=True)
     payload.pop("url", None)
     payload.pop("formats", None)
+    # Parts are cut from the cached page, so every part shares one entry.
+    for field in ("max_chars", "start_char", "page_version", "query"):
+        payload.pop(field, None)
     payload["_egress"] = egress_identity or {"mode": "direct"}
     payload["_egress_contract"] = EGRESS_CACHE_CONTRACT
     return payload
+
+
+class PageChangedError(ValueError):
+    """The page is not the one the caller's offsets belong to."""
+
+
+def _read_as_asked(req: ScrapeRequest, data: ScrapeData) -> ScrapeData:
+    """Cut the markdown to the part or the passages the caller asked for."""
+    if not req.reads_a_part:
+        return data
+    page = data.markdown or ""
+    version = page_version(page)
+    if req.page_version is not None and req.page_version != version:
+        raise PageChangedError(
+            "The page changed after the part before this one, so start_char points somewhere else. "
+            "Read it again from the start."
+        )
+    if req.query:
+        text, info = read_relevant(page, req.query, req.max_chars or DEFAULT_QUERY_CHARS)
+    else:
+        text, info = read_part(page, req.start_char, req.max_chars or len(page))
+    info["page_version"] = version
+    return data.model_copy(
+        update={"markdown": text, "metadata": {**(data.metadata or {}), "reading": info}}
+    )
+
+
+async def _page_response(
+    req: ScrapeRequest, data: ScrapeData, warnings: Optional[list[str]] = None, **fields: Any
+) -> ScrapeResponse:
+    """Answer with a page that was read, cut as asked."""
+    warnings = [*(warnings or []), *((data.metadata or {}).get("notes") or [])]
+    missing = (data.metadata or {}).get("unsupported_formats")
+    if missing:
+        source = (
+            "The text came from the site's own API"
+            if data.metadata.get("official_source")
+            else "This address is a PDF"
+        )
+        warnings.append(f"{source}, so these formats are missing: {', '.join(missing)}.")
+    if req.start_char and req.page_version is None:
+        warnings.append(
+            "start_char was sent without page_version, so a change of the page since the last part "
+            "would not be noticed."
+        )
+    try:
+        # A long page takes a moment to search, so other requests get the loop meanwhile.
+        part = await asyncio.to_thread(_read_as_asked, req, data)
+    except PageChangedError as exc:
+        return ScrapeResponse(success=False, error=str(exc), error_code=ErrorCode.PAGE_CHANGED)
+    return ScrapeResponse(success=True, data=part, warnings=warnings, **fields)
 
 
 def _is_cacheable(req: ScrapeRequest) -> bool:
@@ -68,7 +126,11 @@ async def _do_scrape(request: Request, req: ScrapeRequest, config: HuginnConfig)
             )
         return ScrapeResponse(
             success=False,
-            error=f"Circuit breaker open for {domain}. Domain is temporarily blocked due to repeated failures.",
+            error=(
+                f"Circuit breaker open for {domain}. Domain is temporarily blocked due to repeated failures. "
+                f"Next probe allowed in {cb.retry_after(domain):.0f}s; "
+                "POST /v1/circuit-breakers/reset clears it now."
+            ),
             error_code=ErrorCode.CIRCUIT_OPEN,
         )
 
@@ -81,12 +143,14 @@ async def _do_scrape(request: Request, req: ScrapeRequest, config: HuginnConfig)
     cache_context = _cache_context(req, proxy_provider.cache_identity())
     cached = await get_cached_scrape_result(req.url, formats, extra=cache_context) if cacheable else None
     if cached:
+        response = await _page_response(req, cached, cached=True)
         if state.replay_log:
             await state.replay_log.log_scrape(
-                url=req.url, method="scrape", status="cache_hit",
+                url=req.url, method="scrape", status="cache_hit" if response.success else "error",
+                error=None if response.success else f"from the cache: {response.error}",
                 request=req.model_dump(exclude_none=True),
             )
-        return ScrapeResponse(success=True, data=cached, cached=True)
+        return response
 
     scraper = Scraper(state.browser, cb)
     proxy_lease = None
@@ -124,14 +188,16 @@ async def _do_scrape(request: Request, req: ScrapeRequest, config: HuginnConfig)
             status, message = failure
             if proxy_lease and proxy_failure_likely(status, message):
                 proxy_lease.report_failure(message)
-            await cb.record_failure(domain)
             _replay_status = "error"
             _replay_error = message
+            if req.reads_a_part and data and data.markdown:
+                # An error page can be long as well. Its version is no concern here.
+                data = await asyncio.to_thread(_read_as_asked, req.model_copy(update={"page_version": None}), data)
             return ScrapeResponse(
                 success=False,
                 data=data,
                 error=message,
-                error_code=ErrorCode.from_http_status(status),
+                error_code=failure_code(data, status),
             )
 
         if proxy_lease:
@@ -144,7 +210,6 @@ async def _do_scrape(request: Request, req: ScrapeRequest, config: HuginnConfig)
                 data,
                 extra=cache_context,
             )
-        await cb.record_success(domain)
         summary = None
         if req.summary:
             from ..llm import _summarize_text
@@ -158,12 +223,10 @@ async def _do_scrape(request: Request, req: ScrapeRequest, config: HuginnConfig)
                 "The Firecrawl proxy mode does not create managed egress; Huginn used the "
                 f"server proxy provider mode={proxy_provider.mode}."
             )
-        return ScrapeResponse(
-            success=True,
-            data=data,
-            summary=summary,
-            warnings=warnings,
-        )
+        response = await _page_response(req, data, warnings, summary=summary)
+        if not response.success:
+            _replay_status, _replay_error = "error", response.error
+        return response
     except CBCircuitOpen:
         _replay_status = "blocked"
         _replay_error = "circuit_open"
@@ -175,7 +238,6 @@ async def _do_scrape(request: Request, req: ScrapeRequest, config: HuginnConfig)
     except asyncio.TimeoutError:
         if proxy_lease:
             proxy_lease.report_failure(f"timed out after {req.timeout}ms")
-        await cb.record_failure(domain)
         _replay_status = "timeout"
         _replay_error = f"timed out after {req.timeout}ms"
         return ScrapeResponse(
@@ -194,7 +256,6 @@ async def _do_scrape(request: Request, req: ScrapeRequest, config: HuginnConfig)
     except Exception as e:
         if proxy_lease and proxy_failure_likely(message=str(e)):
             proxy_lease.report_failure(str(e))
-        await cb.record_failure(domain)
         error_code = _map_exception_to_error_code(e)
         _replay_status = "error"
         _replay_error = str(e)

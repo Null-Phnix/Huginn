@@ -18,27 +18,25 @@ Usage:
 import asyncio
 import csv
 import json
-import os
 import platform
 import sys
 from datetime import datetime
 from io import StringIO
 from pathlib import Path
-from typing import Any, List, Optional
 
 import click
 import yaml
 from rich.console import Console
 from rich.panel import Panel
-from rich.table import Table
-from rich.prompt import Prompt
 from rich.progress import Progress, SpinnerColumn, TextColumn
+from rich.prompt import Prompt
 from rich.syntax import Syntax
-from rich import box
+from rich.table import Table
 
-from huginn import _branding, __version__
+from huginn import __version__, _branding
 
 console = Console()
+err_console = Console(stderr=True)
 
 
 def _banner():
@@ -57,7 +55,7 @@ def _print_banner():
 
 def _write_output(data, path: str, fmt: str):
     """Write data to file or stdout in requested format."""
-    import csv, json, yaml
+    import json
     text = ""
     if fmt == "json":
         text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
@@ -78,6 +76,9 @@ def _write_output(data, path: str, fmt: str):
     if path and path != "-":
         Path(path).write_text(text, encoding="utf-8")
         console.print(f"[green]Wrote {Path(path).resolve()}[/green]")
+    elif not sys.stdout.isatty():
+        # Piped or captured: plain text, no Rich wrapping or markup.
+        sys.stdout.write(text)
     else:
         if fmt in ("json", "yaml"):
             console.print(Syntax(text, fmt, theme="monokai"))
@@ -112,7 +113,8 @@ def _to_markdown(data):
 def _load_urls(source: str) -> list:
     """Load URLs from file or stdin."""
     raw = sys.stdin.read() if source == "-" else Path(source).read_text(encoding="utf-8")
-    return [l.strip() for l in raw.strip().splitlines() if l.strip() and not l.strip().startswith("#")]
+    return [line.strip() for line in raw.strip().splitlines()
+            if line.strip() and not line.strip().startswith("#")]
 
 
 def _run_async(coro):
@@ -186,9 +188,14 @@ async def _i_scrape():
     await _do_scrape(url, fmt, out)
 
 
+def _is_picture(path: str) -> bool:
+    return path.lower().endswith((".png", ".jpg", ".jpeg"))
+
+
 async def _do_scrape(url: str, fmt: str, out: str, outfmt: str = "json"):
-    from .scraper import Scraper
     from .models import OutputFormat, ScrapeData
+    from .scraper import Scraper
+    from .web_address import own_words, without_credentials
     fmt_map = {
         "markdown": OutputFormat.MARKDOWN,
         "html": OutputFormat.HTML,
@@ -202,22 +209,29 @@ async def _do_scrape(url: str, fmt: str, out: str, outfmt: str = "json"):
         formats = list(fmt_map.values())
     else:
         parts = [p.strip().lower() for p in fmt.split(",")]
-        formats = [fmt_map[p] for p in parts if p in fmt_map]
-        if not formats:
-            console.print(f"[red]Unknown format(s): {fmt}[/red]"); return
+        unknown = [p for p in parts if p not in fmt_map]
+        if unknown or not parts:
+            raise click.BadParameter(f"unknown format(s): {', '.join(unknown) or fmt}", param_hint="'-f'")
+        formats = [fmt_map[p] for p in parts]
 
     browser = None
     try:
         with Progress(SpinnerColumn(), TextColumn("[bold cyan]Scraping..."),
-                      console=console) as p:
+                      console=err_console, transient=True) as p:
             p.add_task("scrape")
-            browser = await _get_browser()
-            scraper = Scraper(browser)
-            data = await scraper.scrape(url=url, formats=formats)
+            try:
+                browser = await _get_browser()
+                scraper = Scraper(browser)
+                data = await scraper.scrape(url=url, formats=formats)
+            except Exception as exc:
+                # No page was opened before the browser runs, so its own text holds no address.
+                error = own_words(exc) if browser else str(exc) or type(exc).__name__
+                data = ScrapeData(metadata={"url": without_credentials(url), "error": error})
 
         # If screenshot was requested and we have one, write it separately
+        png_path = None
         if data.screenshot:
-            png_path = out if out and (out.endswith(".png") or out.endswith(".jpg")) else None
+            png_path = out if _is_picture(out) else None
             if not png_path and OutputFormat.SCREENSHOT in formats:
                 from urllib.parse import urlparse
                 host = urlparse(url).netloc.replace(":", "_") or "screenshot"
@@ -228,9 +242,18 @@ async def _do_scrape(url: str, fmt: str, out: str, outfmt: str = "json"):
                 console.print(f"[green]Wrote screenshot {Path(png_path).resolve()}[/green]")
                 data.screenshot = None  # Remove from JSON output since it's on disk
 
-        _write_output(data.model_dump(exclude_none=True), out, outfmt)
+        error = (data.metadata or {}).get("error")
+        # A failure is no picture, so it must not take the place of one.
+        if not (error and _is_picture(out)):
+            # The picture was just written to that file. The rest goes to the terminal.
+            _write_output(data.model_dump(exclude_none=True), "" if png_path == out else out, outfmt)
+        if error:
+            err_console.print(f"[red]Error: {error}[/red]")
+            return 1
+        return 0
     except Exception as e:
-        console.print(f"[red]Error: {e}[/red]")
+        err_console.print(f"[red]Error: {e}[/red]")
+        return 1
     finally:
         if browser:
             await _stop_browser(browser)
@@ -343,8 +366,8 @@ async def _i_search():
 
 
 async def _do_search(q, limit, out):
-    from .searcher import Searcher
     from .models import OutputFormat
+    from .searcher import Searcher
     browser = None
     try:
         with Progress(SpinnerColumn(), TextColumn("[bold cyan]Searching..."),
@@ -457,8 +480,8 @@ async def _i_research():
 
 
 async def _do_research(q, depth, max_src, out: str, output_format: str = "json"):
-    from .researcher import DeepResearcher
     from .memory import ResearchMemory
+    from .researcher import DeepResearcher
     browser = None
     try:
         browser = await _get_browser()
@@ -504,13 +527,18 @@ async def _do_batch(source: str, operation: str, tpl_name, out: str, output_form
                 p.update(task, description=f"{operation}: {url[:60]}")
                 try:
                     if operation == "scrape":
-                        from .scraper import Scraper
                         from .models import OutputFormat
+                        from .scraper import Scraper
+                        from .utils import scrape_failure
                         scraper = Scraper(browser)
                         data = await scraper.scrape(url=url, formats=[OutputFormat.MARKDOWN])
+                        # Some failures come back as a result, not as an exception.
+                        failure = scrape_failure(data)
+                        if failure:
+                            raise RuntimeError(failure[1])
                         all_results.append({"url": url, "status": "ok",
                                             "title": data.metadata.get("title","") if data.metadata else "",
-                                            "markdown": data.markdown[:2000]})
+                                            "markdown": (data.markdown or "")[:2000]})
                     elif operation == "extract":
                         from .extractor import Extractor
                         ext = Extractor(browser, max_retries=2, mental_model=False)
@@ -605,8 +633,8 @@ async def _watch_remove(url):
 
 
 async def _jobs_list(out, outfmt):
-    from .job_store import JobStore
     from .config import load_config
+    from .job_store import JobStore
     cfg = load_config()
     store = JobStore(cfg.db_path)
     await store.init()
@@ -648,9 +676,9 @@ def cli(ctx):
 
 @cli.command(name="scrape")
 @click.argument("url")
-@click.option("-f", "--format", "fmt",
-              type=click.Choice(["markdown", "html", "links", "screenshot", "raw_html", "metadata", "all"]),
-              default="markdown", help="Output format(s). Comma-separated or 'all' for every format.")
+@click.option("-f", "--format", "fmt", default="markdown",
+              help="Output format(s): markdown, html, links, screenshot, raw_html, metadata. "
+                   "Comma-separated or 'all' for every format.")
 @click.option("-o", "--output", default="-", help="Output file (default: stdout; auto-named .png for screenshots)")
 @click.option("-F", "--out-format", "outfmt", type=click.Choice(["json", "yaml", "csv", "markdown", "raw"]),
               default="json", help="Serialization format")
@@ -664,8 +692,10 @@ def scrape_cmd(url, fmt, output, outfmt):
       huginn scrape https://example.com -f screenshot -o shot.png
       huginn scrape https://example.com -f markdown,screenshot,links
       huginn scrape https://example.com -f all -o result.json
+
+    Exits 1 if the scrape failed; the JSON with the error is still written.
     """
-    _run_async(_do_scrape(url, fmt, output, outfmt))
+    sys.exit(_run_async(_do_scrape(url, fmt, output, outfmt)) or 0)
 
 
 # ─── screenshot (convenience) ────────────────────────────────────────────────
@@ -869,9 +899,10 @@ def serve_cmd(host, port, config, no_stealth, no_headless, api_key, log_level):
         load_dotenv()
     except ImportError:
         pass
-    from .config import load_config
-    from .api import create_app
     import uvicorn
+
+    from .api import create_app
+    from .config import load_config
 
     cfg = load_config(config)
     if host:
@@ -1285,6 +1316,7 @@ async def _i_serve():
     host = Prompt.ask("Host", default="0.0.0.0", console=console)
     console.print(f"[green]Starting server on {host}:{port}[/green]")
     import uvicorn
+
     from .api import create_app
     from .config import load_config
     cfg = load_config()

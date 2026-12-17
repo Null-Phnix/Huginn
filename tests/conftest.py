@@ -1,11 +1,12 @@
 """Test fixtures and shared utilities for Huginn tests."""
 
-import asyncio
 import os
 import tempfile
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+
+from huginn.state import limiter
 
 
 @pytest.fixture
@@ -78,3 +79,10 @@ def mock_playwright(mock_browser):
     pw.chromium.launch = AsyncMock(return_value=mock_browser)
     pw.stop = AsyncMock()
     return pw
+
+
+@pytest.fixture(autouse=True)
+def no_request_limits(monkeypatch):
+    """Every create_app() adds the route limits to one shared limiter again, so a
+    request in a test counts once for each app built before it."""
+    monkeypatch.setattr(limiter, "enabled", False)

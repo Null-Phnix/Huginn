@@ -28,6 +28,7 @@ from .utils import (
     EGRESS_CACHE_CONTRACT,
     _map_exception_to_error_code,
     attach_egress_metadata,
+    failure_code,
     get_proxy_provider,
     proxy_failure_likely,
     scrape_failure,
@@ -192,11 +193,23 @@ async def run_distill(job_id: str, req: DistillRequest):
             examples=req.examples,
         )
 
-        await _job_store.update_job(
-            job_id,
-            status="completed",
-            job_result=result,
-        )
+        # A hard failure (nothing scraped, or every LLM call raised) must not
+        # be reported as "completed": pollers would see success with no data
+        # and no reason. Low-confidence results that did produce data stay
+        # completed with success=False and their validation errors.
+        if result.get("error") and not result.get("success"):
+            await _job_store.update_job(
+                job_id,
+                status="failed",
+                job_result=result,
+                error=str(result["error"]),
+            )
+        else:
+            await _job_store.update_job(
+                job_id,
+                status="completed",
+                job_result=result,
+            )
 
     except asyncio.CancelledError:
         await _job_store.update_job(job_id, status="cancelled", error="Job cancelled")
@@ -275,13 +288,12 @@ async def run_flock(job_id: str, req: FlockRequest):
                     status, message = failure
                     if proxy_failure_likely(status, message):
                         proxy_lease.report_failure(message)
-                    await cb.record_failure(domain)
                     return FlockResultItem(
                         url=url,
                         success=False,
                         data=data,
                         error=message,
-                        error_code=ErrorCode.from_http_status(status),
+                        error_code=failure_code(data, status),
                     )
                 proxy_lease.report_success()
                 attach_egress_metadata(data, proxy_provider, proxy_lease)
@@ -292,12 +304,10 @@ async def run_flock(job_id: str, req: FlockRequest):
                         data,
                         extra=cache_context,
                     )
-                await cb.record_success(domain)
                 return FlockResultItem(url=url, success=True, data=data)
             except asyncio.TimeoutError:
                 if proxy_lease:
                     proxy_lease.report_failure(f"timed out after {req.timeout}ms")
-                await cb.record_failure(domain)
                 return FlockResultItem(
                     url=url, success=False,
                     error=f"Request timed out after {req.timeout}ms",
@@ -311,7 +321,6 @@ async def run_flock(job_id: str, req: FlockRequest):
             except Exception as e:
                 if proxy_lease and proxy_failure_likely(message=str(e)):
                     proxy_lease.report_failure(str(e))
-                await cb.record_failure(domain)
                 return FlockResultItem(
                     url=url, success=False,
                     error=str(e),

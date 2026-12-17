@@ -1,0 +1,332 @@
+"""Evidence is quoted from pages that were read, and every unread page is named."""
+
+import asyncio
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+
+from huginn import evidence as evidence_module
+from huginn.api import create_app
+from huginn.evidence import Candidate, gather, spread_over_sites
+from huginn.models import (
+    ScrapeData,
+    ScrapeResponse,
+    SearchMetadata,
+    SearchResponse,
+    SearchResultItem,
+)
+from huginn.official import Hit, NothingToSearchError, OfficialSourceError
+from huginn.routers import evidence as evidence_router
+
+
+def page(url, text="Cats purr."):
+    reading = {"passages": [{"start_char": 0, "end_char": 10, "heading": "Cats"}]}
+    return ScrapeResponse(
+        success=True, data=ScrapeData(markdown=text, metadata={"url": url, "title": "Cats", "reading": reading})
+    )
+
+
+def reader(**answers):
+    """A fetch that reads every page, except where *answers* says otherwise."""
+    opened = []
+
+    async def fetch(url):
+        opened.append(url)
+        answer = answers.get(url.rsplit("/", 1)[-1], page(url))
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    fetch.opened = opened
+    return fetch
+
+
+def urls(*names):
+    return [Candidate(f"https://{name}.example/{name}") for name in names]
+
+
+class TestSpread:
+    def test_a_site_is_listed_at_most_twice(self):
+        found = [Candidate(f"https://{host}x.example/{n}") for n, host in enumerate(["", "www.", "", ""])]
+        assert [c.url[-1] for c in spread_over_sites(found)] == ["0", "1"]
+
+    def test_repeated_address_is_listed_once(self):
+        assert len(spread_over_sites(urls("a", "a"))) == 1
+
+    def test_broken_address_does_not_lose_the_others(self):
+        found = [Candidate("https://[invalid"), *urls("a")]
+        assert [c.url for c in spread_over_sites(found)] == ["https://[invalid", "https://a.example/a"]
+
+
+class TestGather:
+    @pytest.mark.parametrize(("version", "given"), [("abc", "abc"), ("", None), ("  ", None), (5, None)])
+    async def test_version_nobody_can_send_back_is_left_out(self, version, given):
+        answer = page("https://a.example/a")
+        answer.data.metadata["reading"]["page_version"] = version
+        sources, _ = await gather(urls("a", "b"), reader(a=answer), 2)
+        assert [s.page_version for s in sources] == [given, None]
+
+    @pytest.mark.parametrize("reading", [{"passages": None}, ["not", "a", "mapping"], {"passages": "text"}])
+    async def test_malformed_page_does_not_lose_the_others(self, reading):
+        broken = page("https://a.example/a")
+        broken.data.metadata["reading"] = reading
+        sources, skipped = await gather(urls("a", "b"), reader(a=broken), 2)
+        assert [s.url[8] for s in sources] == ["b"]
+        assert skipped[0].url == "https://a.example/a"
+
+    async def test_failed_page_is_named_and_replaced(self):
+        fetch = reader(b=ScrapeResponse(success=False, error="HTTP 403"), c=RuntimeError("boom"))
+        sources, skipped = await gather(urls("a", "b", "c", "d", "e"), fetch, 3)
+        assert [s.url[8] for s in sources] == ["a", "d", "e"]
+        assert [(s.url[8], s.reason) for s in skipped] == [("b", "HTTP 403"), ("c", "RuntimeError")]
+
+    async def test_password_in_an_address_is_not_repeated(self):
+        async def fetch(url):
+            raise RuntimeError(f"no {url}")
+
+        _, skipped = await gather([Candidate("https://alice:Secret@a.example/")], fetch, 1)
+        assert (skipped[0].url, skipped[0].reason) == ("https://a.example/", "RuntimeError")
+
+    async def test_spare_pages_are_not_opened(self):
+        fetch = reader()
+        await gather(urls("a", "b", "c", "d"), fetch, 2)
+        assert len(fetch.opened) == 2
+
+    @pytest.mark.parametrize("text", ["", "  \n", None])
+    async def test_page_without_a_fitting_passage_is_replaced(self, text):
+        sources, skipped = await gather(urls("a", "b"), reader(a=page("https://a.example/a", text)), 1)
+        assert [s.url[8] for s in sources] == ["b"]
+        assert "No passage" in skipped[0].reason
+
+    async def test_two_addresses_of_one_page_are_one_source(self):
+        same = "https://real.example/page"
+        fetch = reader(a=page(same), b=page(f"{same}#part"))
+        sources, skipped = await gather(urls("a", "b", "c"), fetch, 2, distinct=True)
+        assert [s.url for s in sources] == [same, "https://c.example/c"]
+        assert skipped[0].url == "https://b.example/b"
+        assert "already a source" in skipped[0].reason
+
+    async def test_redirects_do_not_get_around_the_limit_for_a_site(self):
+        fetch = reader(**{name: page(f"https://www.one.example/{name}") for name in "abc"})
+        sources, skipped = await gather(urls("a", "b", "c", "d"), fetch, 3, distinct=True)
+        assert [s.url[-1] for s in sources] == ["a", "b", "d"]
+        assert "from this site" in skipped[0].reason
+
+    async def test_pages_the_caller_named_are_all_kept(self):
+        same = page("https://real.example/page")
+        sources, _ = await gather(urls("a", "b"), reader(a=same, b=same), 2)
+        assert len(sources) == 2
+
+    async def test_pages_are_read_side_by_side_within_the_limit(self):
+        running = peak = 0
+
+        async def fetch(url):
+            nonlocal running, peak
+            running += 1
+            peak = max(peak, running)
+            await asyncio.sleep(0.01)
+            running -= 1
+            return page(url)
+
+        await gather(urls(*"abcdefgh"), fetch, 8)
+        assert peak == evidence_module.CONCURRENCY
+
+
+@pytest.fixture
+async def ask(monkeypatch):
+    asked = {"pages": []}
+
+    async def search(req):
+        asked["search"] = req
+        return asked.get("found") or SearchResponse(
+            success=True,
+            data=[SearchResultItem(metadata={"url": f"https://{n}.example/{n}", "title": n}) for n in "abc"],
+        )
+
+    async def scrape(request, req, config):
+        asked["pages"].append(req)
+        if req.url == asked.get("broken"):
+            return ScrapeResponse(success=False, error="Invalid URL")
+        return page(asked.get("lands_on") or req.url)
+
+    monkeypatch.setattr(evidence_router, "_do_search", search)
+    monkeypatch.setattr(evidence_router, "_do_scrape", scrape)
+    transport = ASGITransport(app=create_app())
+    async with AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
+
+        async def run(**body):
+            response = await client.post("/v1/evidence", json={"query": "do cats purr", **body})
+            assert response.status_code == 200, response.text
+            return response.json()
+
+        run.asked = asked
+        run.client = client
+        yield run
+
+
+class TestRoute:
+    async def _refused(self, ask, **body):
+        response = await ask.client.post("/v1/evidence", json={"query": "do cats purr", **body})
+        assert response.status_code == 422, response.text
+        assert "search" not in ask.asked
+        assert ask.asked["pages"] == []
+
+    async def test_empty_list_of_pages_is_refused_and_not_searched(self, ask):
+        await self._refused(ask, urls=[])
+
+    @pytest.mark.parametrize("query", ["", "   ", "\t", "\n \n"])
+    async def test_question_of_spaces_is_refused(self, ask, query):
+        await self._refused(ask, query=query)
+
+    @pytest.mark.parametrize("value", [True, False])
+    async def test_true_is_not_a_number_of_pages(self, ask, value):
+        await self._refused(ask, max_sources=value)
+
+    async def test_every_given_page_is_read_up_to_its_own_limit(self, ask):
+        """blackreach-mcp always sends max_sources, so it cannot be refused beside urls."""
+        pages = [f"https://z{n}.example/z" for n in range(21)]
+        answer = await ask(urls=pages[:20], max_sources=1)
+        assert [s["url"] for s in answer["sources"]] == pages[:20]
+        ask.asked["pages"].clear()
+        await self._refused(ask, urls=pages)
+
+    async def test_broken_search_result_is_named_and_the_rest_is_read(self, ask):
+        ask.asked["found"] = SearchResponse(
+            success=True,
+            data=[SearchResultItem(metadata={"url": u}) for u in ("https://[invalid", "https://a.example/a")],
+        )
+        ask.asked["broken"] = "https://[invalid"
+        answer = await ask()
+        assert [s["url"] for s in answer["sources"]] == ["https://a.example/a"]
+        assert [s["url"] for s in answer["skipped"]] == ["https://[invalid"]
+
+    async def test_question_is_used_to_search_and_to_read(self, ask):
+        answer = await ask(max_sources=2, chars_per_source=900)
+        assert [s["url"] for s in answer["sources"]] == ["https://a.example/a", "https://b.example/b"]
+        assert answer["sources"][0]["passages"][0]["heading"] == "Cats"
+        assert ask.asked["search"].scrape_results is False
+        first = ask.asked["pages"][0]
+        assert (first.query, first.max_chars) == ("do cats purr", 900)
+
+    async def test_given_pages_are_read_and_nothing_is_searched(self, ask):
+        answer = await ask(urls=["https://z.example/z"], max_sources=5)
+        assert [s["url"] for s in answer["sources"]] == ["https://z.example/z"]
+        assert "search" not in ask.asked
+
+    @pytest.mark.parametrize(
+        "found",
+        [
+            SearchResponse(success=False, error="all down", error_code="search_engines_unavailable"),
+            SearchResponse(
+                success=True,
+                data=[SearchResultItem(metadata={"url": "https://junk.example/"})],
+                metadata=SearchMetadata(low_relevance=True),
+            ),
+        ],
+    )
+    async def test_official_sources_stand_in_for_a_useless_search(self, ask, monkeypatch, found):
+        ask.asked["found"] = found
+        hits = AsyncMock(return_value=[Hit("https://wiki.example/Cat", "Cat", "")])
+        monkeypatch.setattr(evidence_router.official, "search", hits)
+        answer = await ask()
+        assert [s["url"] for s in answer["sources"]] == ["https://wiki.example/Cat"]
+        assert answer["searched"] == "official_sources"
+
+        hits.return_value = []
+        answer = await ask()
+        assert (answer["success"], answer["error_code"]) == (False, found.error_code or "no_fitting_results")
+        assert answer["searched"] == "official_sources"
+        assert "official sources have none" in answer["error"]
+        assert ask.asked["pages"][-1].url == "https://wiki.example/Cat"
+
+        hits.side_effect = NothingToSearchError("no word to search")
+        answer = await ask()
+        assert (answer["searched"], answer["error_code"]) == ("web", found.error_code or "no_fitting_results")
+
+        hits.side_effect = OfficialSourceError("Every official source failed")
+        answer = await ask()
+        assert answer["error_code"] == (found.error_code or "official_sources_unavailable")
+        assert "Every official source failed" in answer["error"]
+
+    async def test_unread_pages_still_say_where_they_were_found(self, ask):
+        ask.asked["found"] = SearchResponse(
+            success=True, data=[SearchResultItem(metadata={"url": "https://a.example/a"})]
+        )
+        ask.asked["broken"] = "https://a.example/a"
+        answer = await ask()
+        assert (answer["error_code"], answer["searched"]) == ("no_evidence", "web")
+
+    @pytest.mark.parametrize(
+        "found",
+        [
+            SearchResponse(success=False, error="all down"),
+            SearchResponse(
+                success=True,
+                data=[SearchResultItem(metadata={"url": "https://junk.example/"})],
+                metadata=SearchMetadata(low_relevance=True),
+            ),
+        ],
+    )
+    async def test_proxy_rules_out_the_official_sources(self, ask, monkeypatch, found):
+        ask.asked["found"] = found
+        hits = AsyncMock(return_value=[Hit("https://wiki.example/Cat", "Cat", "")])
+        monkeypatch.setattr(evidence_router.official, "search", hits)
+        monkeypatch.setattr(evidence_router, "get_proxy_provider", lambda config: MagicMock(mode="static"))
+        answer = await ask()
+        assert (answer["success"], answer["searched"]) == (False, "web")
+        assert "not searched when a proxy is set" in answer["error"]
+        assert answer["sources"] == []
+        hits.assert_not_called()
+
+    async def test_one_page_found_twice_is_one_source(self, ask):
+        ask.asked["lands_on"] = "https://real.example/page"
+        assert len((await ask())["sources"]) == 1
+        assert len((await ask(urls=["https://a.example/a", "https://b.example/b"]))["sources"]) == 2
+
+    async def test_search_without_a_usable_address_is_useless_too(self, ask, monkeypatch):
+        ask.asked["found"] = SearchResponse(success=True, data=[SearchResultItem(metadata={"title": "no address"})])
+        hits = AsyncMock(return_value=[Hit("https://wiki.example/Cat", "Cat", "")])
+        monkeypatch.setattr(evidence_router.official, "search", hits)
+        assert (await ask())["searched"] == "official_sources"
+
+
+async def test_parts_of_one_page_do_not_use_up_the_places_of_a_site():
+    found = [Candidate(f"https://one.example/{path}") for path in ("a#one", "a#two", "b")]
+    kept = spread_over_sites(found)
+    assert [c.url for c in kept] == ["https://one.example/a#one", "https://one.example/b"]
+    sources, _ = await gather(kept, reader_by_address, 2, distinct=True)
+    assert len(sources) == 2
+
+
+async def reader_by_address(url):
+    return page(url)
+
+
+@pytest.mark.parametrize("reading", [{"passages": []}, {}, None])
+async def test_text_that_was_not_chosen_for_the_question_is_no_evidence(reading):
+    unfiltered = page("https://a.example/a", "The whole page")
+    unfiltered.data.metadata["reading"] = reading
+    sources, skipped = await gather(urls("a", "b"), reader(a=unfiltered), 1)
+    assert [s.url[8] for s in sources] == ["b"]
+
+
+@pytest.mark.parametrize("address", [None, {}, ["https://a.example/"], 7, "https://bad host.example/"])
+async def test_search_without_a_usable_address_is_no_empty_search(ask, monkeypatch, address):
+    monkeypatch.setattr(evidence_router, "_may_go_around_the_browser", lambda config: False)
+    broken, good = SearchResultItem(metadata={"url": address}), SearchResultItem(metadata={"url": "https://a.example/a"})
+    ask.asked["found"] = SearchResponse(success=True, data=[broken])
+    answer = await ask()
+    assert (answer["error_code"], ask.asked["pages"]) == ("search_failed", [])
+    ask.asked["found"] = SearchResponse(success=True, data=[broken, good])
+    answer = await ask()
+    assert [source["url"] for source in answer["sources"]] == ["https://a.example/a"]
+    assert [skipped["url"] for skipped in answer["skipped"]] == ([address] if isinstance(address, str) else [])
+
+
+async def test_text_of_a_library_is_not_in_the_reason():
+    async def fetch(url):
+        raise OSError("https://a.example/?token=Secret")
+
+    _, skipped = await gather([Candidate("https://a.example/")], fetch, 1)
+    assert skipped[0].reason == "OSError"

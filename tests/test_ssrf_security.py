@@ -6,8 +6,8 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from huginn.scraper import Scraper
-from huginn.security import resolve_public_url_target, validate_public_url
-from huginn.webhook import _deliver_webhook, _PinnedResolver
+from huginn.security import PinnedResolver, resolve_public_url_target, validate_public_url
+from huginn.webhook import _deliver_webhook
 
 
 @pytest.mark.asyncio
@@ -97,7 +97,7 @@ async def test_pinned_resolver_refuses_unvalidated_host_and_port(monkeypatch):
         ],
     )
     target = await resolve_public_url_target("https://callback.example/hook")
-    resolver = _PinnedResolver(target)
+    resolver = PinnedResolver(target)
     resolved = await resolver.resolve("callback.example", 443, socket.AF_UNSPEC)
     assert [entry["host"] for entry in resolved] == ["93.184.216.34"]
     with pytest.raises(OSError, match="unvalidated"):

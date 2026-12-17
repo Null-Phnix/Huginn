@@ -8,6 +8,8 @@ import socket
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
+from aiohttp.abc import AbstractResolver, ResolveResult
+
 _BLOCKED_HOSTS = {
     "localhost",
     "metadata.google.internal",
@@ -51,6 +53,16 @@ def _parse_http_target(url: str) -> tuple[str, int]:
     if not hostname:
         raise ValueError("URL must be an absolute http(s) URL")
     return hostname, port
+
+
+def refuse_credentials(url: str) -> None:
+    """Refuse an address with a user name or password in it.
+
+    Addresses end up in logs, errors and results, and a relative link on the page
+    would inherit them.
+    """
+    if "@" in urlparse(url).netloc:
+        raise ValueError("URL must not contain a user name or password")
 
 
 async def validate_public_url(
@@ -104,6 +116,10 @@ async def validate_public_url(
         _require_global_ip(address[4][0])
 
 
+class UnresolvedHostnameError(ValueError):
+    """The name has no address right now. The network rules did not refuse it."""
+
+
 async def resolve_public_url_target(
     url: str,
     *,
@@ -131,7 +147,7 @@ async def resolve_public_url_target(
             socket.SOCK_STREAM,
         )
     except socket.gaierror as exc:
-        raise ValueError(f"Webhook hostname could not be resolved: {hostname}") from exc
+        raise UnresolvedHostnameError(f"Hostname could not be resolved: {hostname}") from exc
 
     addresses: list[tuple[int, str]] = []
     seen: set[tuple[int, str]] = set()
@@ -145,5 +161,41 @@ async def resolve_public_url_target(
             addresses.append(candidate)
 
     if not addresses:
-        raise ValueError(f"Webhook hostname returned no usable addresses: {hostname}")
+        raise ValueError(f"Hostname returned no usable addresses: {hostname}")
     return ResolvedPublicTarget(hostname, port, tuple(addresses))
+
+
+class PinnedResolver(AbstractResolver):
+    """Resolve one approved hostname only to its prevalidated addresses."""
+
+    def __init__(self, target: ResolvedPublicTarget):
+        self._target = target
+
+    async def resolve(
+        self,
+        host: str,
+        port: int = 0,
+        family: socket.AddressFamily = socket.AF_INET,
+    ) -> list[ResolveResult]:
+        normalized = host.rstrip(".").encode("idna").decode("ascii").lower()
+        if normalized != self._target.hostname or port != self._target.port:
+            raise OSError("Refusing to resolve an unvalidated target")
+
+        results = [
+            ResolveResult(
+                hostname=host,
+                host=address,
+                port=port,
+                family=address_family,
+                proto=socket.IPPROTO_TCP,
+                flags=socket.AI_NUMERICHOST,
+            )
+            for address_family, address in self._target.addresses
+            if family in {socket.AF_UNSPEC, address_family}
+        ]
+        if not results:
+            raise OSError("Validated target has no address for this socket family")
+        return results
+
+    async def close(self) -> None:
+        return None

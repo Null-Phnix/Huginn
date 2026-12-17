@@ -111,11 +111,12 @@ async def test_fetch_page_honors_session_options_cookies_actions_and_screenshot(
         {"starsearch": "1.0", "compatible": True},
         {"ok": True, "sid": "sid-1", "result": {"sid": "sid-1", "egress": egress(proxied=True)}},
         {"ok": True, "sid": "sid-1", "result": {}},  # cookies
-        {"ok": True, "sid": "sid-1", "result": {}},  # navigate
+        {"ok": True, "sid": "sid-1", "result": {"status": 200}},  # navigate
         {"ok": True, "sid": "sid-1", "result": {}},  # click
         {"ok": True, "sid": "sid-1", "result": {}},  # type
         {"ok": True, "sid": "sid-1", "result": {"data": "cG5n"}},
         {"ok": True, "sid": "sid-1", "result": {"html": "<main>ok</main>"}},
+        {"ok": True, "sid": "sid-1", "result": {}},  # document state
         {"ok": True, "sid": "sid-1", "result": {}},  # close
     ])
     writer = FakeWriter()
@@ -153,6 +154,7 @@ async def test_fetch_page_honors_session_options_cookies_actions_and_screenshot(
         "type",
         "screenshot",
         "get_content",
+        "evaluate",
         "close_session",
     ]
     opts = writer.payloads[1]["opts"]

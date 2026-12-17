@@ -398,7 +398,85 @@ def _command_payload(session_id: str, req: BrowserSessionCommandRequest) -> dict
         payload["script"] = _require(req.script, "script", req.command)
     elif req.command == BrowserCommand.SET_COOKIES:
         payload["cookies"] = _require(req.cookies, "cookies", req.command)
+    elif req.command == BrowserCommand.GET_CONTENT and req.selector is not None:
+        if not req.selector.strip():
+            # An empty selector used to be skipped as falsy, so the caller
+            # silently got the whole page back instead of an error.
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "invalid_selector",
+                    "message": "get_content selector is empty; omit it to get the whole page",
+                    "layer": "huginn",
+                    "retryable": False,
+                },
+            )
+        # Only the matching elements' outer HTML, instead of the whole page
+        # (which ran to millions of characters on shop pages, Scriptorium
+        # blackreach#2). Needs a StarSearch daemon that supports it; older
+        # daemons answer with the full page.
+        payload["selector"] = req.selector
     return payload
+
+
+def _malformed_content(problem: str) -> HTTPException:
+    return HTTPException(
+        status_code=502,
+        detail={
+            "code": "invalid_daemon_response",
+            "message": f"StarSearch get_content {problem}",
+            "layer": "starsearch",
+            "retryable": True,
+        },
+    )
+
+
+def _select_content(result: Any, selector: str) -> dict[str, Any]:
+    """Narrow a get_content result to *selector* when the daemon didn't.
+
+    Newer StarSearch daemons filter in the page and report ``matches``.
+    Older ones ignore the selector and send the whole document, so filter
+    that here, so callers get the same shape from either. A reply that fits
+    neither shape is a 502: it may hold the whole page, or no page at all.
+    """
+    if isinstance(result, str):
+        result = {"html": result}
+    if not isinstance(result, dict) or not isinstance(result.get("html"), str):
+        raise _malformed_content("returned no HTML")
+    if "matches" in result:
+        matches = result["matches"]
+        # An element always has HTML, so a count and an empty text disagree.
+        if type(matches) is not int or matches < 0 or (matches == 0) != (not result["html"].strip()):
+            raise _malformed_content("returned an invalid match count")
+        if result.get("selector", selector) != selector:
+            raise _malformed_content("answered for another selector")
+        if matches == 0 and result.get("text"):
+            raise _malformed_content("returned text, and says that nothing matched")
+        return result
+    if not result["html"].strip():
+        raise _malformed_content("returned an empty page, so nothing can be said about the selector")
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(result["html"], "html.parser")
+    try:
+        elements = soup.select(selector)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "invalid_selector",
+                "message": f"Invalid CSS selector {selector!r}: {exc}",
+                "layer": "huginn",
+                "retryable": False,
+            },
+        ) from exc
+    narrowed = dict(result)
+    narrowed["html"] = "\n".join(str(element) for element in elements)
+    narrowed["text"] = "\n".join(element.get_text(" ", strip=True) for element in elements)
+    narrowed["matches"] = len(elements)
+    narrowed["selector"] = selector
+    narrowed["filtered_by"] = "huginn"
+    return narrowed
 
 
 def create_browser_sessions_router(config: HuginnConfig, verify_api_key) -> APIRouter:
@@ -723,11 +801,15 @@ def create_browser_sessions_router(config: HuginnConfig, verify_api_key) -> APIR
             lease = metadata.get("proxy_lease")
             if lease and _proves_proxy_egress(req):
                 lease.report_success()
+            result = response.get("result")
+            if req.command == BrowserCommand.GET_CONTENT and req.selector is not None:
+                # An older daemon sends the whole page, and parsing that can take seconds.
+                result = await asyncio.to_thread(_select_content, result, req.selector)
             return {
                 "success": True,
                 "id": session_id,
                 "command": req.command.value,
-                "result": response.get("result"),
+                "result": result,
                 "security": response.get("security") or {},
             }
 

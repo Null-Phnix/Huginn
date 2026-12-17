@@ -70,6 +70,76 @@ paths:
           content:
             application/json:
               schema: {}
+  /v1/circuit-breakers:
+    get:
+      tags:
+      - Health
+      summary: List Circuit Breakers
+      description: 'Per-domain circuit breaker state.
+
+
+        ``open`` lists the domains currently refusing requests, each with
+
+        ``retry_after_seconds`` until the next probe is allowed. A half-open
+
+        domain is in it only while its probe is in flight.'
+      operationId: list_circuit_breakers_v1_circuit_breakers_get
+      parameters:
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/circuit-breakers/reset:
+    post:
+      tags:
+      - Health
+      summary: Reset Circuit Breakers
+      description: Close the circuit for one domain (or all), clearing its failure
+        count.
+      operationId: reset_circuit_breakers_v1_circuit_breakers_reset_post
+      parameters:
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CircuitResetRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /v1/metrics:
     get:
       tags:
@@ -488,6 +558,49 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SearchEngineHealthResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/evidence:
+    post:
+      tags:
+      - Research
+      summary: Evidence
+      description: 'Search, read the best pages, and return only the passages that
+        fit.
+
+
+        With *urls*, each of those pages is read and nothing is searched or
+
+        replaced, so ``max_sources`` applies to a search only.
+
+        No model is used, so the text is always quoted from the page.'
+      operationId: evidence_v1_evidence_post
+      parameters:
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EvidenceRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvidenceResponse'
         '422':
           description: Validation Error
           content:
@@ -2759,6 +2872,18 @@ components:
       - human_level
       - egress
       title: BrowserSessionResponse
+    CircuitResetRequest:
+      properties:
+        domain:
+          type: string
+          minLength: 1
+          title: Domain
+          description: Host to reset, e.g. www.example.com. Omit to reset every domain.
+      additionalProperties: false
+      type: object
+      title: CircuitResetRequest
+      description: 'An unknown or empty field is refused: read as "no domain", it
+        would reset every host.'
     CrawlGraph:
       properties:
         nodes:
@@ -2946,6 +3071,7 @@ components:
               additionalProperties: true
               type: object
             type: array
+            maxItems: 3
           - type: 'null'
           title: Examples
           description: Example extraction results to guide the LLM (max 3)
@@ -2977,6 +3103,16 @@ components:
           - type: 'null'
           title: System Prompt
           description: Custom system prompt for LLM
+        examples:
+          anyOf:
+          - items:
+              additionalProperties: true
+              type: object
+            type: array
+            maxItems: 3
+          - type: 'null'
+          title: Examples
+          description: Example extraction results to guide the LLM (max 3)
         format:
           type: string
           title: Format
@@ -3077,6 +3213,7 @@ components:
       - ssl_error
       - invalid_response
       - empty_content
+      - page_changed
       - partial_failure
       - all_urls_failed
       - job_not_found
@@ -3088,6 +3225,140 @@ components:
         Unlike error messages, these codes are stable across versions and
 
         can be used for programmatic error handling.'
+    EvidenceRequest:
+      properties:
+        query:
+          type: string
+          maxLength: 1000
+          minLength: 1
+          title: Query
+          description: The question to find evidence for.
+        urls:
+          anyOf:
+          - items:
+              type: string
+            type: array
+            maxItems: 20
+            minItems: 1
+          - type: 'null'
+          title: Urls
+          description: Read each of these pages, at most 20, and do not search. max_sources
+            does not apply.
+        max_sources:
+          type: integer
+          maximum: 10.0
+          minimum: 1.0
+          title: Max Sources
+          description: How many readable pages to return from a search. Does not limit
+            urls.
+          default: 5
+        chars_per_source:
+          type: integer
+          maximum: 20000.0
+          minimum: 500.0
+          title: Chars Per Source
+          default: 2500
+        timeout_per_page:
+          type: integer
+          maximum: 120000.0
+          minimum: 1000.0
+          title: Timeout Per Page
+          description: Milliseconds.
+          default: 20000
+        engine:
+          type: string
+          enum:
+          - auto
+          - bing
+          - brave
+          - duckduckgo
+          title: Engine
+          default: auto
+      type: object
+      required:
+      - query
+      title: EvidenceRequest
+      description: POST /v1/evidence request body.
+    EvidenceResponse:
+      properties:
+        success:
+          type: boolean
+          title: Success
+        query:
+          type: string
+          title: Query
+        sources:
+          items:
+            $ref: '#/components/schemas/EvidenceSource'
+          type: array
+          title: Sources
+        skipped:
+          items:
+            $ref: '#/components/schemas/SkippedSource'
+          type: array
+          title: Skipped
+        searched:
+          anyOf:
+          - type: string
+            enum:
+            - web
+            - official_sources
+          - type: 'null'
+          title: Searched
+          description: Where was searched last. Empty when the caller named the pages.
+        error:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Error
+        error_code:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Error Code
+      type: object
+      required:
+      - success
+      - query
+      title: EvidenceResponse
+      description: POST /v1/evidence response.
+    EvidenceSource:
+      properties:
+        url:
+          type: string
+          title: Url
+        title:
+          type: string
+          title: Title
+          default: ''
+        text:
+          type: string
+          title: Text
+          description: Quoted passages in page order, with "[...]" where text was
+            left out.
+        passages:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+          title: Passages
+        page_version:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Page Version
+          description: Send it with a start_char from passages, to read on from the
+            same text.
+        cached:
+          type: boolean
+          title: Cached
+          default: false
+      type: object
+      required:
+      - url
+      - text
+      title: EvidenceSource
+      description: A page that was read, with the text that fits the question.
     FlockRequest:
       properties:
         urls:
@@ -3269,6 +3540,29 @@ components:
           title: Detail
       type: object
       title: HTTPValidationError
+    IgnoredSearchFilter:
+      properties:
+        name:
+          type: string
+          enum:
+          - country
+          - language
+          - time_range
+          title: Name
+        value:
+          type: string
+          title: Value
+        reason:
+          type: string
+          title: Reason
+      type: object
+      required:
+      - name
+      - value
+      - reason
+      title: IgnoredSearchFilter
+      description: A filter the caller asked for that the results do not keep to,
+        and why.
     JobStatus:
       type: string
       enum:
@@ -3982,6 +4276,40 @@ components:
           description: "Track content changes \u2014 response includes previous_hash,\
             \ current_hash, diff."
           default: false
+        max_chars:
+          anyOf:
+          - type: integer
+            maximum: 500000.0
+            minimum: 500.0
+          - type: 'null'
+          title: Max Chars
+          description: Return at most this much markdown. metadata.reading says where
+            the next part starts.
+        start_char:
+          type: integer
+          minimum: 0.0
+          title: Start Char
+          description: Start of the part to return, in characters. Not with query.
+          default: 0
+        page_version:
+          anyOf:
+          - type: string
+            maxLength: 64
+            minLength: 1
+          - type: 'null'
+          title: Page Version
+          description: metadata.reading.page_version of the part before this one.
+            When the page has changed since, the answer is the error page_changed
+            and no text.
+        query:
+          anyOf:
+          - type: string
+            maxLength: 1000
+            minLength: 1
+          - type: 'null'
+          title: Query
+          description: Return only the passages whose words fit this question. Uses
+            max_chars, or 8000. Not with start_char.
       type: object
       required:
       - url
@@ -4036,6 +4364,7 @@ components:
           enum:
           - bing
           - brave
+          - duckduckgo
           title: Engine
         status:
           type: string
@@ -4055,6 +4384,13 @@ components:
           minimum: 0.0
           title: Result Count
           default: 0
+        ignored_filters:
+          items:
+            $ref: '#/components/schemas/IgnoredSearchFilter'
+          type: array
+          title: Ignored Filters
+          description: Filters this engine was asked without, because it cannot keep
+            to them.
         error:
           anyOf:
           - $ref: '#/components/schemas/SearchEngineError'
@@ -4159,6 +4495,7 @@ components:
             enum:
             - bing
             - brave
+            - duckduckgo
           - type: 'null'
           title: Selected Engine
         render_mode:
@@ -4170,6 +4507,30 @@ components:
           type: boolean
           title: Fallback Used
           default: false
+        low_relevance:
+          type: boolean
+          title: Low Relevance
+          description: No engine gave results that fit the question. These are the
+            best there were.
+          default: false
+        applied_filters:
+          items:
+            type: string
+            enum:
+            - country
+            - language
+            - time_range
+          type: array
+          title: Applied Filters
+          description: Filters the selected engine was given, or the named one when
+            it found nothing.
+        ignored_filters:
+          items:
+            $ref: '#/components/schemas/IgnoredSearchFilter'
+          type: array
+          title: Ignored Filters
+          description: 'Filters that engine cannot keep to. Empty when an automatic
+            search found nothing: each attempt then lists its own.'
         attempts:
           items:
             $ref: '#/components/schemas/SearchEngineAttempt'
@@ -4194,22 +4555,31 @@ components:
           - type: string
           - type: 'null'
           title: Tbs
+          description: 'Time range: day, week, month, year, their Google forms such
+            as qdr:w, or 2026-01-01..2026-01-31. metadata.ignored_filters says when
+            the engine cannot keep to it. When an automatic search finds nothing,
+            that list is empty and each of metadata.attempts has its own.'
         country:
           anyOf:
           - type: string
           - type: 'null'
           title: Country
+          description: Two-letter code of the country whose results come first, such
+            as de.
         language:
           anyOf:
           - type: string
           - type: 'null'
           title: Language
+          description: Language code, such as fr. Works only with a country where
+            the engine offers it.
         engine:
           type: string
           enum:
           - auto
           - bing
           - brave
+          - duckduckgo
           title: Engine
           description: StarSearch-rendered engine. 'auto' selects by live health score;
             an explicit engine fails closed without silently changing destinations.
@@ -4302,6 +4672,20 @@ components:
       type: object
       title: SearchResultItem
       description: Single search result with scraped content.
+    SkippedSource:
+      properties:
+        url:
+          type: string
+          title: Url
+        reason:
+          type: string
+          title: Reason
+      type: object
+      required:
+      - url
+      - reason
+      title: SkippedSource
+      description: A page that gave no evidence, and why.
     ValidationError:
       properties:
         loc:

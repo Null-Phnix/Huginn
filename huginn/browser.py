@@ -12,16 +12,13 @@ import glob
 import json
 import logging
 import re
-import time
 from enum import Enum
-from io import BytesIO
 from typing import Any, Dict, List, Optional, Tuple, Union
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urlparse
 
-from pydantic import BaseModel, Field
 from bs4 import BeautifulSoup
-
-from playwright.async_api import async_playwright, Browser, Page, BrowserContext
+from playwright.async_api import Browser, BrowserContext, Page, async_playwright
+from pydantic import BaseModel, Field
 
 from .config import BrowserConfig
 
@@ -261,7 +258,7 @@ class StarSearchBackend:
         links: List[str] = (resp.get("result") or {}).get("value") or []
         if base_url:
             domain = urlparse(base_url).netloc
-            links = [l for l in links if urlparse(l).netloc == domain]
+            links = [link for link in links if urlparse(link).netloc == domain]
         return links
 
     async def take_screenshot(self, full_page: bool = True) -> str:
@@ -319,6 +316,7 @@ class BrowserManager:
         self._browser: Optional[Browser] = None
         self._contexts: List[BrowserContext] = []
         self.last_status_code: int = 0
+        self.last_url: str = ""
         # Firecrawl parity: per-request TLS verification toggle.
         # Set this before calling scrape() to override the default.
         # The scraper reads it via getattr() so a bare mock (no attr)
@@ -480,18 +478,22 @@ class BrowserManager:
 
         # Playwright path
         self.last_status_code = 0
+        self.last_url = url
         try:
             response = await page.goto(url, wait_until=wait_until)
             if not response:
                 logger.warning(f"No response for {url}")
+                self.last_status_code, self.last_url = 0, url  # Another navigation may have set them.
                 return False
-
-            self.last_status_code = response.status
 
             # Handle challenge pages (Cloudflare, etc.)
             if await self._is_challenge_page(page):
                 await self._handle_challenge(page)
 
+            # Set last, with no wait before the return, so another navigation
+            # cannot put its own in between.
+            self.last_status_code = response.status
+            self.last_url = response.url  # Where redirects ended.
             return response.ok
         except Exception as e:
             logger.error(f"Navigation failed for {url}: {e}")
@@ -854,7 +856,7 @@ class BrowserManager:
             # Filter to same domain if base_url provided
             parsed = urlparse(base_url)
             domain = parsed.netloc
-            raw_links = [l for l in raw_links if urlparse(l).netloc == domain]
+            raw_links = [link for link in raw_links if urlparse(link).netloc == domain]
 
         return raw_links
 

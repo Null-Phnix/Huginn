@@ -6,9 +6,16 @@ Firecrawl-compatible interface with Huginn extensions.
 
 from datetime import datetime
 from enum import Enum
-from typing import Any, Dict, List, Literal, Optional, Union
+from typing import Annotated, Any, Dict, List, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
 # ─── Enums ───────────────────────────────────────────────────────────────────
 
@@ -49,6 +56,7 @@ class ErrorCode(str, Enum):
     SSL_ERROR = "ssl_error"
     INVALID_RESPONSE = "invalid_response"
     EMPTY_CONTENT = "empty_content"
+    PAGE_CHANGED = "page_changed"                 # offsets belong to an older text
     PARTIAL_FAILURE = "partial_failure"           # some URLs failed
     ALL_URLS_FAILED = "all_urls_failed"
 
@@ -137,7 +145,7 @@ class DistillOptions(BaseModel):
     schema_: Optional[Dict[str, Any]] = Field(None)
     system_prompt: Optional[str] = Field(None)
     examples: Optional[List[Dict[str, Any]]] = Field(
-        None, description="Example extraction results to guide the LLM (max 3)"
+        None, max_length=3, description="Example extraction results to guide the LLM (max 3)"
     )
 
 
@@ -170,6 +178,14 @@ class ScrapeOptions(BaseModel):
 
 
 # ─── Scrape Endpoint ──────────────────────────────────────────────────────────
+
+# A question of only spaces asks nothing, and would still start a search.
+Question = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1_000)]
+
+
+# An empty version would read as "none given" and switch the check off.
+PageVersion = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
+
 
 class ScrapeRequest(BaseModel):
     """POST /v1/scrape request body."""
@@ -245,6 +261,47 @@ class ScrapeRequest(BaseModel):
         alias="changeTracking",
         description="Track content changes — response includes previous_hash, current_hash, diff.",
     )
+    max_chars: Optional[int] = Field(
+        None,
+        ge=500,
+        le=500_000,
+        description="Return at most this much markdown. metadata.reading says where the next part starts.",
+    )
+    # Strict, because JSON true would otherwise count as 1.
+    start_char: int = Field(
+        0, ge=0, strict=True, description="Start of the part to return, in characters. Not with query."
+    )
+    page_version: Optional[PageVersion] = Field(
+        None,
+        description=(
+            "metadata.reading.page_version of the part before this one. When the page has changed "
+            "since, the answer is the error page_changed and no text."
+        ),
+    )
+    query: Optional[Question] = Field(
+        None,
+        description=(
+            "Return only the passages whose words fit this question. Uses max_chars, or 8000. "
+            "Not with start_char."
+        ),
+    )
+
+    @property
+    def reads_a_part(self) -> bool:
+        return (self._asks_for_a_part or self.max_chars is not None) and OutputFormat.MARKDOWN in self.formats
+
+    @property
+    def _asks_for_a_part(self) -> bool:
+        return self.query is not None or self.page_version is not None or self.start_char > 0
+
+    @model_validator(mode="after")
+    def _one_way_to_read(self) -> "ScrapeRequest":
+        if self.query is not None and self.start_char:
+            raise ValueError("Use start_char or query, not both")
+        # max_chars alone is only a limit, and clients send it with every request.
+        if self._asks_for_a_part and OutputFormat.MARKDOWN not in self.formats:
+            raise ValueError("start_char, page_version and query need the markdown format")
+        return self
 
 
 class ScrapeData(BaseModel):
@@ -414,7 +471,7 @@ class DistillRequest(BaseModel):
     schema_: Optional[Dict[str, Any]] = Field(None, description="JSON schema for structured extraction")
     system_prompt: Optional[str] = Field(None, description="Custom system prompt for LLM")
     examples: Optional[List[Dict[str, Any]]] = Field(
-        None, description="Example extraction results to guide the LLM (max 3)"
+        None, max_length=3, description="Example extraction results to guide the LLM (max 3)"
     )
     format: str = Field("markdown", description="Output format: text, markdown, or json")
     # Huginn extensions
@@ -478,9 +535,21 @@ class SearchOptions(BaseModel):
     """Search-specific options."""
 
     limit: int = 5
-    tbs: Optional[str] = None  # time range
-    country: Optional[str] = None
-    language: Optional[str] = None
+    tbs: Optional[str] = Field(
+        None,
+        description=(
+            "Time range: day, week, month, year, their Google forms such as qdr:w, or "
+            "2026-01-01..2026-01-31. metadata.ignored_filters says when the engine cannot keep to it. "
+            "When an automatic search finds nothing, that list is empty and each of "
+            "metadata.attempts has its own."
+        ),
+    )
+    country: Optional[str] = Field(
+        None, description="Two-letter code of the country whose results come first, such as de."
+    )
+    language: Optional[str] = Field(
+        None, description="Language code, such as fr. Works only with a country where the engine offers it."
+    )
     engine: Literal["auto", "bing", "brave", "duckduckgo"] = Field(
         "auto",
         description=(
@@ -520,6 +589,14 @@ class SearchEngineError(BaseModel):
     retryable: bool = True
 
 
+class IgnoredSearchFilter(BaseModel):
+    """A filter the caller asked for that the results do not keep to, and why."""
+
+    name: Literal["country", "language", "time_range"]
+    value: str
+    reason: str
+
+
 class SearchEngineAttempt(BaseModel):
     """One engine decision or execution in the search fallback chain."""
 
@@ -527,6 +604,9 @@ class SearchEngineAttempt(BaseModel):
     status: Literal["success", "empty", "error", "circuit_open"]
     latency_ms: int = Field(0, ge=0)
     result_count: int = Field(0, ge=0)
+    ignored_filters: List[IgnoredSearchFilter] = Field(
+        default_factory=list, description="Filters this engine was asked without, because it cannot keep to them."
+    )
     error: Optional[SearchEngineError] = None
 
 
@@ -549,6 +629,20 @@ class SearchMetadata(BaseModel):
     selected_engine: Optional[Literal["bing", "brave", "duckduckgo"]] = None
     render_mode: Literal["starsearch"] = "starsearch"
     fallback_used: bool = False
+    low_relevance: bool = Field(
+        False, description="No engine gave results that fit the question. These are the best there were."
+    )
+    applied_filters: List[Literal["country", "language", "time_range"]] = Field(
+        default_factory=list,
+        description="Filters the selected engine was given, or the named one when it found nothing.",
+    )
+    ignored_filters: List[IgnoredSearchFilter] = Field(
+        default_factory=list,
+        description=(
+            "Filters that engine cannot keep to. Empty when an automatic search found nothing: "
+            "each attempt then lists its own."
+        ),
+    )
     attempts: List[SearchEngineAttempt] = Field(default_factory=list)
     engines: Dict[str, SearchEngineHealth] = Field(default_factory=dict)
 
@@ -694,6 +788,59 @@ class ScheduleResponse(BaseModel):
 
 
 # ─── Research Endpoint ───────────────────────────────────────────────────────────
+
+class EvidenceRequest(BaseModel):
+    """POST /v1/evidence request body."""
+
+    query: Question = Field(..., description="The question to find evidence for.")
+    urls: Optional[List[str]] = Field(
+        None,
+        min_length=1,
+        max_length=20,
+        description="Read each of these pages, at most 20, and do not search. max_sources does not apply.",
+    )
+    # Strict, because JSON true would otherwise count as 1.
+    max_sources: int = Field(
+        5, ge=1, le=10, strict=True, description="How many readable pages to return from a search. Does not limit urls."
+    )
+    chars_per_source: int = Field(2_500, ge=500, le=20_000)
+    timeout_per_page: int = Field(20_000, ge=1_000, le=120_000, description="Milliseconds.")
+    engine: Literal["auto", "bing", "brave", "duckduckgo"] = "auto"
+
+
+class EvidenceSource(BaseModel):
+    """A page that was read, with the text that fits the question."""
+
+    url: str
+    title: str = ""
+    text: str = Field(description='Quoted passages in page order, with "[...]" where text was left out.')
+    passages: List[Dict[str, Any]] = Field(default_factory=list)
+    page_version: Optional[str] = Field(
+        None, description="Send it with a start_char from passages, to read on from the same text."
+    )
+    cached: bool = False
+
+
+class SkippedSource(BaseModel):
+    """A page that gave no evidence, and why."""
+
+    url: str
+    reason: str
+
+
+class EvidenceResponse(BaseModel):
+    """POST /v1/evidence response."""
+
+    success: bool
+    query: str
+    sources: List[EvidenceSource] = Field(default_factory=list)
+    skipped: List[SkippedSource] = Field(default_factory=list)
+    searched: Optional[Literal["web", "official_sources"]] = Field(
+        None, description="Where was searched last. Empty when the caller named the pages."
+    )
+    error: Optional[str] = None
+    error_code: Optional[str] = None
+
 
 class ResearchRequest(BaseModel):
     """POST /v1/research request."""

@@ -13,18 +13,202 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import copy
 import json
+import logging
 import os
 import re
 import urllib.parse
+from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 import markdownify
 from bs4 import BeautifulSoup
 
 from .config import read_secret_file
+from .documents import PDF_CONTENT_TYPE
 from .models import OutputFormat, ScrapeData
+from .page_content import (
+    absolute_links,
+    bot_wall,
+    has_elements,
+    make_links_absolute,
+    page_base_url,
+    shows_nothing,
+    unwrap_layout_tables,
+)
 from .proxy import ProxyEndpoint
+from .web_address import resolve, shown, web_parts, without_credentials
+
+logger = logging.getLogger(__name__)
+
+_NOISE_CLASS_WORDS = frozenset({
+    "ad", "ads", "advert", "advertisement", "adsbygoogle", "sponsored",
+    "sidebar", "nav", "navbar", "navigation",
+    "cookie", "cookies", "popup", "modal",
+})
+
+
+def is_noise_class(css_class: Optional[str]) -> bool:
+    """True when a CSS class names page chrome (ads, nav, cookie banners, modals).
+
+    Matches whole words of the class name (split on ``-`` and ``_``), not
+    substrings. The old substring check treated "ad" inside "header",
+    "lead", "shadow", "padding", "download" or "product-grid-loaded" as an
+    ad and deleted real content, sometimes the whole main column.
+    """
+    if not css_class:
+        return False
+    for word in re.split(r"[-_\s]+", css_class.lower()):
+        if word in _NOISE_CLASS_WORDS or word.endswith(("sidenav", "subnav", "topnav")):
+            return True
+    return False
+
+
+# Wait before re-reading a page that came back with nothing to see.
+EMPTY_CONTENT_RETRY_DELAY_S = 1.0
+EMPTY_CONTENT_RETRIES = 2
+# How often to take the picture again when the page changed under it.
+PICTURE_ATTEMPTS = 2
+READS_OF_A_MOVING_PAGE = 3
+
+# What the browser knows about the document it shows. A daemon older than the
+# one that reports a status from navigate can still answer this.
+_DOCUMENT_STATE_SCRIPT = (
+    "JSON.stringify({type: document.contentType, url: location.href, "
+    "status: (performance.getEntriesByType('navigation')[0] || {}).responseStatus || null})"
+)
+
+
+class StarSearchProtocolError(RuntimeError):
+    """The daemon answered, but not in a shape that says what happened."""
+
+
+class SearchBlockedError(RuntimeError):
+    """A search engine refused: a bot check, or too many requests. It is not asked again."""
+
+
+def _http_status(value: Any) -> Optional[int]:
+    """Check a reported HTTP status. None means the browser did not know it.
+
+    Sites do use codes past 599: LinkedIn refuses robots with 999.
+    """
+    if value is None:
+        return None
+    if type(value) is not int or not 100 <= value <= 999:
+        raise StarSearchProtocolError(
+            f"StarSearch reported an invalid HTTP status ({type(value).__name__}). It must be 100 to 999"
+        )
+    return value
+
+
+def _result_object(response: dict, command: str) -> dict[str, Any]:
+    result = response.get("result")
+    if result is None:
+        return {}
+    if not isinstance(result, dict):
+        raise StarSearchProtocolError(f"StarSearch {command} returned no result object")
+    return result
+
+
+def _page_content(response: dict) -> tuple[str, Optional[str]]:
+    """The HTML and address in a get_content reply. A reply with no HTML field is no blank page."""
+    result = response.get("result")
+    if isinstance(result, str):
+        return result, None
+    if not isinstance(result, dict) or not isinstance(result.get("html"), str):
+        raise StarSearchProtocolError("StarSearch get_content returned no HTML")
+    return result["html"], _reported_address(result, "get_content")
+
+
+def _reported_address(result: dict[str, Any], command: str) -> Optional[str]:
+    """Where a reply says the browser is. None when it does not say, as older daemons do not."""
+    value = result.get("url")
+    if value is not None and not isinstance(value, str):
+        raise StarSearchProtocolError(f"StarSearch {command} returned an address that is not text")
+    return _web_address(value)
+
+
+@dataclass(frozen=True)
+class _DocumentState:
+    """What the page says about itself. Every field may be unknown."""
+
+    content_type: Optional[str] = None
+    url: Optional[str] = None
+    status: Optional[int] = None
+    moved: bool = False  # The browser was already on another page when this was read.
+
+
+def _document_state(response: dict) -> _DocumentState:
+    """Read the reply to _DOCUMENT_STATE_SCRIPT.
+
+    The page can be read without it, so a malformed field is logged and counts
+    as unknown. The other fields still count: a refusal must not get lost.
+    """
+    result = response.get("result")
+    value = result.get("value") if isinstance(result, dict) else None
+    if not response.get("ok") or value is None:
+        return _DocumentState()
+    try:
+        state = json.loads(value)
+    except (TypeError, ValueError):
+        state = None
+    if not isinstance(state, dict):
+        logger.warning("StarSearch gave a document state that is no record")
+        return _DocumentState()
+    content_type, url = state.get("type"), state.get("url")
+    for name, field in (("type", content_type), ("url", url)):
+        if field is not None and not isinstance(field, str):
+            logger.warning("StarSearch gave a document state with a malformed %s", name)
+    try:
+        status = _http_status(state.get("status"))
+    except StarSearchProtocolError as exc:
+        logger.warning("%s", exc)
+        status = None
+    return _DocumentState(content_type if isinstance(content_type, str) else None, _web_address(url), status)
+
+
+def _web_address(value: Any) -> Optional[str]:
+    """A reported address when it is one of the web, without a password. None for about:blank."""
+    address = without_credentials(value) if isinstance(value, str) else None
+    return address if web_parts(address) else None
+
+
+def _same_answer(one: _DocumentState, other: _DocumentState) -> bool:
+    """False when a page reloaded into another answer, such as a refusal, at one address."""
+    pairs = ((one.status, other.status), (one.content_type, other.content_type))
+    return all(a is None or b is None or a == b for a, b in pairs)
+
+
+def _needs_another_look(html: str) -> bool:
+    """A page between documents, or one whose script has not drawn it yet.
+
+    A bot check can look blank too. Waiting there would let the browser answer
+    it, so the first read stands and the caller reports the wall.
+    """
+    if not html:
+        return True
+    soup = BeautifulSoup(html, "html.parser")
+    return shows_nothing(soup) and not bot_wall(html, soup)
+
+
+class StarSearchEmptyPageError(RuntimeError):
+    """StarSearch navigated fine but the page had no HTML.
+
+    Carries where the browser ended up, so a delisted product that redirects
+    to a category page doesn't surface as a bare "no usable content".
+    """
+
+    def __init__(self, url: str, final_url: Optional[str], status: Optional[int]):
+        self.url = url
+        self.final_url = final_url or url
+        self.status = status
+        where = f"loaded {shown(final_url)}" if final_url else f"opened {shown(url)} and did not say where it ended"
+        if self.final_url != url:
+            where += f" (redirected from {shown(url)})"
+        if status is not None:
+            where += f", HTTP {status}"
+        super().__init__(f"StarSearch {where}, but the page had no content to read")
 
 
 def _handshake(client_version: str) -> dict:
@@ -203,11 +387,17 @@ async def _fetch_page(
     proxy: Optional[Dict[str, str]] = None,
     locale: str = "en-US",
     allow_private_network: bool = False,
+    navigation: Optional[dict[str, Any]] = None,
 ) -> tuple[str, Optional[str], dict[str, Any]]:
     """Execute a complete scrape session over StarSearch's JSON-lines protocol.
 
     Every command response is checked.  The former bridge ignored navigation
     errors and then returned an empty/old document as a successful scrape.
+
+    When *navigation* is a dict it is filled with what is known about the
+    document that was read: ``final_url`` (after redirects), ``status`` (its
+    own HTTP status), ``is_pdf``, and ``blank`` (a visitor sees nothing).
+    The first two are None when neither the daemon nor the page reports them.
     """
     host, _, port = addr.partition(":")
     # limit= raises asyncio's 64 KB readline cap so large SERPs/pages don't throw
@@ -341,7 +531,15 @@ async def _fetch_page(
             ]
             await command("set_cookies", cookies=cookie_params)
 
-        await command("navigate", url=url, timeout_s=max(1, int(timeout)))
+        nav = await command("navigate", url=url, timeout_s=max(1, int(timeout)))
+        nav_result = _result_object(nav, "navigate")
+        # The refusal first: a fault in the rest of the reply must not hide it.
+        navigated_status = _http_status(nav_result.get("status"))
+        if navigation is not None and navigated_status == 429:
+            navigation.update(refused=True)
+        navigated_url = _reported_address(nav_result, "navigate")
+        if navigation is not None and navigated_status == 429:
+            navigation.update(refused_at=navigated_url)
 
         if wait_for is not None:
             if isinstance(wait_for, (int, float)):
@@ -368,12 +566,78 @@ async def _fetch_page(
                 await command("scroll", direction="down", amount=900)
                 await asyncio.sleep(0.35)
 
-        gc = await command("get_content")
-        content = gc.get("result") or {}
-        html = content if isinstance(content, str) else (content.get("html") or "")
-        if screenshot and not captured:
-            shot = await command("screenshot")
-            captured = (shot.get("result") or {}).get("data")
+        async def read_state() -> _DocumentState:
+            state = _document_state(
+                await send({"v": 1, "cmd": "evaluate", "sid": sid, "script": _DOCUMENT_STATE_SCRIPT})
+            )
+            if navigation is not None and state.status == 429:
+                navigation.update(refused=True, refused_at=state.url or navigation.get("refused_at"))
+            return state
+
+        # Where the browser was last seen, and whether it ever left the first page.
+        on, moved = navigated_url or url, False
+
+        async def read_document() -> tuple[str, Optional[str], _DocumentState]:
+            nonlocal on, moved
+            for _ in range(READS_OF_A_MOVING_PAGE):
+                html, content_url = _page_content(await command("get_content"))
+                state = await read_state()
+                if content_url:
+                    if state.url not in (None, content_url):
+                        # The page moved on between the two reads. This is about the next one.
+                        state = _DocumentState(moved=True)
+                    return html, content_url, state
+                # This daemon does not say which page the HTML is from. It is
+                # known when the browser was on one page before and after.
+                if state.url == on or (state.url is None and not moved):
+                    return html, None, state
+                on, moved = state.url or on, True
+            raise RuntimeError(f"{shown(url)} kept moving to another page, so nobody knows which one was read")
+
+        async def read_settled_document() -> tuple[str, Optional[str], _DocumentState, bool]:
+            """The document, and whether a visitor still sees nothing after a few looks."""
+            html, content_url, state = await read_document()
+            for _ in range(EMPTY_CONTENT_RETRIES):
+                # A redirect (server or client side) can leave the page between
+                # documents for a moment (Scriptorium blackreach#2). A document in
+                # Chromium's viewer stays blank, so do not wait for one.
+                if state.content_type == PDF_CONTENT_TYPE or not await asyncio.to_thread(
+                    _needs_another_look, html
+                ):
+                    return html, content_url, state, False
+                await asyncio.sleep(EMPTY_CONTENT_RETRY_DELAY_S)
+                html, content_url, state = await read_document()
+            return html, content_url, state, await asyncio.to_thread(_needs_another_look, html)
+
+        html, content_url, state, blank = await read_settled_document()
+        if screenshot and not captured and state.content_type != PDF_CONTENT_TYPE:
+            for _ in range(PICTURE_ATTEMPTS):
+                shot = await command("screenshot")
+                captured = _result_object(shot, "screenshot").get("data")
+                if not isinstance(captured, str) or not captured:
+                    raise StarSearchProtocolError("StarSearch screenshot returned no picture")
+                after, read = await read_state(), content_url or state.url or navigated_url
+                # A move seen before the picture counts, whatever the address is now.
+                stayed = not state.moved and (after.url is None or read is None or after.url == read)
+                if stayed and _same_answer(state, after):
+                    break
+                # The browser moved on or loaded again, so this is a picture of another page.
+                html, content_url, state, blank = await read_settled_document()
+            else:
+                raise RuntimeError(f"{shown(url)} kept changing, so no picture fits its text")
+        if navigation is not None:
+            final_url = content_url or state.url or navigated_url
+            # A page can move on after navigate answered. A status goes only
+            # with the document it was reported for.
+            status = state.status
+            if status is None and (navigated_url or url) == (final_url or url):
+                status = navigated_status
+            navigation.update(
+                final_url=final_url,
+                status=status,
+                is_pdf=state.content_type == PDF_CONTENT_TYPE,
+                blank=blank,
+            )
         return html, captured, egress
     finally:
         try:
@@ -398,8 +662,15 @@ def _html_to_scrapedata(
     exclude_tags: Optional[List[str]] = None,
     screenshot: Optional[str] = None,
     egress: Optional[dict[str, Any]] = None,
+    final_url: Optional[str] = None,
+    status_code: Optional[int] = None,
 ) -> ScrapeData:
-    """Mirror Scraper.lightweight_scrape's HTML -> ScrapeData conversion."""
+    """Mirror Scraper.lightweight_scrape's HTML -> ScrapeData conversion.
+
+    ``metadata.url`` is where the browser ended up; ``source_url`` is what was
+    asked for. ``status_code`` is the daemon-reported document status, or 200
+    when an older daemon doesn't report one.
+    """
     soup = BeautifulSoup(html, "html.parser")
     title = soup.title.string.strip() if soup.title and soup.title.string else ""
     desc = soup.find("meta", attrs={"name": "description"})
@@ -407,22 +678,35 @@ def _html_to_scrapedata(
     lang_tag = soup.find("html")
     language = lang_tag.get("lang", "en") if lang_tag else "en"
 
+    landed = final_url or url
+    status_code = _http_status(status_code)
     metadata = {
-        "url": url,
+        "url": landed,
+        "source_url": url,
+        "url_reported": final_url is not None,
+        "redirected": landed != url if final_url else None,
         "title": title,
         "description": description,
         "language": language,
-        "status_code": 200,
+        "status_code": 200 if status_code is None else status_code,
+        "status_code_reported": status_code is not None,
         "render_mode": "starsearch",
     }
     if egress is not None:
         metadata["egress"] = egress
+    wall = bot_wall(html, soup)
+    if wall:
+        # Some walls answer 200. status_code stays what the site said, and
+        # scrape_failure() counts blocked_by as a failure.
+        metadata["blocked_by"] = wall
+        metadata["error"] = f"The site answered with a bot check ({wall}), not the page"
     result = ScrapeData(metadata=metadata)
+    base_url = page_base_url(soup, landed)
 
     # Capture links from the FULL document before the nav/header/footer strip
     # below, so LINKS discovery can see the whole page (site mapping needs the
     # nav/menu links). Content formats still use the stripped content_el.
-    all_page_links = [a.get("href") for a in soup.find_all("a", href=True)]
+    all_page_links = absolute_links(soup, base_url)
 
     main = soup.find("main") or soup.find("article") or soup.find(attrs={"role": "main"})
     content_el = main if (main and only_main_content) else (soup.body or soup)
@@ -440,16 +724,19 @@ def _html_to_scrapedata(
             element.decompose()
     for tag in content_el.find_all(["script", "style", "nav", "footer", "header", "aside"]):
         tag.decompose()
-    for tag in content_el.find_all(class_=lambda c: c and any(
-            x in c.lower() for x in ["sidebar", "nav", "ad", "cookie", "popup", "modal"])):
+    for tag in content_el.find_all(class_=is_noise_class):
         tag.decompose()
+    content_links = absolute_links(content_el, base_url)
+    make_links_absolute(content_el, base_url)
 
     for fmt in formats:
-        if fmt == OutputFormat.MARKDOWN:
-            md = markdownify.markdownify(str(content_el), heading_style="ATX", bullets="-")
-            result.markdown = re.sub(r"\n{3,}", "\n\n", md).strip()[:500_000]
-        elif fmt == OutputFormat.HTML:
+        if fmt == OutputFormat.HTML:
             result.html = str(content_el)
+        elif fmt == OutputFormat.MARKDOWN:
+            readable = copy.copy(content_el)
+            unwrap_layout_tables(readable)
+            md = markdownify.markdownify(str(readable), heading_style="ATX", bullets="-")
+            result.markdown = re.sub(r"\n{3,}", "\n\n", md).strip()[:500_000]
         elif fmt == OutputFormat.RAW_HTML:
             result.raw_html = html
         elif fmt == OutputFormat.LINKS:
@@ -457,12 +744,22 @@ def _html_to_scrapedata(
             # the nav/header/footer stripped from content_el above; the default
             # main-content path keeps links scoped to content_el, unchanged.
             if only_main_content or include_tags:
-                result.links = [a.get("href") for a in content_el.find_all("a", href=True)]
+                result.links = content_links
             else:
-                result.links = list(all_page_links)
+                result.links = all_page_links
         elif fmt == OutputFormat.SCREENSHOT:
             result.screenshot = screenshot
     return result
+
+
+def _supplies_any(result: ScrapeData, formats: List[OutputFormat]) -> bool:
+    """Does a page with nothing to see still hold something that was asked for?"""
+    return any((
+        OutputFormat.LINKS in formats and result.links,
+        OutputFormat.SCREENSHOT in formats and result.screenshot,
+        OutputFormat.RAW_HTML in formats and has_elements(result.raw_html or ""),
+        OutputFormat.HTML in formats and has_elements(result.html or ""),
+    ))
 
 
 async def scrape(
@@ -485,14 +782,17 @@ async def scrape(
     """Scrape via StarSearch. Returns ScrapeData, or None if unavailable/blocked.
 
     Retries transient failures (CapacityExceeded under crawl load, a crashed
-    session, a dropped connection) with backoff. Empty HTML (e.g. an SSRF-blocked
-    or genuinely blank page) is treated as permanent — no retry, returns None.
+    session, a dropped connection) with backoff. A page that holds nothing of
+    what was asked for (e.g. an SSRF-blocked or genuinely blank page, or a PDF in
+    the viewer) is treated as permanent: no retry, raises StarSearchEmptyPageError
+    saying where the browser ended up.
     """
     addr = tcp_addr()
     if not addr:
         return None
     formats = formats or [OutputFormat.MARKDOWN]
     for attempt in range(retries):
+        navigation: dict[str, Any] = {}
         try:
             wants_screenshot = OutputFormat.SCREENSHOT in formats or any(
                 _action_type(action) == "screenshot"
@@ -510,10 +810,15 @@ async def scrape(
                 proxy=proxy,
                 locale=locale,
                 allow_private_network=allow_private_network,
+                navigation=navigation,
             )
-            if not html:
-                return None
-            return _html_to_scrapedata(
+            empty = StarSearchEmptyPageError(url, navigation.get("final_url"), navigation.get("status"))
+            has_picture = OutputFormat.SCREENSHOT in formats and screenshot_data
+            if navigation.get("is_pdf") or not (html or has_picture):
+                raise empty
+            # Parsing a large page takes seconds, so other requests get the loop meanwhile.
+            result = await asyncio.to_thread(
+                _html_to_scrapedata,
                 html,
                 url,
                 formats,
@@ -522,8 +827,27 @@ async def scrape(
                 exclude_tags=exclude_tags,
                 screenshot=screenshot_data,
                 egress=egress,
+                final_url=navigation.get("final_url"),
+                status_code=navigation.get("status"),
             )
-        except Exception:
+            # A splash page has a picture and no text. Without this it was a success
+            # that gave nothing.
+            refusal = result.metadata.get("blocked_by") or (navigation.get("status") or 200) >= 400
+            chosen = include_tags or exclude_tags  # The caller may have picked an empty part.
+            no_text = OutputFormat.MARKDOWN in formats and not result.markdown and not (refusal or chosen)
+            if (navigation.get("blank") or no_text) and not _supplies_any(result, formats):
+                raise empty
+            return result
+        except StarSearchEmptyPageError as blank:
+            if navigation.get("refused") and blank.status != 429:
+                raise StarSearchEmptyPageError(url, navigation.get("refused_at"), 429) from blank
+            # Permanent: the page loaded and is empty. Retrying opens a new
+            # browser session for the same answer.
+            raise
+        except Exception as exc:
+            if navigation.get("refused"):
+                # The host wants to be left alone, so no new session asks it again.
+                raise StarSearchEmptyPageError(url, navigation.get("refused_at"), 429) from exc
             if attempt == retries - 1:
                 raise
             await asyncio.sleep(0.4 * (attempt + 1))
@@ -585,24 +909,27 @@ def _normalize_result_url(
     destination URL so a follow-up scrape never silently navigates back into a
     search engine or executes a ``javascript:``/``data:`` URL.
     """
-    candidate = urllib.parse.urljoin(base_url, (href or "").strip())
+    try:
+        candidate = resolve((href or "").strip(), base_url)
+    except ValueError:
+        return ""  # One broken address must not cost the other results.
     if decode_bing:
         candidate = _decode_bing_url(candidate)
     if decode_ddg:
         candidate = _decode_ddg_url(candidate)
         if not candidate:
             return ""
-    parsed = urllib.parse.urlparse(candidate)
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+    parsed = web_parts(candidate)
+    if parsed is None:
         return ""
-    hostname = parsed.hostname.lower()
+    hostname = (parsed.hostname or "").lower()
     is_bing_host = hostname == "bing.com" or hostname.endswith(".bing.com")
     if decode_bing and is_bing_host and parsed.path == "/ck/a":
         # A malformed/unknown wrapper is not the requested destination. Do not
         # expose it as if it were a usable search result.
         return ""
     # Fragments are presentation-only and create duplicate API results.
-    return urllib.parse.urlunparse(parsed._replace(fragment=""))
+    return urllib.parse.urlunsplit(parsed._replace(fragment=""))
 
 
 def _parse_bing_serp(html: str, limit: int) -> List[Dict[str, str]]:
@@ -651,7 +978,9 @@ def _parse_brave_serp(html: str, limit: int) -> List[Dict[str, str]]:
             anchor.get("href", ""),
             base_url="https://search.brave.com/search",
         )
-        if not link or link in seen:
+        # Brave may hide the destination behind its own /go/ redirect. That is
+        # no address a caller can use or cite.
+        if not link or link in seen or urllib.parse.urlsplit(link).hostname == "search.brave.com":
             continue
         seen.add(link)
         title_el = card.select_one(".search-snippet-title") or card.select_one(".title")
@@ -731,12 +1060,16 @@ async def search_web(
     retries: int = 3,
     *,
     proxy: Optional[Dict[str, str]] = None,
+    params: Optional[Dict[str, str]] = None,
 ) -> List[Dict[str, Any]]:
     """Run one keyless, browser-rendered search engine through StarSearch.
 
     The engine URL is explicit and never substituted. Transport/navigation
     failures are raised after bounded retries so Huginn can distinguish an
     unhealthy engine from a valid empty result set and update its circuit.
+    An HTTP error and a blank page are failures too. A bot check or a 429 is
+    raised at once as SearchBlockedError. *params* are more
+    options for the engine's address, such as its time range.
     """
     config = STARSEARCH_SEARCH_ENGINES.get(engine)
     if config is None:
@@ -745,14 +1078,31 @@ async def search_web(
     if not addr:
         raise RuntimeError("StarSearch TCP is not configured")
     url = config["url"].format(query=urllib.parse.quote_plus(query))
+    if params:
+        url += "&" + urllib.parse.urlencode(params)
     last_error: Optional[Exception] = None
+    too_many = SearchBlockedError(f"{engine} answered HTTP 429, too many requests")
     for attempt in range(retries):
+        navigation: dict[str, Any] = {}
         try:
-            html, _, egress = await _fetch_page(addr, url, proxy=proxy)
-            if not html:
+            html, _, egress = await _fetch_page(addr, url, proxy=proxy, navigation=navigation)
+            if navigation.get("refused"):
+                raise too_many
+            status = navigation.get("status") or 200
+            page = BeautifulSoup(html, "html.parser")
+            if wall := bot_wall(html, page):
+                raise SearchBlockedError(f"{engine} answered with a bot check ({wall} captcha), not results")
+            if status >= 400:
+                raise RuntimeError(f"{engine} answered HTTP {status}")
+            results = config["parser"](html, limit)
+            if not results and shows_nothing(page):
                 raise RuntimeError(f"{engine} returned an empty rendered document")
-            return [{**result, "_egress": egress} for result in config["parser"](html, limit)]
+            return [{**result, "_egress": egress} for result in results]
+        except SearchBlockedError:
+            raise
         except Exception as exc:
+            if navigation.get("refused") or navigation.get("status") == 429:
+                raise too_many from exc
             last_error = exc
             if attempt == retries - 1:
                 break

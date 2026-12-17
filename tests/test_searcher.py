@@ -2,6 +2,8 @@
 Tests for Huginn Searcher — Search engine configuration, result parsing.
 """
 
+from unittest.mock import AsyncMock
+
 import pytest
 
 from huginn import starsearch_scrape
@@ -9,6 +11,7 @@ from huginn.proxy import ProxyEndpoint, StaticProxyProvider
 from huginn.searcher import (
     SearchEngineHealthRegistry,
     Searcher,
+    fitting_share,
 )
 
 
@@ -211,32 +214,32 @@ class TestSearchEngineHealth:
     def test_score_reorders_after_failure(self):
         health = SearchEngineHealthRegistry(failure_threshold=2, cooldown_seconds=30)
         ordered, opened = health.select()
-        assert ordered == ["bing", "brave", "duckduckgo"]
+        assert ordered == ["duckduckgo", "bing", "brave"]
         assert opened == []
 
-        health.record_failure("bing", 2000, "timeout")
+        health.record_failure("duckduckgo", 2000, "timeout")
         ordered, _ = health.select()
-        assert ordered[0] == "brave"
-        assert health.snapshot()["bing"].status == "degraded"
+        assert ordered[0] == "bing"
+        assert health.snapshot()["duckduckgo"].status == "degraded"
 
     def test_repeated_failures_open_circuit(self):
         health = SearchEngineHealthRegistry(failure_threshold=2, cooldown_seconds=30)
-        health.record_failure("bing", 100, "timeout")
-        health.record_failure("bing", 100, "timeout")
+        health.record_failure("duckduckgo", 100, "timeout")
+        health.record_failure("duckduckgo", 100, "timeout")
         ordered, opened = health.select()
-        assert ordered == ["brave", "duckduckgo"]
-        assert opened == ["bing"]
-        assert health.snapshot()["bing"].status == "open"
+        assert ordered == ["bing", "brave"]
+        assert opened == ["duckduckgo"]
+        assert health.snapshot()["duckduckgo"].status == "open"
 
 
 @pytest.mark.asyncio
 async def test_search_falls_back_to_independent_rendered_engine(monkeypatch):
     calls = []
 
-    async def fake_search(engine, query, limit, *, proxy=None):
+    async def fake_search(engine, query, limit, *, proxy=None, params=None):
         calls.append((engine, query, limit, proxy))
-        if engine == "bing":
-            raise TimeoutError("Bing navigation timeout")
+        if engine == "duckduckgo":
+            raise TimeoutError("DuckDuckGo navigation timeout")
         return [{"title": "Prometheus", "link": "https://prometheus.io/", "snippet": "Monitoring"}]
 
     monkeypatch.setattr(starsearch_scrape, "search_web", fake_search)
@@ -246,10 +249,10 @@ async def test_search_falls_back_to_independent_rendered_engine(monkeypatch):
     )
     results = await searcher.search("prometheus", limit=3, scrape_results=False)
 
-    assert [call[0] for call in calls] == ["bing", "brave"]
+    assert [call[0] for call in calls] == ["duckduckgo", "bing"]
     assert results[0].metadata["url"] == "https://prometheus.io/"
-    assert results[0].metadata["engine"] == "brave"
-    assert searcher.last_metadata.selected_engine == "brave"
+    assert results[0].metadata["engine"] == "bing"
+    assert searcher.last_metadata.selected_engine == "bing"
     assert searcher.last_metadata.fallback_used is True
     assert [attempt.status for attempt in searcher.last_metadata.attempts] == ["error", "success"]
 
@@ -258,7 +261,7 @@ async def test_search_falls_back_to_independent_rendered_engine(monkeypatch):
 async def test_explicit_engine_never_substitutes_destination(monkeypatch):
     calls = []
 
-    async def fake_search(engine, query, limit, *, proxy=None):
+    async def fake_search(engine, query, limit, *, proxy=None, params=None):
         calls.append(engine)
         return []
 
@@ -278,7 +281,7 @@ async def test_configured_proxy_lease_reaches_serp_and_search_metadata(monkeypat
     lease = provider.acquire("search-proof")
     calls = []
 
-    async def fake_search(engine, query, limit, *, proxy=None):
+    async def fake_search(engine, query, limit, *, proxy=None, params=None):
         calls.append(proxy)
         return [
             {
@@ -323,7 +326,7 @@ async def test_search_proxy_failure_never_retries_direct(monkeypatch):
     lease = provider.acquire("search-proof")
     calls = []
 
-    async def fail(engine, query, limit, *, proxy=None):
+    async def fail(engine, query, limit, *, proxy=None, params=None):
         calls.append((engine, proxy))
         raise ConnectionError("ERR_PROXY_CONNECTION_FAILED")
 
@@ -336,7 +339,7 @@ async def test_search_proxy_failure_never_retries_direct(monkeypatch):
     )
 
     assert await searcher.search("prometheus", scrape_results=False) == []
-    assert [name for name, _ in calls] == ["bing", "brave", "duckduckgo"]
+    assert [name for name, _ in calls] == ["duckduckgo", "bing", "brave"]
     assert all(proxy == endpoint.as_browser_proxy() for _, proxy in calls)
     assert provider.status()["endpoints"][0]["healthy"] is False
 
@@ -347,7 +350,7 @@ async def test_result_scrapes_reuse_the_same_proxy_lease(monkeypatch):
     provider = StaticProxyProvider([endpoint])
     lease = provider.acquire("search-proof")
 
-    async def fake_search(engine, query, limit, *, proxy=None):
+    async def fake_search(engine, query, limit, *, proxy=None, params=None):
         return [
             {
                 "title": "Example",
@@ -494,3 +497,172 @@ async def test_search_route_fails_closed_when_proxy_inventory_is_exhausted():
     assert response.success is False
     assert response.error_code == "proxy_unavailable"
     assert "cooling down" in response.error
+
+
+QUESTION = "Does melatonin improve sleep onset latency in adults"
+JUNK = [{"title": "DOES definition", "link": "https://dictionary.example/does", "snippet": "Does is a verb."}] * 5
+GOOD = [{"title": "Melatonin and sleep onset", "link": "https://journal.example/1", "snippet": "Adults slept."}]
+
+GOOD_PAGE = (
+    '<li class="b_algo"><h2><a href="https://journal.example/1">Melatonin and sleep onset</a></h2>'
+    "<p>Adults slept.</p></li>"
+)
+
+
+JAPANESE = [{"title": "東京タワーの観光ガイド", "link": "https://tokyo.example/", "snippet": "展望台の案内"}]
+
+
+class TestResultsFit:
+    @pytest.mark.parametrize(
+        ("query", "results", "share"),
+        [
+            (QUESTION, GOOD, 1),
+            (QUESTION, JUNK, 0),
+            (QUESTION, GOOD * 5 + JUNK, 0.5),
+            ("prometheus", JUNK, 0),
+            ("melatonin", GOOD, 1),
+            ("東京タワー観光", JUNK, 0),
+            ("東京タワー観光", JAPANESE, 1),
+            ("東京タワー 観光 python", JAPANESE, 1),
+            ("猫", JAPANESE, 0),
+            ("แมว", [{"title": "ทำไมแมวถึงร้อง", "link": "", "snippet": None}], 1),
+            ("Москва", JUNK, 0),
+            ("what is the", JUNK, 1),
+        ],
+    )
+    def test_results_must_share_the_question_words(self, query, results, share):
+        assert fitting_share(query, results) == share
+
+    def test_one_shared_word_is_not_enough(self):
+        python = [{"title": "Python (snake)", "link": "https://wiki.example/Python", "snippet": "A genus."}]
+        assert fitting_share("python timeout", python) == 0
+
+
+async def _search(monkeypatch, answers, query=None, **kwargs):
+    async def fake_search(engine, query, limit, *, proxy=None, params=None):
+        return answers[engine]
+
+    monkeypatch.setattr(starsearch_scrape, "search_web", fake_search)
+    searcher = Searcher(browser=None, health_registry=SearchEngineHealthRegistry())
+    return searcher, await searcher.search(query or QUESTION, scrape_results=False, **kwargs)
+
+
+async def test_engine_without_the_one_word_asked_for_is_passed_over(monkeypatch):
+    searcher, results = await _search(monkeypatch, {"duckduckgo": JUNK, "bing": GOOD}, query="melatonin")
+    assert results[0].metadata["engine"] == "bing"
+
+
+async def test_engine_that_answers_another_question_is_passed_over(monkeypatch):
+    searcher, results = await _search(monkeypatch, {"duckduckgo": JUNK, "bing": GOOD})
+    assert results[0].metadata["engine"] == "bing"
+    assert searcher.last_metadata.attempts[0].error.code == "irrelevant_results"
+    assert searcher.last_metadata.engines["duckduckgo"].consecutive_failures == 1
+    assert searcher.last_metadata.low_relevance is False
+
+
+@pytest.mark.parametrize(("good", "low"), [(1, True), (2, True), (3, False)])
+async def test_three_fitting_results_in_ten_are_enough(monkeypatch, good, low):
+    answers = {"duckduckgo": GOOD * good + JUNK[:1] * (10 - good), "bing": [], "brave": []}
+    searcher, _ = await _search(monkeypatch, answers)
+    assert searcher.last_metadata.low_relevance is low
+
+
+@pytest.mark.parametrize("better", ["bing", "brave"])
+async def test_best_of_the_poor_results_is_kept(monkeypatch, better):
+    answers = {"duckduckgo": JUNK, "bing": JUNK, "brave": JUNK, better: GOOD * 2 + JUNK}
+    searcher, results = await _search(monkeypatch, answers)
+    assert results[0].metadata["engine"] == better
+    assert searcher.last_metadata.low_relevance is True
+
+
+async def test_poor_results_are_marked_when_there_is_nothing_better(monkeypatch):
+    searcher, results = await _search(monkeypatch, {"duckduckgo": JUNK, "bing": JUNK, "brave": []})
+    assert results[0].metadata["engine"] == "duckduckgo"
+    assert searcher.last_metadata.selected_engine == "duckduckgo"
+    assert searcher.last_metadata.low_relevance is True
+
+
+async def test_bot_check_of_an_engine_is_named_and_not_asked_again(monkeypatch):
+    asked = []
+
+    async def fetch(addr, url, **_):
+        asked.append(url)
+        page = GOOD_PAGE if "bing" in url else "<body>Unfortunately, bots use DuckDuckGo too.</body>"
+        return page, None, {}
+
+    monkeypatch.setenv("HUGINN_STARSEARCH_TCP", "127.0.0.1:1")
+    monkeypatch.setattr(starsearch_scrape, "_fetch_page", fetch)
+    searcher = Searcher(browser=None, health_registry=SearchEngineHealthRegistry())
+    results = await searcher.search(QUESTION, scrape_results=False)
+    assert results[0].metadata["engine"] == "bing"
+    assert searcher.last_metadata.attempts[0].error.code == "captcha_detected"
+    assert len([url for url in asked if "duckduckgo" in url]) == 1
+
+
+async def test_page_with_no_results_is_still_only_empty(monkeypatch):
+    async def fetch(addr, url, **_):
+        return "<body>No results found for your words.</body>", None, {}
+
+    monkeypatch.setenv("HUGINN_STARSEARCH_TCP", "127.0.0.1:1")
+    monkeypatch.setattr(starsearch_scrape, "_fetch_page", fetch)
+    searcher = Searcher(browser=None, health_registry=SearchEngineHealthRegistry())
+    await searcher.search(QUESTION, scrape_results=False)
+    assert searcher.last_metadata.attempts[0].error.code == "empty_results"
+
+
+def test_broken_address_does_not_lose_the_other_results():
+    card = '<div class="snippet" data-type="web"><a class="l1" href="{}"><div class="title">T</div></a></div>'
+    html = card.format("https://[broken") + card.format("https://example.com/a")
+    assert [r["link"] for r in starsearch_scrape._parse_brave_serp(html, 5)] == ["https://example.com/a"]
+
+
+def test_brave_result_hidden_behind_its_redirect_is_dropped():
+    card = '<div class="snippet" data-type="web"><a class="l1" href="{}"><div class="title">T</div></a></div>'
+    html = card.format("/go/v1#token") + card.format("https://example.com/a")
+    assert [r["link"] for r in starsearch_scrape._parse_brave_serp(html, 5)] == ["https://example.com/a"]
+
+
+@pytest.mark.parametrize(
+    ("html", "status", "code", "asked"),
+    [
+        ("<body>Service unavailable</body>", 503, "upstream_error", 3),
+        ("<body>Slow down</body>", 429, "rate_limited", 1),
+        ("<body></body>", 200, "upstream_error", 3),
+        ("", 200, "upstream_error", 3),
+        (GOOD_PAGE, 500, "upstream_error", 3),
+        (GOOD_PAGE + "Unfortunately, bots use DuckDuckGo too.", 200, "captcha_detected", 1),
+        (RuntimeError("get_content failed"), 429, "rate_limited", 1),
+        (RuntimeError("get_content failed"), 200, "upstream_error", 3),
+    ],
+)
+async def test_failed_page_of_an_engine_is_no_empty_search(monkeypatch, html, status, code, asked):
+    calls = []
+
+    async def fetch(addr, url, *, navigation, **_):
+        calls.append(url)
+        navigation["status"] = status
+        if isinstance(html, Exception):
+            raise html
+        return html, None, {}
+
+    monkeypatch.setenv("HUGINN_STARSEARCH_TCP", "127.0.0.1:1")
+    monkeypatch.setattr(starsearch_scrape, "_fetch_page", fetch)
+    monkeypatch.setattr(starsearch_scrape.asyncio, "sleep", AsyncMock())
+    searcher = Searcher(browser=None, health_registry=SearchEngineHealthRegistry())
+    await searcher.search(QUESTION, engine="bing", scrape_results=False)
+    assert searcher.last_metadata.attempts[0].error.code == code
+    assert len(calls) == asked
+
+
+async def test_unrelated_results_for_a_japanese_question_are_passed_over(monkeypatch):
+    searcher, results = await _search(monkeypatch, {"duckduckgo": JUNK, "bing": JAPANESE}, query="東京タワー観光")
+    assert results[0].metadata["engine"] == "bing"
+    assert searcher.last_metadata.low_relevance is False
+
+
+@pytest.mark.parametrize("broken", [{"title": ["unexpected"], "link": "https://a.example/"}, {"title": "x", "link": 0}, "text"])
+async def test_malformed_result_does_not_stop_the_search(monkeypatch, broken):
+    searcher, results = await _search(monkeypatch, {"duckduckgo": [broken], "bing": GOOD})
+    assert results[0].metadata["engine"] == "bing"
+    assert searcher.last_metadata.attempts[0].error.code == "upstream_error"
+    assert searcher.last_metadata.engines["duckduckgo"].consecutive_failures == 1

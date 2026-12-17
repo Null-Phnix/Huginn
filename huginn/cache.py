@@ -18,6 +18,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
 import time
 from typing import Any, Dict, Optional
 
@@ -132,6 +133,22 @@ async def get_response_cache() -> AsyncTTLCache:
     return _response_cache
 
 
+_ADDRESS = re.compile(r"([^:/?#]+://)([^/?#]*@)?([^/?#]*)(.*)", re.DOTALL)
+
+
+def _cache_url(url: str) -> str:
+    """Lower-case the scheme and host only. Everything else can name another page.
+
+    It works on the text, because taking an address apart and joining it again
+    drops an empty "?" and "#".
+    """
+    match = _ADDRESS.fullmatch(url.strip())
+    if not match:
+        return url
+    scheme, user, host, rest = match.groups(default="")
+    return f"{scheme.lower()}{user}{host.lower()}{rest}"
+
+
 def make_cache_key(url: str, formats: tuple, extra: Optional[dict] = None) -> str:
     """
     Build a deterministic cache key for a scrape request.
@@ -140,7 +157,7 @@ def make_cache_key(url: str, formats: tuple, extra: Optional[dict] = None) -> st
     URL with identical options hits the cache, but different options miss.
     """
     canonical = {
-        "url": url.lower().strip(),
+        "url": _cache_url(url),
         "formats": sorted(getattr(f, "name", f) for f in formats),  # handle both Enum and str
     }
     if extra:
