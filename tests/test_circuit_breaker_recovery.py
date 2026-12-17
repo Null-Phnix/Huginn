@@ -493,6 +493,7 @@ def test_api_text_does_not_excuse_the_host_that_refused():
 
 def test_extract_domain_is_case_insensitive():
     assert extract_domain("https://WWW.Example.COM/a") == "www.example.com"
+    assert extract_domain("https://alice:Secret@example.com:8443/a") == "example.com:8443"
 
 
 class TestCircuitEndpoints:

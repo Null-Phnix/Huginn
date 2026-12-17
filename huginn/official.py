@@ -15,6 +15,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from email.utils import parsedate_to_datetime
 from html import unescape
 from typing import Any, Optional
 from urllib.parse import quote, urlsplit
@@ -92,6 +93,8 @@ async def _get(url: str, params: Optional[dict[str, Any]] = None) -> httpx.Respo
     async with httpx.AsyncClient(headers=_HEADERS, timeout=_TIMEOUT, trust_env=False) as client:
         response = await client.get(url, params=params)
     response.raise_for_status()
+    if response.status_code != 200:
+        raise OfficialSourceError(f"The API answered HTTP {response.status_code}, not with a whole answer")
     return response
 
 
@@ -137,6 +140,16 @@ def _leave_stack_alone(seconds: float) -> None:
     _stack_quiet_until = max(_stack_quiet_until, time.monotonic() + seconds)
 
 
+def _seconds(retry_after: str) -> float:
+    """A Retry-After header: a number of seconds, or a date. 0 for anything else."""
+    if retry_after.isdecimal():
+        return float(retry_after)
+    try:
+        return parsedate_to_datetime(retry_after).timestamp() - time.time()
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def _refused_for_too_many(response: httpx.Response) -> bool:
     if response.status_code == 429:
         return True
@@ -157,8 +170,8 @@ async def _get_stack(path: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         answer = (await _get(f"{_STACK_API}/{path}", params)).json()
     except httpx.HTTPStatusError as exc:
         if _refused_for_too_many(exc.response):
-            asked = exc.response.headers.get("Retry-After", "")
-            _leave_stack_alone(max(_STACK_REFUSED_PAUSE, int(asked) if asked.isdecimal() else 0))
+            asked = _seconds(exc.response.headers.get("Retry-After", ""))
+            _leave_stack_alone(max(_STACK_REFUSED_PAUSE, asked))
         raise
     _leave_stack_alone(answer.get("backoff") or 0)
     if answer.get("quota_remaining") == 0:
@@ -178,6 +191,8 @@ async def _read_stack_question(site: str, question_id: str, url: str) -> Officia
     if not question:
         raise OfficialSourceError("Stack Exchange has no such question")
     asked = question[0]
+    if any(post.get("question_id") != int(question_id) for post in (asked, *answers)):
+        raise OfficialSourceError("Stack Exchange gave another question")
     title = unescape(asked["title"])
     texts = [_post_markdown(post, url) for post in (asked, *answers)]
     if not any(texts):
@@ -267,7 +282,10 @@ async def _read_pmc(pmc_id: str) -> OfficialPage:
     if isinstance(collection, list):
         collection = collection[0]
     title, parts, has_text = "", [], False
-    for passage in collection["documents"][0]["passages"]:
+    document = collection["documents"][0]
+    if str(document["id"]).removeprefix("PMC") != pmc_id.removeprefix("PMC"):
+        raise OfficialSourceError("PMC gave another article")
+    for passage in document["passages"]:
         kind, text = passage["infons"].get("type", ""), passage["text"].strip()
         if passage["infons"].get("section_type") == "REF" or not text:
             continue

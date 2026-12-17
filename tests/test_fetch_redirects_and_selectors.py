@@ -158,6 +158,20 @@ class TestStatusBelongsToTheDocument:
         )
         assert (metadata["url"], metadata["status_code"]) == (third, 404)
 
+    async def test_unknown_address_after_a_move_is_not_the_first_one(self, daemon):
+        """The HTML may be from anywhere by now, so the first address and status do not belong to it."""
+        with pytest.raises(RuntimeError, match="kept moving"):
+            await self._metadata(
+                daemon, {"url": REQUESTED, "status": 200},
+                {"html": "<main>a</main>"}, self._state(LANDED, 200),
+                {"html": "<main>b</main>"}, {}, {"html": "<main>b</main>"}, {},
+            )
+
+    async def test_unknown_landing_address_is_said_to_be_unknown(self, daemon):
+        metadata = await self._metadata(daemon, {"status": 404}, {"html": "<main>x</main>"}, {})
+        assert (metadata["url"], metadata["url_reported"], metadata["redirected"]) == (REQUESTED, False, None)
+        assert "did not say where" in str(StarSearchEmptyPageError(REQUESTED, None, 200))
+
     async def test_page_that_never_rests_is_an_error(self, daemon):
         moves = [x for n in range(3) for x in ({"html": "<main>a</main>"}, self._state(f"https://m{n}.example/", 200))]
         with pytest.raises(RuntimeError, match="kept moving"):
@@ -471,4 +485,21 @@ async def test_rate_limited_engine_is_asked_once_even_when_its_page_cannot_be_re
     holder = daemon(_session({"url": "https://www.bing.com/search", "status": 429}, {"nothing": "readable"}))
     with pytest.raises(starsearch_scrape.SearchBlockedError, match="429"):
         await starsearch_scrape.search_web("bing", "cats")
+    assert [payload.get("cmd") for payload in holder["writer"].payloads].count("navigate") == 1
+
+
+async def test_rate_limit_is_kept_when_a_script_moves_on(daemon):
+    moved = {"value": json.dumps({"url": "https://www.bing.com/sorry", "status": 200})}
+    results = {"html": '<li class="b_algo"><h2><a href="https://a.example/">A</a></h2></li>', "url": "https://www.bing.com/sorry"}
+    holder = daemon(_session({"url": "https://www.bing.com/search", "status": 429}, results, moved))
+    with pytest.raises(starsearch_scrape.SearchBlockedError, match="429"):
+        await starsearch_scrape.search_web("bing", "cats")
+    assert [payload.get("cmd") for payload in holder["writer"].payloads].count("navigate") == 1
+
+
+async def test_rate_limited_page_that_cannot_be_read_is_not_asked_for_again(daemon):
+    holder = daemon(_session({"url": REQUESTED, "status": 429}, {"nothing": "readable"}))
+    with pytest.raises(StarSearchEmptyPageError) as info:
+        await starsearch_scrape.scrape(REQUESTED, retries=3)
+    assert info.value.status == 429
     assert [payload.get("cmd") for payload in holder["writer"].payloads].count("navigate") == 1

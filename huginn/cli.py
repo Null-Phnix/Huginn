@@ -19,6 +19,7 @@ import asyncio
 import csv
 import json
 import platform
+import re
 import sys
 from datetime import datetime
 from io import StringIO
@@ -219,7 +220,8 @@ async def _do_scrape(url: str, fmt: str, out: str, outfmt: str = "json"):
                 scraper = Scraper(browser)
                 data = await scraper.scrape(url=url, formats=formats)
             except Exception as exc:
-                data = ScrapeData(metadata={"url": url, "error": str(exc) or type(exc).__name__})
+                shown = re.sub(r"//[^/?#]*@", "//", url)
+                data = ScrapeData(metadata={"url": shown, "error": str(exc) or type(exc).__name__})
 
         # If screenshot was requested and we have one, write it separately
         if data.screenshot:

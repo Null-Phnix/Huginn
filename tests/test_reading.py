@@ -311,7 +311,9 @@ class TestContinuation:
         monkeypatch.setattr(get_state(), "replay_log", log)
         assert (await read(**self._next(first)))["success"] is True
         await read(**{**self._next(first), "page_version": "0" * 16})
-        assert [call.kwargs["status"] for call in log.log_scrape.await_args_list] == ["cache_hit", "error"]
+        await cache.invalidate_cache()
+        await read(**{**self._next(first), "page_version": "0" * 16})  # not from the cache this time
+        assert [call.kwargs["status"] for call in log.log_scrape.await_args_list] == ["cache_hit", "error", "error"]
 
     @pytest.mark.parametrize("private", [{}, {"cookies": {"a": "b"}}])
     async def test_changed_page_is_not_joined_to_the_old_one(self, read, private):

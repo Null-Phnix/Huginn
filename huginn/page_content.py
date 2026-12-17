@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Optional
 from urllib.parse import urljoin, urlsplit
 
@@ -77,7 +78,12 @@ def bot_wall(html: str, soup: BeautifulSoup) -> Optional[str]:
     for vendor, marker, sentence in _WALL_MARKERS:
         if marker not in source:
             continue
-        seen = silent if sentence is None else sentence in text if sentence else not marker or marker not in text
+        if sentence is None:
+            seen = silent
+        elif sentence:
+            seen = re.search(rf"\b{re.escape(sentence)}\b", text) is not None
+        else:
+            seen = marker not in text
         if seen:
             if sentence in _FORM_SENTENCES and _has_form_to_fill(soup):
                 continue

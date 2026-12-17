@@ -102,3 +102,10 @@ def test_exception_still_writes_json(tmp_path, broken):
     assert (to_file.exit_code, piped.exit_code) == (1, 1)
     for text in (out.read_text(), piped.stdout):
         assert json.loads(text)["metadata"] == {"url": "https://example.com", "error": said}
+
+
+def test_password_of_an_address_is_not_written():
+    with patch("huginn.cli._get_browser", AsyncMock(side_effect=RuntimeError("no browser"))):
+        result = runner.invoke(cli, ["scrape", "https://alice:Secret@example.com/a@b", "-F", "json"])
+    assert json.loads(result.stdout)["metadata"]["url"] == "https://example.com/a@b"
+    assert "Secret" not in result.output

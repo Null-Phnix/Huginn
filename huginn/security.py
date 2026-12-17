@@ -55,6 +55,16 @@ def _parse_http_target(url: str) -> tuple[str, int]:
     return hostname, port
 
 
+def refuse_credentials(url: str) -> None:
+    """Refuse an address with a user name or password in it.
+
+    Addresses end up in logs, errors and results, and a relative link on the page
+    would inherit them.
+    """
+    if "@" in urlparse(url).netloc:
+        raise ValueError("URL must not contain a user name or password")
+
+
 async def validate_public_url(
     url: str,
     *,

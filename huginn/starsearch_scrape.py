@@ -173,7 +173,7 @@ class StarSearchEmptyPageError(RuntimeError):
         self.url = url
         self.final_url = final_url or url
         self.status = status
-        where = f"loaded {self.final_url}"
+        where = f"loaded {self.final_url}" if final_url else f"opened {url} and did not say where it ended"
         if self.final_url != url:
             where += f" (redirected from {url})"
         if status is not None:
@@ -508,7 +508,8 @@ async def _fetch_page(
             raise StarSearchProtocolError("StarSearch navigate returned an address that is not text")
         navigated_status = _http_status(nav_result.get("status"))
         if navigation is not None:
-            navigation["status"] = navigated_status  # Known even when reading the page fails.
+            # Known even when reading the page fails, or when a script moves on from it.
+            navigation["first_status"] = navigated_status
 
         if wait_for is not None:
             if isinstance(wait_for, (int, float)):
@@ -542,6 +543,7 @@ async def _fetch_page(
 
         async def read_document() -> tuple[str, Optional[str], _DocumentState]:
             on = navigated_url or url
+            moved = False
             for _ in range(READS_OF_A_MOVING_PAGE):
                 html, content_url = _page_content(await command("get_content"))
                 state = await read_state()
@@ -552,9 +554,9 @@ async def _fetch_page(
                     return html, content_url, state
                 # This daemon does not say which page the HTML is from. It is
                 # known when the browser was on one page before and after.
-                if state.url in (None, on):
+                if state.url == on or (state.url is None and not moved):
                     return html, None, state
-                on = state.url
+                on, moved = state.url or on, True
             raise RuntimeError(f"{url} kept moving to another page, so nobody knows which one was read")
 
         async def read_settled_document() -> tuple[str, Optional[str], _DocumentState, bool]:
@@ -579,9 +581,9 @@ async def _fetch_page(
                 captured = _result_object(shot, "screenshot").get("data")
                 if not isinstance(captured, str) or not captured:
                     raise StarSearchProtocolError("StarSearch screenshot returned no picture")
-                shown, read = (await read_state()).url, content_url or state.url
-                # With no address there is no sign of a move, unless one was seen before.
-                if shown == read or (not (shown and read) and not state.moved):
+                shown, read = (await read_state()).url, content_url or state.url or navigated_url
+                # A move seen before the picture counts, whatever the address is now.
+                if not state.moved and (shown is None or read is None or shown == read):
                     break
                 # The browser moved on, so this is a picture of another page.
                 html, content_url, state, blank = await read_settled_document()
@@ -645,7 +647,8 @@ def _html_to_scrapedata(
     metadata = {
         "url": landed,
         "source_url": url,
-        "redirected": landed != url,
+        "url_reported": final_url is not None,
+        "redirected": landed != url if final_url else None,
         "title": title,
         "description": description,
         "language": language,
@@ -753,12 +756,12 @@ async def scrape(
         return None
     formats = formats or [OutputFormat.MARKDOWN]
     for attempt in range(retries):
+        navigation: dict[str, Any] = {}
         try:
             wants_screenshot = OutputFormat.SCREENSHOT in formats or any(
                 _action_type(action) == "screenshot"
                 for action in actions or []
             )
-            navigation: dict[str, Any] = {}
             html, screenshot_data, egress = await _fetch_page(
                 addr,
                 url,
@@ -798,7 +801,10 @@ async def scrape(
             # Permanent: the page loaded and is empty. Retrying opens a new
             # browser session for the same answer.
             raise
-        except Exception:
+        except Exception as exc:
+            if navigation.get("first_status") == 429:
+                # The host wants to be left alone, so no new session asks it again.
+                raise StarSearchEmptyPageError(url, None, 429) from exc
             if attempt == retries - 1:
                 raise
             await asyncio.sleep(0.4 * (attempt + 1))
@@ -1032,10 +1038,13 @@ async def search_web(
     if params:
         url += "&" + urllib.parse.urlencode(params)
     last_error: Optional[Exception] = None
+    too_many = SearchBlockedError(f"{engine} answered HTTP 429, too many requests")
     for attempt in range(retries):
         navigation: dict[str, Any] = {}
         try:
             html, _, egress = await _fetch_page(addr, url, proxy=proxy, navigation=navigation)
+            if navigation.get("first_status") == 429:
+                raise too_many
             status = navigation.get("status") or 200
             page = BeautifulSoup(html, "html.parser")
             if wall := bot_wall(html, page):
@@ -1049,8 +1058,8 @@ async def search_web(
         except SearchBlockedError:
             raise
         except Exception as exc:
-            if navigation.get("status") == 429:
-                raise SearchBlockedError(f"{engine} answered HTTP 429, too many requests") from exc
+            if 429 in (navigation.get("first_status"), navigation.get("status")):
+                raise too_many from exc
             last_error = exc
             if attempt == retries - 1:
                 break

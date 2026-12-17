@@ -365,8 +365,8 @@ def get_circuit_breaker(name: str = "default", **kwargs) -> CircuitBreaker:
 
 
 def extract_domain(url: str) -> str:
-    """Return the lowercased domain (netloc) from a URL, or 'unknown'."""
+    """Return the lowercased host and port from a URL, or 'unknown'. Never a user name or password."""
     try:
-        return urlparse(url).netloc.lower() or "unknown"
+        return urlparse(url).netloc.rpartition("@")[2].lower() or "unknown"
     except Exception:
         return "unknown"

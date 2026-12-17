@@ -335,6 +335,24 @@ class TestPictureBelongsToThePage:
         )
         assert (data.markdown, data.screenshot) == (self.NEXT, "second")
 
+    async def test_move_and_return_does_not_make_the_picture_right(self, daemon):  # noqa: F811
+        away, back = ({"value": json.dumps({"url": url})} for url in (self.NEXT, PAGE))
+        daemon(_session(
+            {"status": 200}, {"html": "<main>here</main>", "url": PAGE}, away, {"data": "of the next"}, back,
+            *self._read(PAGE, "right"), back,
+        ))
+        data = await starsearch_scrape.scrape(PAGE, formats=[OutputFormat.SCREENSHOT], retries=1)
+        assert data.screenshot == "right"
+
+    async def test_address_from_navigate_shows_a_move_too(self, daemon):  # noqa: F811
+        moved = {"value": json.dumps({"url": self.NEXT})}
+        daemon(_session(
+            {"status": 200, "url": PAGE}, {"html": "<main>here</main>"}, {}, {"data": "of the next"}, moved,
+            *self._read(self.NEXT, "right"), moved,
+        ))
+        data = await starsearch_scrape.scrape(PAGE, formats=[OutputFormat.SCREENSHOT], retries=1)
+        assert (data.screenshot, data.metadata["url"]) == ("right", self.NEXT)
+
     async def test_view_named_after_the_hash_is_another_page(self, daemon):  # noqa: F811
         inbox, settings = "https://app.example/#/inbox", "https://app.example/#/settings"
         moved = {"value": json.dumps({"url": settings})}
@@ -358,6 +376,8 @@ class TestPictureBelongsToThePage:
         ('<iframe src="/_Incapsula_Resource?x=1">Request unsuccessful. Incapsula incident ID: 7</iframe>', "imperva"),
         ("<p>The service answers at /_pow/solve and the shop is open.</p>", None),
         ("<p>Cookies must be enabled</p><p>Reload to continue.</p><script>fetch('/_pow/solve')</script>", "proof-of-work"),
+        ("<p>Are you a robotics engineer?</p>", None),
+        ("<p>Are you a robot? Please confirm.</p>", "unknown"),
         ('<div id="px-captcha"></div><p>Press &amp; Hold to confirm you are a human</p>', "perimeterx"),
         ("<p>Please enable JS and disable any ad blocker</p><script>'geo.captcha-delivery.com'</script>", "datadome"),
     ],

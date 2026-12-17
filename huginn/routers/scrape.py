@@ -220,7 +220,10 @@ async def _do_scrape(request: Request, req: ScrapeRequest, config: HuginnConfig)
                 "The Firecrawl proxy mode does not create managed egress; Huginn used the "
                 f"server proxy provider mode={proxy_provider.mode}."
             )
-        return await _page_response(req, data, warnings, summary=summary)
+        response = await _page_response(req, data, warnings, summary=summary)
+        if not response.success:
+            _replay_status, _replay_error = "error", response.error
+        return response
     except CBCircuitOpen:
         _replay_status = "blocked"
         _replay_error = "circuit_open"

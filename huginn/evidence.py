@@ -58,15 +58,15 @@ def _as_source(candidate: Candidate, response: ScrapeResponse) -> EvidenceSource
         return SkippedSource(url=candidate.url, reason=response.error or "The page gave no content")
     metadata: dict[str, Any] = response.data.metadata or {}
     reading = metadata.get("reading") or {}
-    # Text with an empty list of passages was not chosen for the question.
-    if not (response.data.markdown or "").strip() or reading.get("passages") == []:
+    # Text with no list of passages was not chosen for the question.
+    if not (response.data.markdown or "").strip() or not reading.get("passages"):
         return SkippedSource(url=candidate.url, reason="No passage on the page fits the question")
     version = reading.get("page_version")
     return EvidenceSource(
         url=metadata.get("url") or candidate.url,
         title=metadata.get("title") or candidate.title,
         text=response.data.markdown,
-        passages=reading.get("passages", []),
+        passages=reading["passages"],
         page_version=version if isinstance(version, str) and version.strip() else None,
         cached=response.cached,
     )

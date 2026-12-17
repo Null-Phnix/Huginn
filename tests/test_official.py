@@ -2,6 +2,7 @@
 
 import asyncio
 import time
+from email.utils import formatdate
 from unittest.mock import MagicMock
 
 import httpx
@@ -44,10 +45,10 @@ def api(monkeypatch):
 
 
 def stack(answer_count=1, given=1):
-    answer = {"score": 7, "is_accepted": True, "body": '<p>Call <a href="/a/1">purr</a>.</p>'}
+    answer = {"question_id": 42, "score": 7, "is_accepted": True, "body": '<p>Call <a href="/a/1">purr</a>.</p>'}
     return {
         "/answers": {"items": [answer] * given},
-        "/questions/42": {"items": [{"title": "How to &quot;purr&quot;?", "body": "<p>I try.</p>", "answer_count": answer_count}]},
+        "/questions/42": {"items": [{"question_id": 42, "title": "How to &quot;purr&quot;?", "body": "<p>I try.</p>", "answer_count": answer_count}]},
     }
 
 
@@ -131,6 +132,14 @@ class TestStackExchange:
         assert page.notes == ("Stack Exchange gave the question without its text.",)
         assert "Call [purr]" in page.markdown
 
+    @pytest.mark.parametrize("part", ["/questions/42", "/answers"])
+    @pytest.mark.parametrize("number", [7, None])
+    async def test_text_of_another_question_is_an_error(self, api, part, number):
+        api.update(stack())
+        api[part]["items"][0]["question_id"] = number
+        with pytest.raises(official.OfficialSourceError, match="another question"):
+            await official.reader_for(QUESTION)()
+
     async def test_unknown_question_is_an_error(self, api):
         api.update({"/answers": {"items": []}, "/questions/42": {"items": []}})
         with pytest.raises(official.OfficialSourceError):
@@ -178,6 +187,11 @@ class TestStackExchange:
                 await task
         assert 1190 < official._stack_quiet_until - began < 1210
 
+    def test_retry_after_is_a_number_or_a_date(self):
+        an_hour_on = formatdate(time.time() + 3600, usegmt=True)
+        assert 3590 < official._seconds(an_hour_on) < 3610
+        assert [official._seconds(text) for text in ("90", "", "soon")] == [90, 0, 0]
+
     async def test_other_error_that_names_the_limit_starts_no_pause(self, api):
         request = httpx.Request("GET", "https://a")
         body = {"error_name": "bad_parameter", "error_message": "not a throttle_violation"}
@@ -193,7 +207,8 @@ class TestLibraryOfMedicine:
         "answer",
         [
             [], [{"documents": []}], [{"documents": [{"passages": []}]}], {"documents": None},
-            [{"documents": [{"passages": [{"infons": {"type": "front"}, "text": "Only a title"}]}]}],
+            [{"documents": [{"id": "PMC12", "passages": [{"infons": {"type": "front"}, "text": "Only a title"}]}]}],
+            [{"documents": [{"id": "13", "passages": [{"infons": {"type": "paragraph"}, "text": "Dogs bark."}]}]}],
         ],
     )
     async def test_answer_without_an_article_is_an_error(self, api, answer):
@@ -205,7 +220,7 @@ class TestLibraryOfMedicine:
         def passage(kind, text, section="BODY"):
             return {"infons": {"type": kind, "section_type": section}, "text": text}
 
-        api["PMC12"] = [{"documents": [{"passages": [
+        api["PMC12"] = [{"documents": [{"id": "12", "passages": [
             passage("front", "Cats"), passage("title_1", "Methods"), passage("paragraph", "We listened."),
             passage("fig_title_caption", "Fig 1. A cat."), passage("ref", "Dog 1999", "REF"),
         ]}]}]
@@ -350,7 +365,8 @@ def blocked(monkeypatch):
     monkeypatch.setenv("HUGINN_STARSEARCH_TCP", "127.0.0.1:1")
 
     async def wall(url, **_):
-        metadata = {"blocked_by": "cloudflare", "status_code": 403, "url": url if run.lands_on is None else run.lands_on}
+        metadata = {"blocked_by": "cloudflare", "status_code": 403, "url_reported": run.reported}
+        metadata["url"] = url if run.lands_on is None else run.lands_on
         return ScrapeData(markdown="", metadata=metadata)
 
     monkeypatch.setattr("huginn.starsearch_scrape.scrape", wall)
@@ -359,7 +375,7 @@ def blocked(monkeypatch):
     async def run(url=QUESTION, formats=(OutputFormat.MARKDOWN,), **kwargs):
         return await Scraper(browser).scrape(url, formats=list(formats), max_retries=0, **kwargs)
 
-    run.lands_on = None
+    run.lands_on, run.reported = None, True
     return run
 
 
@@ -387,6 +403,11 @@ class TestScraper:
     @pytest.mark.parametrize("lands_on", ["https://stackoverflow.com/nocaptcha", ""])
     async def test_refusal_stands_when_the_page_led_somewhere_unknown(self, blocked, api, lands_on):
         blocked.lands_on = lands_on
+        assert (await blocked()).metadata["blocked_by"] == "cloudflare"
+        assert api["asked"] == []
+
+    async def test_refusal_stands_when_the_browser_did_not_say_where_it_was(self, blocked, api):
+        blocked.reported = False
         assert (await blocked()).metadata["blocked_by"] == "cloudflare"
         assert api["asked"] == []
 
@@ -433,3 +454,11 @@ class TestScraper:
         assert data.metadata["unsupported_formats"] == ["links"]
         response = await _page_response(ScrapeRequest(url=QUESTION), data)
         assert response.warnings == ["The text came from the site's own API, so these formats are missing: links."]
+
+
+async def test_part_of_an_answer_is_no_answer(monkeypatch):
+    transport = httpx.MockTransport(lambda request: httpx.Response(206, text="1. J.\n\nCats\n\nPMID: 5"))
+    real = httpx.AsyncClient
+    monkeypatch.setattr(official.httpx, "AsyncClient", lambda **options: real(**{**options, "transport": transport}))
+    with pytest.raises(official.OfficialSourceError, match="206"):
+        await official._get("https://api.example/")

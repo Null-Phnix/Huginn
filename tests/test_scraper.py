@@ -449,3 +449,39 @@ async def test_http_error_belongs_to_the_page_that_gave_it(landed):
     assert (data.metadata["status_code"], data.metadata["url"]) == (404, landed)
     assert data.metadata["source_url"] == "https://example.com/a"
     assert data.metadata["redirected"] is (landed != "https://example.com/a")
+
+
+@pytest.mark.parametrize("landed", ["", "  ", "not a URL", "about:blank", None])
+async def test_unusable_landing_address_is_not_reported(landed):
+    from huginn.scraper import Scraper
+
+    browser = AsyncMock(last_status_code=404, last_url=landed)
+    browser.navigate.return_value = False
+    data = await Scraper(browser).scrape("https://example.com/a", max_retries=0)
+    assert (data.metadata["url"], data.metadata["redirected"]) == ("https://example.com/a", None)
+
+
+async def test_two_navigations_keep_their_own_outcome():
+    from huginn.browser import BrowserManager
+
+    browser, gate = BrowserManager(), asyncio.Event()
+
+    def page(status, url):
+        return AsyncMock(goto=AsyncMock(return_value=MagicMock(status=status, ok=status < 400, url=url)), url=url)
+
+    async def challenge(which):
+        if which.url.endswith("/slow"):
+            await gate.wait()
+        return False
+
+    browser._is_challenge_page = challenge
+
+    async def visit(which):
+        await browser.navigate(which, which.url)
+        return browser.last_status_code, browser.last_url
+
+    slow = asyncio.create_task(visit(page(404, "https://a.example/slow")))
+    await asyncio.sleep(0)
+    assert await visit(page(200, "https://b.example/")) == (200, "https://b.example/")
+    gate.set()
+    assert await slow == (404, "https://a.example/slow")

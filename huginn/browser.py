@@ -485,13 +485,14 @@ class BrowserManager:
                 logger.warning(f"No response for {url}")
                 return False
 
-            self.last_status_code = response.status
-            self.last_url = response.url  # Where redirects ended.
-
             # Handle challenge pages (Cloudflare, etc.)
             if await self._is_challenge_page(page):
                 await self._handle_challenge(page)
 
+            # Set last, with no wait before the return, so another navigation
+            # cannot put its own in between.
+            self.last_status_code = response.status
+            self.last_url = response.url  # Where redirects ended.
             return response.ok
         except Exception as e:
             logger.error(f"Navigation failed for {url}: {e}")

@@ -21,7 +21,12 @@ import aiohttp
 from anyio import CapacityLimiter
 from anyio.lowlevel import RunVar
 
-from .security import PinnedResolver, UnresolvedHostnameError, resolve_public_url_target
+from .security import (
+    PinnedResolver,
+    UnresolvedHostnameError,
+    refuse_credentials,
+    resolve_public_url_target,
+)
 
 PDF_CONTENT_TYPE = "application/pdf"
 MAX_DOCUMENT_BYTES = 50 * 1024 * 1024
@@ -90,6 +95,11 @@ def looks_like_pdf_url(url: str) -> bool:
     return urlparse(url).path.lower().endswith(".pdf")
 
 
+def _is_whole_file(status: int) -> bool:
+    """206 is a part that nobody asked for. It can look like a complete, older PDF."""
+    return 200 <= status < 300 and status != 206
+
+
 async def fetch_file(
     url: str,
     *,
@@ -110,6 +120,7 @@ async def fetch_file(
 
 async def _follow(url: str, allow_private: bool, max_bytes: int) -> FetchedFile:
     for _ in range(MAX_REDIRECTS + 1):
+        refuse_credentials(url)  # A redirect can bring them too.
         target = await resolve_public_url_target(url, allow_private=allow_private)
         connector = aiohttp.TCPConnector(
             resolver=PinnedResolver(target), family=socket.AF_UNSPEC
@@ -120,7 +131,7 @@ async def _follow(url: str, allow_private: bool, max_bytes: int) -> FetchedFile:
                 if response.status in _REDIRECT_STATUSES and location:
                     url = urljoin(url, location)
                     continue
-                if not 200 <= response.status < 300:
+                if not _is_whole_file(response.status):
                     # The status says enough. Reading on could only hide it.
                     return FetchedFile(url, response.status, b"")
                 body = bytearray()
@@ -163,7 +174,13 @@ async def _run_reader(body: bytes, timeout: float) -> dict[str, Any]:
                 await process.communicate()
     if process.returncode:
         raise DocumentError("The PDF reader stopped while it read this file")
-    return json.loads(answer)
+    try:
+        found = json.loads(answer)
+        if "error" in found or (isinstance(found["title"], str) and isinstance(found["links"], list)):
+            return found
+    except (ValueError, TypeError, KeyError):
+        pass
+    raise DocumentError("The PDF reader gave an answer of another shape")
 
 
 async def read_pdf(body: bytes, url: str, *, timeout: float = 30.0) -> PdfText:
@@ -196,7 +213,7 @@ async def fetch_pdf(
     An HTTP error is a DocumentFetchError. It does not say what the file is.
     """
     fetched = await fetch_file(url, timeout=timeout, allow_private=allow_private)
-    if not 200 <= fetched.status < 300:
+    if not _is_whole_file(fetched.status):
         raise DocumentFetchError(f"Could not download {fetched.url}: HTTP {fetched.status}", fetched.status)
     if not fetched.is_pdf:
         return None

@@ -139,6 +139,12 @@ class TestReaderProcess:
         results = await asyncio.gather(*(fetch_pdf(f"{site}/r.pdf", allow_private=True) for _ in range(6)))
         assert [pdf.markdown for _, pdf in results] == ["## Page 1\n\nAlpha"] * 6
 
+    @pytest.mark.parametrize("program", ["", "print('[]')", "print('{}')", "print('{\"pages\": [\"x\"]}')"])
+    async def test_broken_answer_of_the_reader_is_named(self, reader, program):
+        reader(program)
+        with pytest.raises(DocumentError, match="another shape"):
+            await read_pdf(b"", "u")
+
     @pytest.mark.parametrize("pages", [[], "text", [1], ["", " "], None])
     async def test_answer_without_pages_is_no_document(self, reader, pages):
         answer = {"title": "", "links": [], "pages": pages}
@@ -213,6 +219,12 @@ async def site():
     async def down(_):
         return web.Response(status=503, body=b"%PDF-" + b"x" * 5_000)
 
+    async def part(_):
+        return web.Response(status=206, body=pdf_bytes("Old"), headers={"Content-Range": "bytes 0-9/99"})
+
+    async def to_login(request):
+        raise web.HTTPFound(f"http://alice:Secret@{request.host}/r.pdf")
+
     async def unchanged(_):
         return web.Response(status=304)
 
@@ -226,6 +238,7 @@ async def site():
     app.add_routes([web.get("/r.pdf", pdf), web.get("/go", redirect), web.get("/loop", loop), web.get("/page", page)])
     app.add_routes([web.get("/down", down), web.get("/304", unchanged)])
     app.add_routes([web.get("/to-down", to_down), web.get("/to-nowhere", to_nowhere)])
+    app.add_routes([web.get("/part", part), web.get("/to-login", to_login)])
     runner = web.AppRunner(app)
     await runner.setup()
     server = web.TCPSite(runner, "127.0.0.1", 0)
@@ -245,7 +258,8 @@ class TestFetch:
 
     @pytest.mark.parametrize(
         ("page", "said"),
-        [("down", "/down: HTTP 503"), ("to-down", "/down: HTTP 503"), ("304", "HTTP 304"), ("to-nowhere", "HTTP 302")],
+        [("down", "/down: HTTP 503"), ("to-down", "/down: HTTP 503"), ("304", "HTTP 304"), ("to-nowhere", "HTTP 302"),
+         ("part", "HTTP 206")],
     )
     async def test_answer_without_a_file_is_a_failed_download(self, site, monkeypatch, page, said):
         """The size limit must not hide the status, so the body of an error is not read."""
@@ -253,6 +267,12 @@ class TestFetch:
         with pytest.raises(DocumentFetchError, match=said) as info:
             await fetch_pdf(f"{site}/{page}", allow_private=True)
         assert info.value.status == int(said[-3:])
+
+    async def test_password_in_an_address_is_refused_and_not_repeated(self, site):
+        for url in (site.replace("//", "//alice:Secret@") + "/r.pdf", f"{site}/to-login"):
+            with pytest.raises(ValueError, match="user name or password") as info:
+                await fetch_file(url, allow_private=True)
+            assert "Secret" not in str(info.value)
 
     async def test_endless_redirect_stops(self, site):
         with pytest.raises(DocumentFetchError, match="redirects"):
@@ -435,7 +455,25 @@ class TestScraper:
         direct.assert_awaited_once()
 
         browser.navigate.return_value = False
-        assert "timed out" in (await scrape(f"{site}/page")).metadata["error"]
+        failed = (await scrape(f"{site}/page")).metadata
+        assert "timed out" in failed["error"]
+        assert failed["status_code"] == 500
+        direct.side_effect = DocumentFetchError("HTTP 404", 404)
+        assert (await scrape(f"{site}/page")).metadata["status_code"] == 404
+
+    @pytest.mark.parametrize("status", [429, 503])
+    async def test_host_that_refuses_the_file_behind_a_viewer_is_left_alone(self, scrape, site, monkeypatch, status):
+        monkeypatch.setattr(scraper_module, "fetch_pdf", AsyncMock(side_effect=DocumentFetchError("no", status)))
+        scrape.browser.allow_playwright_fallback = True
+        with pytest.raises(DocumentFetchError):
+            await scrape(f"{site}/page")
+        scrape.browser.new_context.assert_not_called()
+
+    async def test_password_in_an_address_never_reaches_a_host_or_an_error(self, scrape, site):
+        with pytest.raises(ValueError, match="user name or password") as info:
+            await scrape(site.replace("//", "//alice:Secret@"))
+        assert "Secret" not in str(info.value)
+        scrape.browser_fetch.assert_not_called()
 
     @pytest.mark.parametrize("fallback", [False, True])
     @pytest.mark.parametrize("error", [DocumentError("no text layer"), ValueError("SSRF")])

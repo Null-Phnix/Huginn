@@ -30,6 +30,7 @@ from .documents import (
 )
 from .domain_rate_limiter import DomainRateLimiter, get_domain_rate_limiter
 from .models import OutputFormat, ScrapeData
+from .page_content import absolute_link
 from .pdf import extract_pdf_text
 from .selector_memory import SelectorMemory, get_selector_memory
 from .starsearch_scrape import StarSearchEmptyPageError, is_noise_class
@@ -424,8 +425,9 @@ class Scraper:
         verification (e.g. when scraping sites you don't control and
         don't want to be MITM'd).
         """
-        from .security import validate_public_url
+        from .security import refuse_credentials, validate_public_url
 
+        refuse_credentials(url)
         await validate_public_url(
             url,
             allow_private=getattr(self.browser, "allow_private_network", False) is True,
@@ -665,7 +667,8 @@ class Scraper:
                     return await self._postprocess_result(
                         url, pdf, remove_base64_images, change_tracking, backend="document"
                     )
-                if starsearch_enforced and may_be_document and failed_download:
+                wants_rest = bool(failed_download and _unhealthy_status(failed_download.status or 200))
+                if failed_download and may_be_document and (starsearch_enforced or wants_rest):
                     raise DocumentFetchError(
                         f"{empty}. {failed_download}", failed_download.status
                     ) from failed_download
@@ -782,7 +785,7 @@ class Scraper:
                     status = getattr(self.browser, "last_status_code", 0)
                     if isinstance(status, int) and status >= 400:
                         landed = getattr(self.browser, "last_url", None)
-                        known = isinstance(landed, str) and bool(landed)
+                        known = isinstance(landed, str) and (absolute_link(landed, "") or "").startswith("http")
                         return ScrapeData(metadata={
                             "url": landed if known else url,
                             "source_url": url,
@@ -792,7 +795,8 @@ class Scraper:
                             "backend": "playwright",
                         })
                     reason = f"Navigation failed. {failed_download}" if failed_download else "Navigation failed"
-                    return ScrapeData(metadata={"url": url, "status_code": 500, "error": reason, "backend": "playwright"})
+                    status = (failed_download and failed_download.status) or 500
+                    return ScrapeData(metadata={"url": url, "status_code": status, "error": reason, "backend": "playwright"})
 
                 # Check if response is a PDF -- use PDF extractor instead
                 try:
@@ -1044,7 +1048,8 @@ class Scraper:
         """
         wanted = formats or [OutputFormat.MARKDOWN]
         refusal = blocked.metadata or {}
-        landed = refusal.get("url")
+        # An address that the browser did not report may be another page.
+        landed = refusal.get("url") if refusal.get("url_reported") else None
         read = official.reader_for(landed) if landed and OutputFormat.MARKDOWN in wanted else None
         if read is None:
             return None

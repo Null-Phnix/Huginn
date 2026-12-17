@@ -296,8 +296,9 @@ async def reader_by_address(url):
     return page(url)
 
 
-async def test_text_that_was_not_chosen_for_the_question_is_no_evidence():
+@pytest.mark.parametrize("reading", [{"passages": []}, {}, None])
+async def test_text_that_was_not_chosen_for_the_question_is_no_evidence(reading):
     unfiltered = page("https://a.example/a", "The whole page")
-    unfiltered.data.metadata["reading"]["passages"] = []
+    unfiltered.data.metadata["reading"] = reading
     sources, skipped = await gather(urls("a", "b"), reader(a=unfiltered), 1)
     assert [s.url[8] for s in sources] == ["b"]

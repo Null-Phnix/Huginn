@@ -9,6 +9,7 @@ response.
 
 import asyncio
 import logging
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -149,6 +150,9 @@ class SearchEngineHealthRegistry:
 
 SEARCH_ENGINE_HEALTH = SearchEngineHealthRegistry()
 
+# Thai, Lao, Burmese, Khmer, Japanese and Chinese.
+_NO_SPACES = re.compile(r"[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]")
+
 # Share of the results that must hold a fair part of the question's words.
 _FITTING_SHARE = 0.3
 
@@ -162,7 +166,7 @@ def fitting_share(query: str, results: List[Dict[str, Any]]) -> float:
     script that is often written without spaces.
     """
     words = content_words(query)
-    if not words or not results or (len(words) == 1 and not "".join(words).isascii()):
+    if not words or not results or (len(words) == 1 and _NO_SPACES.search("".join(words))):
         return 1.0
     needed = fair_share(words)
     fitting = sum(

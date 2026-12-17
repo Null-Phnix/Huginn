@@ -519,6 +519,7 @@ class TestResultsFit:
             ("prometheus", JUNK, 0),
             ("melatonin", GOOD, 1),
             ("東京タワー観光", JUNK, 1),
+            ("Москва", JUNK, 0),
             ("what is the", JUNK, 1),
         ],
     )
