@@ -502,10 +502,24 @@ async def test_a_session_the_daemon_lost_is_forgotten(daemon, config, command):
     assert SID not in get_state().browser_session_locks
 
 
+class _WatchedLock(asyncio.Lock):
+    """Says when somebody asks for it while another holds it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.wanted = asyncio.Event()
+
+    async def acquire(self) -> bool:
+        if self.locked():
+            self.wanted.set()
+        return await super().acquire()
+
+
 @pytest.mark.asyncio
 async def test_a_close_waits_for_a_download_list_in_flight(daemon, config):
     async with _client(config) as client:
         await _open(client, allow_downloads=True)
+        lock = get_state().browser_session_locks[SID] = _WatchedLock()
         daemon.list_entered = asyncio.Event()
         daemon.list_gate = asyncio.Event()
         listing = asyncio.create_task(
@@ -517,9 +531,11 @@ async def test_a_close_waits_for_a_download_list_in_flight(daemon, config):
             closing = asyncio.create_task(
                 client.delete(f"/v1/browser/sessions/{SID}", headers=AUTH)
             )
-            # The close is blocked on the session lock, so it can only wait here.
-            with pytest.raises(asyncio.TimeoutError):
-                await asyncio.wait_for(asyncio.shield(closing), timeout=0.2)
+            # It reached the lock that the list holds, so from here it can only wait.
+            await asyncio.wait_for(lock.wanted.wait(), timeout=5)
+            for _ in range(10):
+                await asyncio.sleep(0)
+            assert not closing.done()
             closed_before_list_ended = any(call["cmd"] == "close_session" for call in daemon.calls)
         finally:
             daemon.list_gate.set()
