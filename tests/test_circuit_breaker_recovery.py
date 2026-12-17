@@ -457,6 +457,8 @@ class TestEmptyPageStatus:
         cb = CircuitBreaker(failure_threshold=1, recovery_timeout=0.05)
         await _open(cb)
         await asyncio.sleep(0.08)
+        assert cb.get_state(D) == CircuitState.HALF_OPEN
+        cb.recovery_timeout = 60  # A slow machine must not reach the next window.
         await scrape(cb, status)
         assert cb.get_state(D) == state
 

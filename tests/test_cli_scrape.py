@@ -3,6 +3,8 @@
 import base64
 import json
 import logging
+import zlib
+from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
@@ -10,6 +12,7 @@ from click.testing import CliRunner
 
 from huginn.cli import cli
 from huginn.models import ScrapeData
+from huginn.scrape_files import picture_name
 
 runner = CliRunner()
 
@@ -17,7 +20,7 @@ runner = CliRunner()
 def _invoke(args, data):
     """Run `huginn scrape` with the browser and scraper mocked to return `data`."""
     scraper = AsyncMock()
-    scraper.scrape.return_value = data
+    scraper.scrape.return_value = data.model_copy(deep=True)  # The command changes it.
     with patch("huginn.cli._get_browser", AsyncMock()), patch("huginn.scraper.Scraper", return_value=scraper):
         return runner.invoke(cli, ["scrape", "https://example.com", *args]), scraper
 
@@ -128,8 +131,16 @@ def test_failed_picture_leaves_the_old_one_alone(tmp_path, failure, name):
     assert "Secret" not in result.output + result.stderr + piped.output + piped.stderr
 
 
-PNG = b"\x89PNG\r\n\x1a\n" + b"pixels" + b"IEND\xaeB`\x82"
-JPEG = b"\xff\xd8\xff" + b"pixels" + b"\xff\xd9"
+def _block(kind, body):
+    return len(body).to_bytes(4, "big") + kind + body + zlib.crc32(kind + body).to_bytes(4, "big")
+
+
+def _png(pixels=zlib.compress(b"\x00\x00")):  # One black point.
+    head = _block(b"IHDR", bytes([0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0]))
+    return b"\x89PNG\r\n\x1a\n" + head + _block(b"IDAT", pixels) + _block(b"IEND", b"")
+
+
+PNG = _png()
 
 
 def _shot(body=PNG, **metadata):
@@ -152,7 +163,7 @@ def _pictures(folder):
 OLD = {"shot.png": b"old picture", "example.com.png": b"old picture"}
 
 
-@pytest.mark.parametrize(("name", "body"), [("shot.png", PNG), ("shot.PNG", PNG), ("shot.jpg", JPEG), ("shot.png", JPEG)])
+@pytest.mark.parametrize(("name", "body"), [("shot.png", PNG), ("shot.PNG", PNG), ("shot.jpg", PNG)])
 def test_picture_is_not_replaced_by_its_own_metadata(tmp_path, name, body):
     result, _ = _invoke(["-f", "screenshot", "-o", str(tmp_path / name)], _shot(body))
     assert result.exit_code == 0, result.output
@@ -172,6 +183,11 @@ def test_picture_is_not_replaced_by_its_own_metadata(tmp_path, name, body):
         ScrapeData(screenshot="   ", metadata={"status_code": 200}),
         _shot(b"<html>no picture</html>"),
         _shot(PNG[:-4]),
+        _shot(PNG.replace(b"\x00\x00\x00\x01\x00", b"\x00\x00\x00\x02\x00")),  # A checksum does not fit.
+        _shot(_png(b"no pixels")),
+        _shot(PNG[:8] + PNG[-12:]),
+        _shot(PNG[:-12]),  # The end is missing.
+        _shot(PNG[:8] + PNG[33:]),  # The size of the picture is missing.
     ],
 )
 def test_old_picture_stays_when_there_is_no_good_new_one(old, data, out):
@@ -251,3 +267,73 @@ def test_screenshot_command_decides_the_same_way(old, data, code):
         result = runner.invoke(cli, ["screenshot", "https://example.com"])
     assert result.exit_code == code
     assert _pictures(old) == ({**OLD, "example.com.png": PNG} if code == 0 else OLD)
+
+
+@pytest.mark.parametrize("data", [_shot(), ScrapeData(metadata={"status_code": 200})])
+@pytest.mark.parametrize("out", ["missing/result.json", "locked.json"])
+def test_text_that_cannot_be_written_leaves_the_picture_alone(old, data, out):
+    (old / "locked.json").write_text("old text")
+    (old / "locked.json").chmod(0o444)
+    result, _ = _invoke(["-f", "screenshot", "-o", out], data)
+    assert result.exit_code == 1
+    assert _pictures(old) == {**OLD, "locked.json": b"old text"}
+
+
+def test_read_only_picture_is_not_replaced(old):
+    (old / "shot.png").chmod(0o444)
+    result, _ = _invoke(["-f", "screenshot", "-o", "shot.png"], _shot())
+    assert (result.exit_code, _pictures(old)) == (1, OLD)
+
+
+@pytest.mark.parametrize(("data", "code"), [(_shot(), 0), (_shot(status_code=403), 1)])
+def test_link_to_a_picture_is_a_picture(old, data, code):
+    (old / "result.json").symlink_to("example.com.png")
+    result, _ = _invoke(["-f", "screenshot", "-o", "result.json"], data)
+    assert result.exit_code == code
+    assert (old / "example.com.png").read_bytes() == (PNG if code == 0 else b"old picture")
+    assert json.loads(result.stdout)["metadata"]
+    assert _invoke(["-f", "markdown", "-o", "result.json"], OK)[0].exit_code == 1
+
+
+def test_second_name_of_a_picture_gets_the_text_alone(old):
+    (old / "result.json").hardlink_to(old / "example.com.png")
+    result, _ = _invoke(["-f", "markdown", "-o", "result.json"], OK)
+    assert result.exit_code == 0, result.output
+    assert (old / "example.com.png").read_bytes() == b"old picture"
+    assert json.loads((old / "result.json").read_text())["markdown"]
+
+
+def test_device_is_written_and_not_replaced():
+    result, _ = _invoke(["-f", "markdown", "-o", "/dev/null"], OK)
+    assert result.exit_code == 0, result.output
+    assert not Path("/dev/null").is_file()
+
+
+@pytest.mark.parametrize(
+    ("url", "name"),
+    [
+        ("https://alice:Secret@example.com/", "example.com.png"),
+        ("http://example.com:8080/x", "example.com_8080.png"),
+        ("http://[::1]:8080/", "__1_8080.png"),
+        ("https://[bad", "screenshot.png"),
+    ],
+)
+def test_automatic_name_holds_only_the_site(url, name):
+    assert picture_name(url) == name
+
+
+def test_broken_address_still_gives_the_error_as_json(old):
+    """The scraper is real here. It refuses the address, and the name of a picture is not made from it."""
+    with patch("huginn.cli._get_browser", AsyncMock()):
+        result = runner.invoke(cli, ["scrape", "https://[bad", "-f", "markdown"])
+    assert result.exit_code == 1
+    assert json.loads(result.stdout)["metadata"]["error"]
+
+
+def test_metadata_is_no_answer_to_a_request_for_text():
+    assert _invoke(["-f", "metadata,markdown"], ScrapeData(metadata={"status_code": 200}))[0].exit_code == 1
+
+
+def test_new_file_never_loosens_the_rights_of_the_process(tmp_path, monkeypatch):
+    monkeypatch.setattr("os.umask", Mock(side_effect=AssertionError("it is shared with every thread")))
+    assert _invoke(["-f", "screenshot", "-o", str(tmp_path / "shot.png")], _shot())[0].exit_code == 0
