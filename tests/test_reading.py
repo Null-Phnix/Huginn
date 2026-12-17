@@ -204,7 +204,12 @@ class TestRequest:
         with pytest.raises(ValidationError):
             ScrapeRequest(url="https://x.example", **option)
 
-    @pytest.mark.parametrize("option", [{"max_chars": 500}, {"start_char": 9}, {"query": "cat"}, {"page_version": "v"}])
+    def test_limit_alone_leaves_other_formats_as_they_are(self):
+        """blackreach-mcp sends max_chars with every request."""
+        data = ScrapeData(html="<p>x</p>", metadata={"url": "u"})
+        assert _read_as_asked(ScrapeRequest(url="https://x.example", formats=["html"], max_chars=500), data) is data
+
+    @pytest.mark.parametrize("option", [{"start_char": 9}, {"query": "cat"}, {"page_version": "v"}])
     def test_reading_options_need_markdown(self, option):
         with pytest.raises(ValidationError, match="need the markdown format"):
             ScrapeRequest(url="https://x.example", formats=["html"], **option)

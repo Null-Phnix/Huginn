@@ -141,12 +141,13 @@ class TestRoute:
     async def test_true_is_not_a_number_of_pages(self, ask, value):
         await self._refused(ask, max_sources=value)
 
-    async def test_limit_below_the_given_pages_is_refused(self, ask):
-        await self._refused(ask, urls=[f"https://z.example/{n}" for n in range(3)], max_sources=2)
-
-    async def test_every_given_page_is_read(self, ask):
-        pages = [f"https://z{n}.example/z" for n in range(12)]
-        assert [s["url"] for s in (await ask(urls=pages))["sources"]] == pages
+    async def test_every_given_page_is_read_up_to_its_own_limit(self, ask):
+        """blackreach-mcp always sends max_sources, so it cannot be refused beside urls."""
+        pages = [f"https://z{n}.example/z" for n in range(21)]
+        answer = await ask(urls=pages[:20], max_sources=1)
+        assert [s["url"] for s in answer["sources"]] == pages[:20]
+        ask.asked["pages"].clear()
+        await self._refused(ask, urls=pages)
 
     async def test_broken_search_result_is_named_and_the_rest_is_read(self, ask):
         ask.asked["found"] = SearchResponse(

@@ -3241,14 +3241,15 @@ components:
             minItems: 1
           - type: 'null'
           title: Urls
-          description: Read each of these pages and do not search. max_sources is
-            not used.
+          description: Read each of these pages, at most 20, and do not search. max_sources
+            does not apply.
         max_sources:
           type: integer
           maximum: 10.0
           minimum: 1.0
           title: Max Sources
-          description: How many readable pages to return from a search.
+          description: How many readable pages to return from a search. Does not limit
+            urls.
           default: 5
         chars_per_source:
           type: integer

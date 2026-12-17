@@ -284,14 +284,17 @@ class ScrapeRequest(BaseModel):
 
     @property
     def reads_a_part(self) -> bool:
-        return bool(self.query or self.max_chars or self.start_char or self.page_version)
+        options = self.query or self.max_chars or self.start_char or self.page_version
+        return bool(options) and OutputFormat.MARKDOWN in self.formats
 
     @model_validator(mode="after")
     def _one_way_to_read(self) -> "ScrapeRequest":
         if self.query is not None and self.start_char:
             raise ValueError("Use start_char or query, not both")
-        if self.reads_a_part and OutputFormat.MARKDOWN not in self.formats:
-            raise ValueError("max_chars, start_char, page_version and query need the markdown format")
+        # max_chars alone is only a limit, and clients send it with every request.
+        asks_for_a_part = self.query or self.start_char or self.page_version
+        if asks_for_a_part and OutputFormat.MARKDOWN not in self.formats:
+            raise ValueError("start_char, page_version and query need the markdown format")
         return self
 
 
@@ -754,21 +757,15 @@ class EvidenceRequest(BaseModel):
         None,
         min_length=1,
         max_length=20,
-        description="Read each of these pages and do not search. max_sources is not used.",
+        description="Read each of these pages, at most 20, and do not search. max_sources does not apply.",
     )
     # Strict, because JSON true would otherwise count as 1.
     max_sources: int = Field(
-        5, ge=1, le=10, strict=True, description="How many readable pages to return from a search."
+        5, ge=1, le=10, strict=True, description="How many readable pages to return from a search. Does not limit urls."
     )
     chars_per_source: int = Field(2_500, ge=500, le=20_000)
     timeout_per_page: int = Field(20_000, ge=1_000, le=120_000, description="Milliseconds.")
     engine: Literal["auto", "bing", "brave", "duckduckgo"] = "auto"
-
-    @model_validator(mode="after")
-    def _no_limit_below_the_urls(self) -> "EvidenceRequest":
-        if self.urls and "max_sources" in self.model_fields_set and len(set(self.urls)) > self.max_sources:
-            raise ValueError("Every page in urls is read. Send fewer urls, or leave out max_sources")
-        return self
 
 
 class EvidenceSource(BaseModel):
