@@ -50,6 +50,7 @@ class FakeDaemon:
         self.errors: dict[str, tuple[str, str | None]] = {}
         self.listing = None
         self.list_gate: asyncio.Event | None = None
+        self.list_entered = asyncio.Event()
 
     def fail(self, payload: dict, error: str, detail: str | None = None):
         raise _response_error({"ok": False, "error": error, "detail": detail}, payload["cmd"])
@@ -65,6 +66,7 @@ class FakeDaemon:
             result = {"sid": SID, "daemon_instance_id": "a" * 32, "egress": _egress()}
             return {"ok": True, "sid": SID, "result": result}
         if cmd == "list_downloads" and self.list_gate:
+            self.list_entered.set()
             await self.list_gate.wait()
         if cmd == "list_downloads" and self.listing is not None:
             return {"ok": True, "sid": SID, "result": {"files": self.listing}}
@@ -432,7 +434,7 @@ async def test_a_first_piece_of_non_ascii_data_is_a_json_error(daemon, config):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("name", ["", ".", "..", "a/b", "a\0b", 7])
+@pytest.mark.parametrize("name", ["", ".", "..", "a/b", "a\0b", 7, "a" * 1025])
 async def test_a_file_list_with_an_impossible_name_is_refused(daemon, config, name):
     daemon.listing = [{"name": name, "size": 1, "complete": True}]
     async with _client(config) as client:
@@ -502,21 +504,27 @@ async def test_a_session_the_daemon_lost_is_forgotten(daemon, config, command):
 
 @pytest.mark.asyncio
 async def test_a_close_waits_for_a_download_list_in_flight(daemon, config):
-    daemon.list_gate = asyncio.Event()
-    daemon.list_gate.set()
     async with _client(config) as client:
         await _open(client, allow_downloads=True)
-        daemon.list_gate.clear()
+        daemon.list_entered = asyncio.Event()
+        daemon.list_gate = asyncio.Event()
         listing = asyncio.create_task(
             client.get(f"/v1/browser/sessions/{SID}/downloads", headers=AUTH)
         )
-        while daemon.calls[-1]["cmd"] != "list_downloads" or len(daemon.calls) < 3:
-            await asyncio.sleep(0.01)
-        closing = asyncio.create_task(client.delete(f"/v1/browser/sessions/{SID}", headers=AUTH))
-        await asyncio.sleep(0.1)
-        closed_before_list_ended = any(call["cmd"] == "close_session" for call in daemon.calls)
-        daemon.list_gate.set()
-        listed, closed = await listing, await closing
+        closing = None
+        try:
+            await asyncio.wait_for(daemon.list_entered.wait(), timeout=5)
+            closing = asyncio.create_task(
+                client.delete(f"/v1/browser/sessions/{SID}", headers=AUTH)
+            )
+            # The close is blocked on the session lock, so it can only wait here.
+            with pytest.raises(asyncio.TimeoutError):
+                await asyncio.wait_for(asyncio.shield(closing), timeout=0.2)
+            closed_before_list_ended = any(call["cmd"] == "close_session" for call in daemon.calls)
+        finally:
+            daemon.list_gate.set()
+        listed = await asyncio.wait_for(listing, timeout=5)
+        closed = await asyncio.wait_for(closing, timeout=5)
 
     assert not closed_before_list_ended
     assert listed.status_code == 200
@@ -584,6 +592,26 @@ async def test_a_session_closed_between_pieces_ends_the_body(daemon, config):
             await client.delete(f"/v1/browser/sessions/{SID}", headers=AUTH)
 
         bodies = await _stream_and_meddle(config, close)
+
+    assert bodies == [b"0123"]
+    offsets = [call["offset"] for call in daemon.calls if call["cmd"] == "get_download"]
+    assert offsets == [0]
+
+
+@pytest.mark.asyncio
+async def test_a_session_reopened_under_the_same_id_is_not_read_mid_stream(daemon, config):
+    daemon.files = {"f.bin": (b"0123456789", True)}
+    daemon.piece_bytes = 4
+    async with _client(config) as client:
+        await _open(client, allow_downloads=True)
+
+        async def reopen_with_other_bytes():
+            # The fake daemon gives every session the same id.
+            await client.delete(f"/v1/browser/sessions/{SID}", headers=AUTH)
+            await _open(client, allow_downloads=True)
+            daemon.files = {"f.bin": (b"abcdefghij", True)}
+
+        bodies = await _stream_and_meddle(config, reopen_with_other_bytes)
 
     assert bodies == [b"0123"]
     offsets = [call["offset"] for call in daemon.calls if call["cmd"] == "get_download"]

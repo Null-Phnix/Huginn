@@ -35,6 +35,7 @@ from ..models import (
 )
 from ..proxy import ProxyConfigurationError, ProxyEndpoint, ProxyUnavailable
 from ..session_downloads import (
+    MAX_NAME_CHARS,
     STARSEARCH_DOWNLOADS_VERSION,
     DownloadIncompleteError,
     PieceError,
@@ -951,16 +952,21 @@ def create_browser_sessions_router(config: HuginnConfig, verify_api_key) -> APIR
             }
 
     @contextlib.asynccontextmanager
-    async def owned_download_session(session_id: str, authorization: str | None):
+    async def owned_download_session(
+        session_id: str, authorization: str | None, first: dict[str, Any] | None = None
+    ):
         """Hold the session's lock while the caller reads its downloads.
 
         Yields the tracked session whose files this caller may read, after the
         expiry and runtime checks. A session another key opened, or one Huginn
         did not open, is reported as not found, so a caller cannot learn that
-        it exists.
+        it exists. With `first`, it must still be the session that sent the
+        first piece: one closed and opened again under the same id is another.
         """
         state = get_state()
         metadata = state.browser_sessions.get(session_id)
+        if first is not None and metadata is not first:
+            raise HTTPException(status_code=404, detail={"code": "session_not_found"})
         if not metadata or not hmac.compare_digest(
             metadata.get("owner", ""), _caller_key(authorization)
         ):
@@ -1053,7 +1059,7 @@ def create_browser_sessions_router(config: HuginnConfig, verify_api_key) -> APIR
     )
     async def get_download(
         session_id: str,
-        name: str = Query(..., min_length=1, max_length=1024),
+        name: str = Query(..., min_length=1, max_length=MAX_NAME_CHARS),
         auth=Depends(verify_api_key),
         authorization: str | None = Header(None),
     ):
@@ -1079,7 +1085,7 @@ def create_browser_sessions_router(config: HuginnConfig, verify_api_key) -> APIR
             yield first
             offset, done = len(first), is_last
             while not done:
-                async with owned_download_session(session_id, authorization):
+                async with owned_download_session(session_id, authorization, metadata):
                     chunk, _, done = await read_piece(session_id, name, offset, size)
                     _touch(metadata)
                 offset += len(chunk)
