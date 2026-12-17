@@ -234,7 +234,7 @@ class TestSearchEngineHealth:
 async def test_search_falls_back_to_independent_rendered_engine(monkeypatch):
     calls = []
 
-    async def fake_search(engine, query, limit, *, proxy=None):
+    async def fake_search(engine, query, limit, *, proxy=None, params=None):
         calls.append((engine, query, limit, proxy))
         if engine == "duckduckgo":
             raise TimeoutError("DuckDuckGo navigation timeout")
@@ -259,7 +259,7 @@ async def test_search_falls_back_to_independent_rendered_engine(monkeypatch):
 async def test_explicit_engine_never_substitutes_destination(monkeypatch):
     calls = []
 
-    async def fake_search(engine, query, limit, *, proxy=None):
+    async def fake_search(engine, query, limit, *, proxy=None, params=None):
         calls.append(engine)
         return []
 
@@ -279,7 +279,7 @@ async def test_configured_proxy_lease_reaches_serp_and_search_metadata(monkeypat
     lease = provider.acquire("search-proof")
     calls = []
 
-    async def fake_search(engine, query, limit, *, proxy=None):
+    async def fake_search(engine, query, limit, *, proxy=None, params=None):
         calls.append(proxy)
         return [
             {
@@ -324,7 +324,7 @@ async def test_search_proxy_failure_never_retries_direct(monkeypatch):
     lease = provider.acquire("search-proof")
     calls = []
 
-    async def fail(engine, query, limit, *, proxy=None):
+    async def fail(engine, query, limit, *, proxy=None, params=None):
         calls.append((engine, proxy))
         raise ConnectionError("ERR_PROXY_CONNECTION_FAILED")
 
@@ -348,7 +348,7 @@ async def test_result_scrapes_reuse_the_same_proxy_lease(monkeypatch):
     provider = StaticProxyProvider([endpoint])
     lease = provider.acquire("search-proof")
 
-    async def fake_search(engine, query, limit, *, proxy=None):
+    async def fake_search(engine, query, limit, *, proxy=None, params=None):
         return [
             {
                 "title": "Example",
@@ -527,7 +527,7 @@ class TestResultsFit:
 
 
 async def _search(monkeypatch, answers, **kwargs):
-    async def fake_search(engine, query, limit, *, proxy=None):
+    async def fake_search(engine, query, limit, *, proxy=None, params=None):
         return answers[engine]
 
     monkeypatch.setattr(starsearch_scrape, "search_web", fake_search)

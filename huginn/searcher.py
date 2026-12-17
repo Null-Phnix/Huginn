@@ -12,7 +12,7 @@ import logging
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from .browser import BrowserManager
 from .models import (
@@ -25,6 +25,7 @@ from .models import (
 )
 from .reading import content_words, fair_share
 from .scraper import Scraper
+from .search_filters import SearchFilters, filters_for
 from .utils import build_egress_metadata, proxy_failure_likely, scrape_failure
 
 logger = logging.getLogger(__name__)
@@ -78,14 +79,20 @@ class SearchEngineHealthRegistry:
         *,
         requested: str = "auto",
         fallback_chain: bool = True,
+        shortfalls: Optional[Mapping[str, int]] = None,
     ) -> Tuple[List[str], List[str]]:
-        """Return eligible engines in score order plus currently open engines."""
+        """Return eligible engines, best first, plus currently open engines.
+
+        *shortfalls* counts what each engine cannot do of this request. The
+        engine with the fewest goes first, and the health score settles a tie.
+        """
+        missing = shortfalls or {}
         now = time.monotonic()
         with self._lock:
             names = [requested] if requested != "auto" else list(STARSEARCH_ENGINE_NAMES)
             eligible = [name for name in names if self._states[name].circuit_open_until <= now]
             opened = [name for name in names if self._states[name].circuit_open_until > now]
-            eligible.sort(key=lambda name: self._score(self._states[name]), reverse=True)
+            eligible.sort(key=lambda name: (missing.get(name, 0), -self._score(self._states[name])))
             if requested == "auto" and not fallback_chain:
                 eligible = eligible[:1]
             return eligible, opened
@@ -237,9 +244,10 @@ class Searcher:
             query: Search query
             limit: Number of results to return
             scrape_formats: Formats for scraped results
-            tbs: Reserved search filter for schema compatibility
-            country: Reserved localization hint for schema compatibility
-            language: Reserved language hint for schema compatibility
+            tbs: Time range, such as ``week``, ``qdr:w`` or ``2026-01-01..2026-01-31``
+            country: Two-letter code of the country whose results come first
+            language: Language code, used together with a country
+                (``last_metadata`` names the filters the engine cannot keep to)
             engine: ``auto``, ``bing``, ``brave``, or ``duckduckgo``
             scrape_results: Whether to scrape result URLs (disable for fast search-only)
         """
@@ -250,9 +258,12 @@ class Searcher:
 
         from . import starsearch_scrape
 
+        wanted = SearchFilters(country=country, language=language, time_range=tbs)
+        filters = {name: filters_for(name, wanted) for name in STARSEARCH_ENGINE_NAMES}
         ordered, opened = self.health_registry.select(
             requested=engine,
             fallback_chain=self.fallback_chain,
+            shortfalls={name: len(plan.ignored) for name, plan in filters.items()},
         )
         attempts: List[SearchEngineAttempt] = [
             SearchEngineAttempt(
@@ -279,6 +290,7 @@ class Searcher:
                     query,
                     limit,
                     proxy=self.proxy,
+                    params=filters[name].params,
                 )
             except Exception as exc:
                 self._report_proxy_failure(exc)
@@ -344,8 +356,11 @@ class Searcher:
             found = (name, results)
             break
 
+        selected = (found or weak or (None,))[0]
         self.last_metadata = SearchMetadata(
-            selected_engine=(found or weak or (None,))[0],
+            selected_engine=selected,
+            applied_filters=filters[selected].applied if selected else [],
+            ignored_filters=filters[selected].ignored if selected else [],
             fallback_used=executed > 1 or bool(opened),
             low_relevance=found is None and weak is not None,
             attempts=attempts,

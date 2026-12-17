@@ -979,13 +979,15 @@ async def search_web(
     retries: int = 3,
     *,
     proxy: Optional[Dict[str, str]] = None,
+    params: Optional[Dict[str, str]] = None,
 ) -> List[Dict[str, Any]]:
     """Run one keyless, browser-rendered search engine through StarSearch.
 
     The engine URL is explicit and never substituted. Transport/navigation
     failures are raised after bounded retries so Huginn can distinguish an
     unhealthy engine from a valid empty result set and update its circuit.
-    A bot check is raised at once as SearchBlockedError.
+    A bot check is raised at once as SearchBlockedError. *params* are more
+    options for the engine's address, such as its time range.
     """
     config = STARSEARCH_SEARCH_ENGINES.get(engine)
     if config is None:
@@ -994,6 +996,8 @@ async def search_web(
     if not addr:
         raise RuntimeError("StarSearch TCP is not configured")
     url = config["url"].format(query=urllib.parse.quote_plus(query))
+    if params:
+        url += "&" + urllib.parse.urlencode(params)
     last_error: Optional[Exception] = None
     for attempt in range(retries):
         try:

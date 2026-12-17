@@ -535,9 +535,19 @@ class SearchOptions(BaseModel):
     """Search-specific options."""
 
     limit: int = 5
-    tbs: Optional[str] = None  # time range
-    country: Optional[str] = None
-    language: Optional[str] = None
+    tbs: Optional[str] = Field(
+        None,
+        description=(
+            "Time range: day, week, month, year, their Google forms such as qdr:w, or "
+            "2026-01-01..2026-01-31. metadata.ignored_filters says when the engine cannot keep to it."
+        ),
+    )
+    country: Optional[str] = Field(
+        None, description="Two-letter code of the country whose results come first, such as de."
+    )
+    language: Optional[str] = Field(
+        None, description="Language code, such as fr. Works only with a country where the engine offers it."
+    )
     engine: Literal["auto", "bing", "brave", "duckduckgo"] = Field(
         "auto",
         description=(
@@ -600,6 +610,14 @@ class SearchEngineHealth(BaseModel):
     last_error_code: Optional[str] = None
 
 
+class IgnoredSearchFilter(BaseModel):
+    """A filter the caller asked for that the results do not keep to, and why."""
+
+    name: Literal["country", "language", "time_range"]
+    value: str
+    reason: str
+
+
 class SearchMetadata(BaseModel):
     """Selection and health evidence for a StarSearch-rendered search."""
 
@@ -608,6 +626,12 @@ class SearchMetadata(BaseModel):
     fallback_used: bool = False
     low_relevance: bool = Field(
         False, description="No engine gave results that fit the question. These are the best there were."
+    )
+    applied_filters: List[Literal["country", "language", "time_range"]] = Field(
+        default_factory=list, description="Filters the selected engine was given."
+    )
+    ignored_filters: List[IgnoredSearchFilter] = Field(
+        default_factory=list, description="Filters the selected engine cannot keep to."
     )
     attempts: List[SearchEngineAttempt] = Field(default_factory=list)
     engines: Dict[str, SearchEngineHealth] = Field(default_factory=dict)

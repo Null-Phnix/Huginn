@@ -219,7 +219,7 @@ huginn config                   # Show current config
 |----------|--------|-------------|
 | `/health`, `/health/ready` | GET | Liveness/readiness and StarSearch capacity |
 | `/health/detailed`, `/v1/metrics` | GET | Authenticated egress, pool, and operation detail |
-| `/v1/search` | POST | Browser-rendered keyless search |
+| `/v1/search` | POST | Browser-rendered keyless search. `search_options` takes `country`, `language` and `tbs` (a time range). An engine that can keep to them goes first, and `metadata.ignored_filters` names each one the results do not keep to |
 | `/v1/search/engines` | GET | Live Bing/Brave health scores and circuit state |
 | `/v1/scrape` | POST | Scrape one URL with formats/actions/screenshot. `max_chars` and `start_char` read a long page in parts, and `page_version` from the last part makes sure the page is still the same; `query` returns only the passages that fit a question. PDFs are read as text. When Stack Exchange, PubMed or PMC refuses the browser, the text comes from the site's own free API and `metadata.official_source` names it |
 | `/v1/crawl` | POST | Start a durable crawl job |

@@ -5647,6 +5647,35 @@
         "type": "object",
         "title": "HTTPValidationError"
       },
+      "IgnoredSearchFilter": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "enum": [
+              "country",
+              "language",
+              "time_range"
+            ],
+            "title": "Name"
+          },
+          "value": {
+            "type": "string",
+            "title": "Value"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "value",
+          "reason"
+        ],
+        "title": "IgnoredSearchFilter",
+        "description": "A filter the caller asked for that the results do not keep to, and why."
+      },
       "JobStatus": {
         "type": "string",
         "enum": [
@@ -7134,6 +7163,27 @@
             "description": "No engine gave results that fit the question. These are the best there were.",
             "default": false
           },
+          "applied_filters": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "country",
+                "language",
+                "time_range"
+              ]
+            },
+            "type": "array",
+            "title": "Applied Filters",
+            "description": "Filters the selected engine was given."
+          },
+          "ignored_filters": {
+            "items": {
+              "$ref": "#/components/schemas/IgnoredSearchFilter"
+            },
+            "type": "array",
+            "title": "Ignored Filters",
+            "description": "Filters the selected engine cannot keep to."
+          },
           "attempts": {
             "items": {
               "$ref": "#/components/schemas/SearchEngineAttempt"
@@ -7169,7 +7219,8 @@
                 "type": "null"
               }
             ],
-            "title": "Tbs"
+            "title": "Tbs",
+            "description": "Time range: day, week, month, year, their Google forms such as qdr:w, or 2026-01-01..2026-01-31. metadata.ignored_filters says when the engine cannot keep to it."
           },
           "country": {
             "anyOf": [
@@ -7180,7 +7231,8 @@
                 "type": "null"
               }
             ],
-            "title": "Country"
+            "title": "Country",
+            "description": "Two-letter code of the country whose results come first, such as de."
           },
           "language": {
             "anyOf": [
@@ -7191,7 +7243,8 @@
                 "type": "null"
               }
             ],
-            "title": "Language"
+            "title": "Language",
+            "description": "Language code, such as fr. Works only with a country where the engine offers it."
           },
           "engine": {
             "type": "string",
