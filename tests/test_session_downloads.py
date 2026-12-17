@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import urllib.parse
@@ -45,18 +46,28 @@ class FakeDaemon:
         self.knows_downloads = True
         self.tamper = None
         self.calls: list[dict] = []
+        # A command name mapped to (error, detail) the daemon answers it with.
+        self.errors: dict[str, tuple[str, str | None]] = {}
+        self.listing = None
+        self.list_gate: asyncio.Event | None = None
 
-    def fail(self, payload: dict, error: str):
-        raise _response_error({"ok": False, "error": error}, payload["cmd"])
+    def fail(self, payload: dict, error: str, detail: str | None = None):
+        raise _response_error({"ok": False, "error": error, "detail": detail}, payload["cmd"])
 
     async def __call__(self, payload: dict, timeout: float = 30.0) -> dict:
         self.calls.append(payload)
         cmd = payload["cmd"]
         if cmd in {"list_downloads", "get_download"} and not self.knows_downloads:
             self.fail(payload, f"ParseError: unknown variant `{cmd}`, expected one of `status`")
+        if cmd in self.errors:
+            self.fail(payload, *self.errors[cmd])
         if cmd == "new_session":
             result = {"sid": SID, "daemon_instance_id": "a" * 32, "egress": _egress()}
             return {"ok": True, "sid": SID, "result": result}
+        if cmd == "list_downloads" and self.list_gate:
+            await self.list_gate.wait()
+        if cmd == "list_downloads" and self.listing is not None:
+            return {"ok": True, "sid": SID, "result": {"files": self.listing}}
         if cmd == "list_downloads":
             files = [
                 {"name": name, "size": len(body), "complete": complete}
@@ -76,7 +87,11 @@ class FakeDaemon:
                 },
             }
         if cmd == "navigate" and payload["url"].endswith(".zip"):
-            self.fail(payload, f"DownloadRefused: {payload['url']} is a download")
+            self.fail(
+                payload,
+                "DownloadRefused",
+                f"{payload['url']} is a download and this session may not download",
+            )
         if cmd == "close_session":
             return {"ok": True, "sid": SID, "result": {"closed": True, "warnings": []}}
         return {"ok": True, "sid": SID, "result": {"url": payload.get("url")}}
@@ -84,7 +99,7 @@ class FakeDaemon:
     def piece(self, payload: dict) -> dict:
         name, offset = payload["name"], payload["offset"]
         if name not in self.files:
-            self.fail(payload, "DownloadNotFound: no such file")
+            self.fail(payload, "DownloadNotFound", "no such file")
         body, complete = self.files[name]
         data = body[offset : offset + self.piece_bytes]
         piece = {
@@ -380,3 +395,196 @@ def test_a_piece_larger_than_starsearch_sends_is_refused():
     piece = _piece(size=PIECE_BYTES + 2, data=data, last=False)
     with pytest.raises(PieceError, match="past the file"):
         checked_piece(piece, name="f", offset=0, size=None)
+
+
+@pytest.mark.parametrize(
+    "piece",
+    [
+        _piece(offset=False),  # equal to 0, and not an offset
+        _piece(offset=0.0),
+        _piece(complete=None),  # only false means unfinished
+        _piece(complete="false"),
+        _piece(data="é"),  # non-ASCII: base64 raises ValueError, not binascii.Error
+    ],
+)
+def test_a_piece_field_of_the_wrong_type_is_refused(piece):
+    with pytest.raises(PieceError) as raised:
+        checked_piece(piece, name="f", offset=0, size=None)
+    assert type(raised.value) is PieceError
+
+
+def test_a_later_piece_at_offset_true_is_refused():
+    piece = _piece(offset=True, size=5, data=base64.b64encode(b"b").decode())
+    with pytest.raises(PieceError):
+        checked_piece(piece, name="f", offset=1, size=5)
+
+
+@pytest.mark.asyncio
+async def test_a_first_piece_of_non_ascii_data_is_a_json_error(daemon, config):
+    daemon.files = {"f.bin": (b"abcd", True)}
+    daemon.tamper = lambda offset, piece: {**piece, "data": "é"}
+    async with _client(config) as client:
+        await _open(client, allow_downloads=True)
+        response = await client.get(_file_url("f.bin"), headers=AUTH)
+
+    assert response.status_code == 502
+    assert response.json()["detail"]["code"] == "invalid_daemon_response"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["", ".", "..", "a/b", "a\0b", 7])
+async def test_a_file_list_with_an_impossible_name_is_refused(daemon, config, name):
+    daemon.listing = [{"name": name, "size": 1, "complete": True}]
+    async with _client(config) as client:
+        opened = await client.post(
+            "/v1/browser/sessions", json={"allow_downloads": True}, headers=AUTH
+        )
+        daemon.listing = None
+        await _open(client, allow_downloads=True)
+        daemon.listing = [{"name": name, "size": 1, "complete": True}]
+        listed = await client.get(f"/v1/browser/sessions/{SID}/downloads", headers=AUTH)
+
+    assert opened.status_code == 502
+    assert opened.json()["detail"]["code"] == "browser_session_create_failed"
+    assert listed.status_code == 502
+    assert listed.json()["detail"]["code"] == "invalid_daemon_response"
+
+
+@pytest.mark.asyncio
+async def test_a_refused_download_named_like_an_error_keeps_the_session(daemon, config):
+    async with _client(config) as client:
+        await _open(client)
+        refused = await client.post(
+            f"/v1/browser/sessions/{SID}/commands",
+            json={"command": "navigate", "url": "https://example.com/SessionNotFound.zip"},
+            headers=AUTH,
+        )
+        after = await client.post(
+            f"/v1/browser/sessions/{SID}/commands",
+            json={"command": "navigate", "url": "https://example.com/"},
+            headers=AUTH,
+        )
+
+    assert refused.status_code == 403
+    assert after.status_code == 200
+    assert SID in get_state().browser_sessions
+
+
+@pytest.mark.asyncio
+async def test_a_file_name_that_reads_like_a_category_does_not_choose_the_error(daemon, config):
+    daemon.errors["get_download"] = ("DownloadReadFailed", "CapabilityDenied.txt: I/O error")
+    async with _client(config) as client:
+        await _open(client, allow_downloads=True)
+        response = await client.get(_file_url("CapabilityDenied.txt"), headers=AUTH)
+
+    assert response.status_code == 502
+    assert response.json()["detail"]["code"] == "browser_download_failed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["list_downloads", "get_download"])
+async def test_a_session_the_daemon_lost_is_forgotten(daemon, config, command):
+    daemon.files = {"f.bin": (b"abcd", True)}
+    async with _client(config) as client:
+        await _open(client, allow_downloads=True)
+        daemon.errors[command] = ("SessionNotFound", None)
+        if command == "list_downloads":
+            response = await client.get(f"/v1/browser/sessions/{SID}/downloads", headers=AUTH)
+        else:
+            response = await client.get(_file_url("f.bin"), headers=AUTH)
+
+    assert response.status_code == 404
+    assert response.json()["detail"]["code"] == "session_not_found"
+    assert response.json()["detail"]["retryable"] is False
+    assert SID not in get_state().browser_sessions
+    assert SID not in get_state().browser_session_locks
+
+
+@pytest.mark.asyncio
+async def test_a_close_waits_for_a_download_list_in_flight(daemon, config):
+    daemon.list_gate = asyncio.Event()
+    daemon.list_gate.set()
+    async with _client(config) as client:
+        await _open(client, allow_downloads=True)
+        daemon.list_gate.clear()
+        listing = asyncio.create_task(
+            client.get(f"/v1/browser/sessions/{SID}/downloads", headers=AUTH)
+        )
+        while daemon.calls[-1]["cmd"] != "list_downloads" or len(daemon.calls) < 3:
+            await asyncio.sleep(0.01)
+        closing = asyncio.create_task(client.delete(f"/v1/browser/sessions/{SID}", headers=AUTH))
+        await asyncio.sleep(0.1)
+        closed_before_list_ended = any(call["cmd"] == "close_session" for call in daemon.calls)
+        daemon.list_gate.set()
+        listed, closed = await listing, await closing
+
+    assert not closed_before_list_ended
+    assert listed.status_code == 200
+    assert closed.json()["status"] == "closed"
+
+
+async def _stream_and_meddle(config: HuginnConfig, meddle) -> list[bytes]:
+    """Fetch f.bin through the ASGI app, calling `meddle()` after the first piece is sent."""
+    app = create_app(config)
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": f"/v1/browser/sessions/{SID}/downloads/file",
+        "raw_path": f"/v1/browser/sessions/{SID}/downloads/file".encode(),
+        "query_string": b"name=f.bin",
+        "headers": [(b"authorization", f"Bearer {KEY}".encode()), (b"host", b"test")],
+        "client": ("127.0.0.1", 1),
+        "server": ("test", 80),
+    }
+    bodies: list[bytes] = []
+
+    async def receive():
+        await asyncio.sleep(3600)
+
+    async def send(message):
+        if message["type"] == "http.response.body" and message.get("body"):
+            bodies.append(message["body"])
+            if len(bodies) == 1:
+                await meddle()
+
+    with pytest.raises(RuntimeError, match="response already started"):
+        await app(scope, receive, send)
+    return bodies
+
+
+@pytest.mark.asyncio
+async def test_a_session_that_expires_between_pieces_ends_the_body(daemon, config):
+    daemon.files = {"f.bin": (b"0123456789", True)}
+    daemon.piece_bytes = 4
+    async with _client(config) as client:
+        await _open(client, allow_downloads=True)
+
+    async def expire():
+        get_state().browser_sessions[SID]["expires_at"] = 0
+
+    bodies = await _stream_and_meddle(config, expire)
+
+    assert bodies == [b"0123"]
+    offsets = [call["offset"] for call in daemon.calls if call["cmd"] == "get_download"]
+    assert offsets == [0]
+    assert daemon.calls[-1]["cmd"] == "close_session"
+
+
+@pytest.mark.asyncio
+async def test_a_session_closed_between_pieces_ends_the_body(daemon, config):
+    daemon.files = {"f.bin": (b"0123456789", True)}
+    daemon.piece_bytes = 4
+    async with _client(config) as client:
+        await _open(client, allow_downloads=True)
+
+        async def close():
+            await client.delete(f"/v1/browser/sessions/{SID}", headers=AUTH)
+
+        bodies = await _stream_and_meddle(config, close)
+
+    assert bodies == [b"0123"]
+    offsets = [call["offset"] for call in daemon.calls if call["cmd"] == "get_download"]
+    assert offsets == [0]

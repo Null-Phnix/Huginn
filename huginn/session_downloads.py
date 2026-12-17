@@ -13,7 +13,6 @@ sent in a header after encoding.
 from __future__ import annotations
 
 import base64
-import binascii
 import re
 import urllib.parse
 from typing import Any
@@ -36,14 +35,37 @@ class DownloadIncompleteError(PieceError):
     """The browser is still writing the file."""
 
 
+# `_response_error` in starsearch_scrape writes "StarSearch <cmd> failed: <Category>[: detail]".
+_DAEMON_CATEGORY = re.compile(r"StarSearch \S+ failed: ([A-Za-z]+)(?::|$)")
+
+
+def daemon_category(error: Exception) -> str | None:
+    """The daemon's error category, read from the start of its message only.
+
+    The detail after it can hold a URL or a file name from a page, so it is
+    never searched. None when the error did not come from the daemon.
+    """
+    match = _DAEMON_CATEGORY.match(str(error))
+    return match.group(1) if match else None
+
+
 def is_unknown_command(error: Exception) -> bool:
     """True when the daemon did not know the command: it is older than downloads.
 
     An older daemon fails to parse the command and answers
     ``ParseError: unknown variant `list_downloads```.
     """
-    message = str(error)
-    return "ParseError" in message and "unknown variant" in message
+    return daemon_category(error) == "ParseError" and "unknown variant" in str(error)
+
+
+def is_file_name(name: object) -> bool:
+    """True when `name` can be one plain file name in a download folder."""
+    return (
+        isinstance(name, str)
+        and name not in {"", ".", ".."}
+        and "/" not in name
+        and "\0" not in name
+    )
 
 
 def checked_name(name: str) -> str:
@@ -52,7 +74,7 @@ def checked_name(name: str) -> str:
     StarSearch checks the name again; this only refuses what can never be a
     file there, before a browser is asked.
     """
-    if not name or name in {".", ".."} or "/" in name or "\0" in name:
+    if not is_file_name(name):
         raise ValueError("name must be one file name from the session's download list")
     return name
 
@@ -66,7 +88,7 @@ def checked_files(result: Any) -> list[dict[str, Any]]:
     for entry in files:
         if (
             not isinstance(entry, dict)
-            or not isinstance(entry.get("name"), str)
+            or not is_file_name(entry.get("name"))
             or type(entry.get("size")) is not int
             or entry["size"] < 0
             or not isinstance(entry.get("complete"), bool)
@@ -88,7 +110,8 @@ def checked_piece(piece: Any, *, name: str, offset: int, size: int | None) -> tu
     """
     if not isinstance(piece, dict):
         raise PieceError("StarSearch get_download returned no piece")
-    if piece.get("name") != name or piece.get("offset") != offset:
+    # `type(...) is int`: False and 0.0 are equal to 0, and True to 1.
+    if piece.get("name") != name or type(piece.get("offset")) is not int or piece["offset"] != offset:
         raise PieceError(
             f"asked for {name!r} at offset {offset}, "
             f"got {piece.get('name')!r} at offset {piece.get('offset')!r}"
@@ -98,14 +121,17 @@ def checked_piece(piece: Any, *, name: str, offset: int, size: int | None) -> tu
         raise PieceError("the piece has no valid file size")
     if size is not None and piece_size != size:
         raise PieceError(f"the file changed size while it was read: {size} then {piece_size}")
-    if piece.get("complete") is not True:
+    complete = piece.get("complete")
+    if complete is False:
         raise DownloadIncompleteError("the file is still downloading")
+    if complete is not True:
+        raise PieceError(f"the piece says complete={complete!r}, which is not true or false")
     data = piece.get("data")
     if not isinstance(data, str):
         raise PieceError("the piece has no data")
     try:
         chunk = base64.b64decode(data, validate=True)
-    except binascii.Error as exc:
+    except ValueError as exc:  # binascii.Error, and ValueError for non-ASCII text
         raise PieceError(f"the piece is not valid base64: {exc}") from exc
     end = offset + len(chunk)
     if len(chunk) > PIECE_BYTES or end > piece_size:
