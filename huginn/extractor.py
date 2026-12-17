@@ -29,6 +29,7 @@ from .browser import BrowserManager
 from .models import OutputFormat
 from .scraper import Scraper
 from .utils import scrape_failure
+from .web_address import own_words, shown
 
 logger = logging.getLogger(__name__)
 
@@ -120,8 +121,8 @@ class Extractor:
 
         for i, result in enumerate(results):
             if isinstance(result, Exception):
-                logger.error("Failed to scrape %s: %s", urls[i], result)
-                scrape_errors[urls[i]] = str(result) or type(result).__name__
+                logger.error("Failed to scrape %s: %s", shown(urls[i]), own_words(result))
+                scrape_errors[urls[i]] = own_words(result)
                 continue
             failure = scrape_failure(result)
             if failure:
@@ -390,10 +391,10 @@ class Extractor:
                     return result
 
             except Exception as e:
-                logger.warning("Extraction attempt %d failed: %s", attempt, e)
-                last_error = str(e) or type(e).__name__
+                last_error = own_words(e)
+                logger.warning("Extraction attempt %d failed: %s", attempt, last_error)
                 if self.mental_model:
-                    beliefs[f"attempt_{attempt}_error"] = str(e)[:200]
+                    beliefs[f"attempt_{attempt}_error"] = last_error[:200]
 
         # Return best result even if below threshold. If no attempt got an
         # answer at all, carry the last exception so callers can report *why*

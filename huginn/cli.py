@@ -228,8 +228,13 @@ async def _do_scrape(url: str, fmt: str, out: str, outfmt: str = "json"):
                 error = own_words(exc) if browser else str(exc) or type(exc).__name__
                 data = ScrapeData(metadata={"url": without_credentials(url), "error": error})
 
+        error = (data.metadata or {}).get("error")
+        wants_picture = OutputFormat.SCREENSHOT in formats
+        if wants_picture and _is_picture(out) and not data.screenshot and not error:
+            error = "The page gave no picture"
+        if error:
+            data.screenshot = None  # A failure must not take the place of an older picture.
         # If screenshot was requested and we have one, write it separately
-        png_path = None
         if data.screenshot:
             png_path = out if _is_picture(out) else None
             if not png_path and OutputFormat.SCREENSHOT in formats:
@@ -239,14 +244,13 @@ async def _do_scrape(url: str, fmt: str, out: str, outfmt: str = "json"):
             if png_path:
                 import base64
                 Path(png_path).write_bytes(base64.b64decode(data.screenshot))
-                console.print(f"[green]Wrote screenshot {Path(png_path).resolve()}[/green]")
+                # Standard output belongs to the result, which a program may read.
+                err_console.print(f"[green]Wrote screenshot {Path(png_path).resolve()}[/green]")
                 data.screenshot = None  # Remove from JSON output since it's on disk
 
-        error = (data.metadata or {}).get("error")
-        # A failure is no picture, so it must not take the place of one.
-        if not (error and _is_picture(out)):
-            # The picture was just written to that file. The rest goes to the terminal.
-            _write_output(data.model_dump(exclude_none=True), "" if png_path == out else out, outfmt)
+        # A file for a picture never gets text. The result goes to standard output then.
+        keep_out = _is_picture(out) and (wants_picture or error)
+        _write_output(data.model_dump(exclude_none=True), "" if keep_out else out, outfmt)
         if error:
             err_console.print(f"[red]Error: {error}[/red]")
             return 1

@@ -196,11 +196,12 @@ async def _run_reader(body: bytes, timeout: float) -> dict[str, Any]:
     except ValueError:
         found = None
     if isinstance(found, dict):
-        links = found.get("links")
-        if isinstance(found.get("error"), str):
+        links, error = found.get("links"), found.get("error")
+        if isinstance(error, str) and error:
             return found
         if (
-            isinstance(found.get("title"), str)
+            "error" not in found
+            and isinstance(found.get("title"), str)
             and isinstance(links, list)
             and all(isinstance(link, str) for link in links)
         ):

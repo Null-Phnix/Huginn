@@ -1,12 +1,17 @@
 """Addresses are taken apart in one place, and an error never repeats a secret in one."""
 
 import logging
+from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 from bs4 import BeautifulSoup
 
 from huginn import official, starsearch_scrape
+from huginn.circuit_breaker import CircuitBreaker
+from huginn.models import ScrapeData
 from huginn.page_content import absolute_link, page_base_url
+from huginn.scraper import Scraper
 from huginn.starsearch_scrape import StarSearchEmptyPageError, StarSearchProtocolError
 from huginn.web_address import (
     has_default_port,
@@ -58,6 +63,8 @@ def test_unusable_addresses(address):
         ("..", "https://a.example/files//"),
         (".", "https://a.example/files//v2/"),
         ("/api//x", "https://a.example/api//x"),
+        ("?", "https://a.example/files//v2/report"),
+        ("?#part", "https://a.example/files//v2/report#part"),
         ("?b=2", "https://a.example/files//v2/report?b=2"),
         ("#part", "https://a.example/files//v2/report?a=1#part"),
         ("//b.example//x", "https://b.example//x"),
@@ -101,6 +108,8 @@ def test_default_port_may_be_written_out(url):
         ("https://alice:Secret@a.example/files/a://release@v2/r", "https://a.example/files/a://release@v2/r"),
         ("https://a.example//alice@x", "https://a.example//alice@x"),
         ("https://ali\nce:Secret@a.example/r", "https://a.example/r"),
+        ("https://al\nice:Secret@a.example/x//alice:Secret@a.example?b=1", "https://a.example/x//alice:Secret@a.example?b=1"),
+        ("/\n/alice:Secret@a.example/r", "an address that is not a usable web address"),
     ],
 )
 def test_only_the_user_name_and_password_are_taken_out(address, expected):
@@ -118,6 +127,8 @@ def test_text_of_a_library_is_not_repeated():
 
     assert own_words(LibraryError(SIGNED)) == "library raised LibraryError"
     assert own_words(OSError(SIGNED)) == "OSError"
+    refused = httpx.HTTPStatusError(SIGNED, request=httpx.Request("GET", SIGNED), response=httpx.Response(401))
+    assert own_words(refused) == "httpx raised HTTPStatusError (HTTP 401)"
     assert own_words(RuntimeError("too busy")) == "too busy"
     assert own_words(official.OfficialSourceError("no text")) == "no text"
 
@@ -166,3 +177,31 @@ async def test_malformed_status_is_not_repeated(daemon, caplog):  # noqa: F811
     with caplog.at_level(logging.WARNING):
         await starsearch_scrape.scrape(REQUESTED, retries=1)
     assert "HTTP status" in caplog.text and "Secret" not in caplog.text
+
+
+@pytest.mark.parametrize("ask", [lambda: official._get("https://a.example/", {"q": "Secret"}), None])
+async def test_log_of_a_request_has_no_query(monkeypatch, caplog, ask):
+    """httpx writes every address at INFO, and the server logs at INFO."""
+    real = httpx.AsyncClient
+    transport = httpx.MockTransport(lambda request: httpx.Response(200))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **options: real(**{**options, "transport": transport}))
+    with caplog.at_level(logging.INFO, logger="httpx"):
+        if ask:
+            await ask()
+        else:
+            async with httpx.AsyncClient() as client:
+                await client.head(SIGNED)
+    assert "HTTP Request" in caplog.text and "Secret" not in caplog.text
+
+
+@pytest.mark.parametrize("outcome", [OSError(SIGNED), ScrapeData(markdown="", metadata={"blocked_by": "cloudflare", "status_code": 403})])
+async def test_log_of_a_scrape_has_no_secret(monkeypatch, caplog, outcome):
+    monkeypatch.setenv("HUGINN_STARSEARCH_TCP", "127.0.0.1:1")
+    answer = {"side_effect": outcome} if isinstance(outcome, Exception) else {"return_value": outcome}
+    monkeypatch.setattr("huginn.starsearch_scrape.scrape", AsyncMock(**answer))
+    browser = MagicMock(backend="playwright", allow_playwright_fallback=True, allow_private_network=True)
+    browser.new_context = AsyncMock(side_effect=OSError(SIGNED))
+    with caplog.at_level(logging.DEBUG, logger="huginn"):
+        await Scraper(browser, CircuitBreaker()).scrape(SIGNED, max_retries=0, render_mode="full")
+    assert "https://files.example/a//b@v2/report" in caplog.text
+    assert "Secret" not in caplog.text

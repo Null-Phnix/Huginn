@@ -134,4 +134,19 @@ def test_picture_is_not_replaced_by_its_own_metadata(tmp_path, name):
     result, _ = _invoke(["-f", "screenshot", "-o", str(tmp_path / name)], data)
     assert result.exit_code == 0, result.output
     assert (tmp_path / name).read_bytes() == b"new picture"
-    assert '"status_code": 200' in result.output
+    assert json.loads(result.stdout)["metadata"] == {"status_code": 200}
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        ScrapeData(screenshot="bmV3", metadata={"status_code": 403, "error": "a bot check"}),
+        ScrapeData(metadata={"status_code": 200}),
+    ],
+)
+def test_old_picture_stays_when_there_is_no_good_new_one(tmp_path, data):
+    picture = tmp_path / "shot.png"
+    picture.write_bytes(b"old picture")
+    result, _ = _invoke(["-f", "screenshot", "-o", str(picture)], data)
+    assert (result.exit_code, picture.read_bytes()) == (1, b"old picture")
+    assert json.loads(result.stdout)["metadata"] == data.metadata

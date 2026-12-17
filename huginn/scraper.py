@@ -34,7 +34,7 @@ from .pdf import extract_pdf_text
 from .selector_memory import SelectorMemory, get_selector_memory
 from .starsearch_scrape import StarSearchEmptyPageError, is_noise_class
 from .utils import scrape_failure
-from .web_address import shown, web_parts, without_credentials
+from .web_address import own_words, shown, web_parts, without_credentials
 
 logger = logging.getLogger(__name__)
 
@@ -459,11 +459,11 @@ class Scraper:
         # 1. Rate limit: acquire token (waits if bucket empty)
         wait_time = await rl.acquire_or_wait(domain)
         if wait_time > 1.0:
-            logger.info(f"Rate-limited on {domain}, waited {wait_time:.1f}s before scraping {url}")
+            logger.info(f"Rate-limited on {domain}, waited {wait_time:.1f}s before scraping {shown(url)}")
 
         # 2. Circuit breaker check
         if cb.is_open(domain):
-            logger.debug(f"Circuit open for {domain}, returning fast-fail for {url}")
+            logger.debug(f"Circuit open for {domain}, returning fast-fail for {shown(url)}")
             return ScrapeData(
                 metadata={
                     "url": url,
@@ -668,7 +668,7 @@ class Scraper:
                             return await self._postprocess_result(
                                 url, page, remove_base64_images, change_tracking, backend="official_api"
                             )
-                    logger.info(f"Scraped {url} via StarSearch (anti-detect)")
+                    logger.info(f"Scraped {shown(url)} via StarSearch (anti-detect)")
                     return await self._postprocess_result(
                         url, ss, remove_base64_images, change_tracking, backend="starsearch"
                     )
@@ -707,7 +707,7 @@ class Scraper:
                 if str(e) == "StarSearch TCP is not configured":
                     logger.warning("StarSearch is not configured (set HUGINN_STARSEARCH_TCP); using Playwright")
                 else:
-                    logger.warning(f"StarSearch scrape failed for {url}: {e}, falling back to Playwright")
+                    logger.warning(f"StarSearch scrape failed for {shown(url)}: {own_words(e)}, falling back to Playwright")
 
         if mode != RenderMode.LIGHT and starsearch_enforced:
             raise RuntimeError("StarSearch production path could not serve the request")
@@ -744,11 +744,11 @@ class Scraper:
                         )
                     elif not result.markdown:
                         # Empty result — fall through to full browser
-                        logger.info(f"Lightweight scrape returned empty for {url}, falling back to full browser")
+                        logger.info(f"Lightweight scrape returned empty for {shown(url)}, falling back to full browser")
                     else:
                         logger.info(f"Lightweight scrape returned thin content ({len(result.markdown)} chars), falling back to full browser")
             except Exception as e:
-                logger.warning(f"Lightweight scrape failed for {url}: {e}, falling back to full browser")
+                logger.warning(f"Lightweight scrape failed for {shown(url)}: {own_words(e)}, falling back to full browser")
         # Fall through to full browser rendering for unsupported StarSearch
         # options, explicit full mode without StarSearch, or failed light mode.
 
@@ -835,7 +835,7 @@ class Scraper:
                         pass
 
                     if url.lower().endswith(".pdf") or "application/pdf" in content_type:
-                        logger.info(f"PDF detected for {url}, using PDF extractor")
+                        logger.info(f"PDF detected for {shown(url)}, using PDF extractor")
                         # Download PDF bytes via persistent client
                         pdf_client = self._get_http_client()
                         pdf_resp = await pdf_client.get(url)
@@ -851,7 +851,7 @@ class Scraper:
                                 },
                             )
                 except Exception as e:
-                    logger.warning(f"PDF extraction attempt failed for {url}: {e}")
+                    logger.warning(f"PDF extraction attempt failed for {shown(url)}: {own_words(e)}")
                     # Fall through to normal HTML extraction
 
                 # Smart wait: selector, networkIdle, domContentLoaded, or timeout
@@ -916,7 +916,7 @@ class Scraper:
             except asyncio.TimeoutError as e:
                 error_type, status = classify_error(e)
                 last_error = e
-                logger.warning(f"Scrape attempt {attempt + 1}/{max_retries + 1} failed for {url}: {error_type} ({status})")
+                logger.warning(f"Scrape attempt {attempt + 1}/{max_retries + 1} failed for {shown(url)}: {error_type} ({status})")
                 if attempt < max_retries:
                     backoff = RETRY_BACKOFFS[min(attempt, len(RETRY_BACKOFFS) - 1)]
                     # Rotate proxy if pool available
@@ -931,7 +931,7 @@ class Scraper:
             except Exception as e:
                 error_type, status = classify_error(e)
                 last_error = e
-                logger.warning(f"Scrape attempt {attempt + 1}/{max_retries + 1} failed for {url}: {error_type} ({status})")
+                logger.warning(f"Scrape attempt {attempt + 1}/{max_retries + 1} failed for {shown(url)}: {error_type} ({status})")
                 # Don't retry captcha, paywall, or client errors
                 if error_type in ("captcha", "paywall", "client_error"):
                     resolved_status = self.browser.last_status_code if self.browser.last_status_code else status

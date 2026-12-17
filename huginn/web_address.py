@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+import re
 from typing import Any, Optional
 from urllib.parse import SplitResult, unquote, urlsplit, urlunsplit
 
@@ -78,7 +79,8 @@ def resolve(link: str, base: str) -> str:
         return link  # Nothing to start from.
     path, query = to.path, to.query
     if not path:
-        path, query = at.path, query or at.query
+        # "?" with nothing after it asks for the page without its query.
+        path, query = at.path, query if "?" in link.partition("#")[0] else at.query
     elif path.startswith("/"):
         path = _without_dots(path)
     else:
@@ -96,10 +98,12 @@ def without_credentials(address: str) -> str:
         return shown(address)
     if "@" not in netloc:
         return address
-    # The first place where it stands is the authority. Nothing else is touched.
-    cleaned = address.replace(f"//{netloc}", f"//{netloc.rpartition('@')[2]}", 1)
-    # A line break inside it is not in netloc, so then nothing was replaced.
-    return cleaned if cleaned != address else shown(address)
+    # The authority stands between the first "//" and the path. Nothing else is touched.
+    before, mark, rest = address.partition("//")
+    end = re.search(r"[/?#]|$", rest).start()
+    cleaned = before + mark + rest[:end].rpartition("@")[2] + rest[end:]
+    # A line break inside the "//" would hide the place.
+    return shown(address) if "@" in urlsplit(cleaned).netloc else cleaned
 
 
 def shown(address: Any) -> str:
@@ -114,10 +118,15 @@ def shown(address: Any) -> str:
 
 
 def own_words(exc: BaseException) -> str:
-    """What an error says, when Huginn wrote it. A library's text can quote a whole address."""
+    """What an error says, when Huginn wrote it. A library's text can quote a whole address.
+
+    The HTTP status of a library's error is kept, because it says what to do.
+    """
     kind = type(exc)
     library = kind.__module__.partition(".")[0]
     # Huginn raises these two with words of its own.
     if library == "huginn" or kind in (ValueError, RuntimeError):
         return str(exc) or kind.__name__
-    return kind.__name__ if library == "builtins" else f"{library} raised {kind.__name__}"
+    said = kind.__name__ if library == "builtins" else f"{library} raised {kind.__name__}"
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    return f"{said} (HTTP {status})" if type(status) is int else said

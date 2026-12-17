@@ -9,6 +9,7 @@ actual cause only reached the server log.
 
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 
 from huginn import tasks
@@ -47,6 +48,22 @@ class TestExtractorSurfacesErrors:
         extractor._call_llm = AsyncMock(side_effect=TimeoutError())
         result = await extractor.extract(urls=["https://shop.example/w"], prompt="title")
         assert result["error"].endswith("Last error: TimeoutError")
+
+    async def test_secret_in_the_error_of_a_library_is_not_repeated(self, caplog):
+        refused = httpx.HTTPStatusError(
+            "refused https://llm.example/?key=Secret",
+            request=httpx.Request("POST", "https://llm.example/?key=Secret"),
+            response=httpx.Response(401),
+        )
+        extractor = _extractor_with_page()
+        extractor._call_llm = AsyncMock(side_effect=refused)
+        result = await extractor.extract(urls=["https://shop.example/w"], prompt="title")
+        assert result["error"].endswith("Last error: httpx raised HTTPStatusError (HTTP 401)")
+
+        extractor.scraper.scrape.side_effect = refused
+        unread = await extractor.extract(urls=["https://shop.example/w?key=Secret"], prompt="title")
+        assert "HTTP 401" in unread["sources"][0]["error"]
+        assert "Secret" not in str(result) + str(unread["sources"][0]["error"]) + caplog.text
 
     async def test_llm_answer_with_low_confidence_is_not_an_error(self):
         extractor = _extractor_with_page()

@@ -144,7 +144,7 @@ class TestReaderProcess:
         results = await asyncio.gather(*(fetch_pdf(f"{site}/r.pdf", allow_private=True) for _ in range(6)))
         assert [pdf.markdown for _, pdf in results] == ["## Page 1\n\nAlpha"] * 6
 
-    @pytest.mark.parametrize("program", ["", "print('[]')", "print('[\"error\"]')", "print('{\"title\": \"\", \"links\": [1], \"pages\": [\"x\"]}')", "print('{}')", "print('{\"pages\": [\"x\"]}')"])
+    @pytest.mark.parametrize("program", ["", "print('[]')", "print('[\"error\"]')", "print('{\"title\": \"\", \"links\": [1], \"pages\": [\"x\"]}')", "print('{}')", "print('{\"pages\": [\"x\"]}')", "print('{\"error\": {\"detail\": \"private\"}, \"title\": \"\", \"links\": [], \"pages\": [\"x\"]}')", "print('{\"error\": \"\", \"title\": \"\", \"links\": [], \"pages\": [\"x\"]}')"])
     async def test_broken_answer_of_the_reader_is_named(self, reader, program):
         reader(program)
         with pytest.raises(DocumentError, match="another shape"):
