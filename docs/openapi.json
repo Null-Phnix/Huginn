@@ -5257,11 +5257,21 @@
             "type": "array",
             "title": "Skipped"
           },
-          "low_relevance": {
-            "type": "boolean",
-            "title": "Low Relevance",
-            "description": "The search results did not fit the question well.",
-            "default": false
+          "searched": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "web",
+                  "official_sources"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Searched",
+            "description": "Where the pages were found. Empty when the caller named them."
           },
           "error": {
             "anyOf": [

@@ -139,6 +139,11 @@ def content_words(text: str) -> set[str]:
     return {_stem(word) for word in _WORD.findall(text.lower()) if word not in _STOP_WORDS}
 
 
+def fair_share(words: set[str]) -> int:
+    """How many of a question's words a search result must hold to be about it."""
+    return min(len(words), max(2, math.ceil(len(words) / 3)))
+
+
 def _scores(passages: list[_Passage], markdown: str, query: str) -> list[float]:
     terms = content_words(query)
     # A heading says what its passage is about, so its words count for each part.

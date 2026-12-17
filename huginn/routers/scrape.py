@@ -72,7 +72,12 @@ async def _page_response(
     warnings = list(warnings or [])
     missing = (data.metadata or {}).get("unsupported_formats")
     if missing:
-        warnings.append(f"This address is a PDF, so these formats are missing: {', '.join(missing)}.")
+        source = (
+            "The text came from the site's own API"
+            if data.metadata.get("official_source")
+            else "This address is a PDF"
+        )
+        warnings.append(f"{source}, so these formats are missing: {', '.join(missing)}.")
     if req.start_char and req.page_version is None:
         warnings.append(
             "start_char was sent without page_version, so a change of the page since the last part "

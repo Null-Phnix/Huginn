@@ -16,6 +16,7 @@ import httpx
 import markdownify
 from bs4 import BeautifulSoup
 
+from . import official
 from .browser import BrowserManager, parse_wait_for
 from .circuit_breaker import CircuitBreaker, CircuitOpenError, extract_domain, get_circuit_breaker
 from .documents import (
@@ -614,6 +615,15 @@ class Scraper:
                     ss.screenshot,
                     (ss.metadata or {}).get("blocked_by"),
                 )):
+                    # The API knows the whole text, not what a click or a selector
+                    # would leave of it, and its wording is no change of the page.
+                    needs_the_page = actions or include_tags or exclude_tags or change_tracking
+                    if (ss.metadata or {}).get("blocked_by") and can_fetch_directly and not needs_the_page:
+                        page = await self._read_officially(url, formats, ss)
+                        if page:
+                            return await self._postprocess_result(
+                                url, page, remove_base64_images, change_tracking, backend="official_api"
+                            )
                     logger.info(f"Scraped {url} via StarSearch (anti-detect)")
                     return await self._postprocess_result(
                         url, ss, remove_base64_images, change_tracking, backend="starsearch"
@@ -979,6 +989,39 @@ class Scraper:
                 result.html = filtered_html
 
         return result
+
+    async def _read_officially(
+        self, url: str, formats: Optional[List[OutputFormat]], blocked: ScrapeData
+    ) -> Optional[ScrapeData]:
+        """The same page from its site's own API, or None when that has no text.
+
+        Only used after the site refused the browser, and the metadata says so.
+        The API gives text, so other formats are named in
+        ``metadata.unsupported_formats``. A request without markdown stays refused.
+        """
+        wanted = formats or [OutputFormat.MARKDOWN]
+        read = official.reader_for(url) if OutputFormat.MARKDOWN in wanted else None
+        if read is None:
+            return None
+        try:
+            page = await read()
+        except (httpx.HTTPError, official.OfficialSourceError) as exc:
+            logger.warning(f"Official API did not give {url}: {type(exc).__name__}: {exc}")
+            return None
+        metadata: Dict[str, Any] = {
+            "url": url,
+            "source_url": url,
+            "title": page.title,
+            "status_code": 200,
+            "status_code_reported": False,
+            "render_mode": "official_api",
+            "official_source": page.source,
+            "browser_blocked_by": (blocked.metadata or {}).get("blocked_by"),
+        }
+        unsupported = [fmt.value for fmt in wanted if fmt not in (OutputFormat.MARKDOWN, OutputFormat.METADATA)]
+        if unsupported:
+            metadata["unsupported_formats"] = unsupported
+        return ScrapeData(markdown=page.markdown, metadata=metadata)
 
     async def _scrape_pdf(
         self,

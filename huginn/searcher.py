@@ -9,7 +9,6 @@ response.
 
 import asyncio
 import logging
-import math
 import threading
 import time
 from dataclasses import dataclass
@@ -24,7 +23,7 @@ from .models import (
     SearchMetadata,
     SearchResultItem,
 )
-from .reading import content_words
+from .reading import content_words, fair_share
 from .scraper import Scraper
 from .utils import build_egress_metadata, proxy_failure_likely, scrape_failure
 
@@ -157,7 +156,7 @@ def fitting_share(query: str, results: List[Dict[str, Any]]) -> float:
     words = content_words(query)
     if len(words) < 2 or not results:
         return 1.0
-    needed = max(2, math.ceil(len(words) / 3))
+    needed = fair_share(words)
     fitting = sum(
         1
         for result in results
