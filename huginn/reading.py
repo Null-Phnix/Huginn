@@ -105,8 +105,13 @@ def _words(text: str) -> list[str]:
     ]
 
 
+def content_words(text: str) -> set[str]:
+    """The words of a question that say what it is about."""
+    return {word for word in _words(text) if word not in _STOP_WORDS}
+
+
 def _scores(passages: list[_Passage], markdown: str, query: str) -> list[float]:
-    terms = {word for word in _words(query) if word not in _STOP_WORDS}
+    terms = content_words(query)
     # A heading says what its passage is about, so its words count for each part.
     counts = [Counter(_words(f"{p.heading} {markdown[p.start:p.end]}")) for p in passages]
     sizes = [sum(count.values()) for count in counts]

@@ -568,6 +568,9 @@ class SearchMetadata(BaseModel):
     selected_engine: Optional[Literal["bing", "brave", "duckduckgo"]] = None
     render_mode: Literal["starsearch"] = "starsearch"
     fallback_used: bool = False
+    low_relevance: bool = Field(
+        False, description="No engine gave results that fit the question. These are the best there were."
+    )
     attempts: List[SearchEngineAttempt] = Field(default_factory=list)
     engines: Dict[str, SearchEngineHealth] = Field(default_factory=dict)
 
@@ -713,6 +716,48 @@ class ScheduleResponse(BaseModel):
 
 
 # ─── Research Endpoint ───────────────────────────────────────────────────────────
+
+class EvidenceRequest(BaseModel):
+    """POST /v1/evidence request body."""
+
+    query: str = Field(..., min_length=1, max_length=1_000, description="The question to find evidence for.")
+    urls: Optional[List[str]] = Field(
+        None, max_length=20, description="Read exactly these pages and do not search."
+    )
+    max_sources: int = Field(5, ge=1, le=10, description="How many readable pages to return.")
+    chars_per_source: int = Field(2_500, ge=500, le=20_000)
+    timeout_per_page: int = Field(20_000, ge=1_000, le=120_000, description="Milliseconds.")
+    engine: Literal["auto", "bing", "brave", "duckduckgo"] = "auto"
+
+
+class EvidenceSource(BaseModel):
+    """A page that was read, with the text that fits the question."""
+
+    url: str
+    title: str = ""
+    text: str = Field(description='Quoted passages in page order, with "[...]" where text was left out.')
+    passages: List[Dict[str, Any]] = Field(default_factory=list)
+    cached: bool = False
+
+
+class SkippedSource(BaseModel):
+    """A page that gave no evidence, and why."""
+
+    url: str
+    reason: str
+
+
+class EvidenceResponse(BaseModel):
+    """POST /v1/evidence response."""
+
+    success: bool
+    query: str
+    sources: List[EvidenceSource] = Field(default_factory=list)
+    skipped: List[SkippedSource] = Field(default_factory=list)
+    low_relevance: bool = Field(False, description="The search results did not fit the question well.")
+    error: Optional[str] = None
+    error_code: Optional[str] = None
+
 
 class ResearchRequest(BaseModel):
     """POST /v1/research request."""

@@ -194,6 +194,7 @@ def create_app(config: Optional[HuginnConfig] = None) -> FastAPI:
         create_batch_router,
         create_browser_sessions_router,
         create_crawl_router,
+        create_evidence_router,
         create_extract_router,
         create_health_router,
         create_jobs_router,
@@ -215,6 +216,7 @@ def create_app(config: Optional[HuginnConfig] = None) -> FastAPI:
     app.include_router(create_extract_router(config, verify_api_key))
     app.include_router(create_research_router(config, verify_api_key))
     app.include_router(create_search_router(config, verify_api_key))
+    app.include_router(create_evidence_router(config, verify_api_key))
     app.include_router(create_jobs_router(config, verify_api_key))
     app.include_router(create_batch_router(config, verify_api_key))
     app.include_router(create_watch_router(config, verify_api_key))

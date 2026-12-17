@@ -4,6 +4,7 @@ from .aliases import create_aliases_router
 from .batch import create_batch_router
 from .browser_sessions import create_browser_sessions_router
 from .crawl import create_crawl_router
+from .evidence import create_evidence_router
 from .extract import create_extract_router
 from .health import create_health_router
 from .jobs import create_jobs_router
@@ -25,6 +26,7 @@ __all__ = [
     "create_extract_router",
     "create_research_router",
     "create_search_router",
+    "create_evidence_router",
     "create_jobs_router",
     "create_batch_router",
     "create_watch_router",

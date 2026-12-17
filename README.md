@@ -225,6 +225,7 @@ huginn config                   # Show current config
 | `/v1/crawl` | POST | Start a durable crawl job |
 | `/v1/crawl/{id}` | GET/DELETE | Poll or delete a crawl job |
 | `/v1/extract` | POST | Start structured extraction |
+| `/v1/evidence` | POST | Search, read the best pages, and return only the passages that fit a question, each with its address. `urls` reads given pages instead of searching. No model |
 | `/v1/batch/scrape` | POST | Start a durable batch scrape |
 | `/v1/browser/sessions` | POST/GET | Create or list authenticated browser sessions |
 | `/v1/browser/sessions/{id}/commands` | POST | Execute a typed StarSearch command |

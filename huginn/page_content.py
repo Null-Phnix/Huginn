@@ -11,7 +11,10 @@ from bs4 import BeautifulSoup, Tag
 _WALL_MAX_TEXT = 1500
 # (who, needs both) pairs: text in the raw HTML, and text a visitor sees.
 _WALL_MARKERS = (
-    ("cloudflare", "challenges.cloudflare.com", ""),
+    # Turnstile also sits on ordinary login forms, so its script alone proves nothing.
+    ("cloudflare", "challenges.cloudflare.com", "just a moment"),
+    ("cloudflare", "challenges.cloudflare.com", "cookies to continue"),
+    ("cloudflare", "challenges.cloudflare.com", "verify you are human"),
     ("cloudflare", "/cdn-cgi/challenge-platform/", "cookies to continue"),
     ("cloudflare", "cf-error-details", "you have been blocked"),
     ("datadome", "captcha-delivery.com", ""),
@@ -31,7 +34,8 @@ def bot_wall(html: str, soup: BeautifulSoup) -> Optional[str]:
     """Name the service whose challenge page this is, or None for a real page."""
     # get_text leaves out script and style. It keeps noscript, where a challenge
     # often puts its sentence.
-    text = " ".join((soup.body or soup).get_text(" ").lower().split())
+    shown = f"{soup.title.get_text() if soup.title else ''} {(soup.body or soup).get_text(' ')}"
+    text = " ".join(shown.lower().split())
     if len(text) > _WALL_MAX_TEXT:
         return None
     source = html.lower()

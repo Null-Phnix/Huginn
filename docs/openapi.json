@@ -905,6 +905,66 @@
         }
       }
     },
+    "/v1/evidence": {
+      "post": {
+        "tags": [
+          "Research"
+        ],
+        "summary": "Evidence",
+        "description": "Search, read the best pages, and return only the passages that fit.\n\nWith *urls*, those pages are read and nothing is searched or replaced.\nNo model is used, so the text is always quoted from the page.",
+        "operationId": "evidence_v1_evidence_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EvidenceRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvidenceResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/jobs": {
       "get": {
         "tags": [
@@ -5101,6 +5161,172 @@
         "title": "ErrorCode",
         "description": "Machine-readable error codes for all Huginn endpoints.\n\nUnlike error messages, these codes are stable across versions and\ncan be used for programmatic error handling."
       },
+      "EvidenceRequest": {
+        "properties": {
+          "query": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Query",
+            "description": "The question to find evidence for."
+          },
+          "urls": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 20
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Urls",
+            "description": "Read exactly these pages and do not search."
+          },
+          "max_sources": {
+            "type": "integer",
+            "maximum": 10.0,
+            "minimum": 1.0,
+            "title": "Max Sources",
+            "description": "How many readable pages to return.",
+            "default": 5
+          },
+          "chars_per_source": {
+            "type": "integer",
+            "maximum": 20000.0,
+            "minimum": 500.0,
+            "title": "Chars Per Source",
+            "default": 2500
+          },
+          "timeout_per_page": {
+            "type": "integer",
+            "maximum": 120000.0,
+            "minimum": 1000.0,
+            "title": "Timeout Per Page",
+            "description": "Milliseconds.",
+            "default": 20000
+          },
+          "engine": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "bing",
+              "brave",
+              "duckduckgo"
+            ],
+            "title": "Engine",
+            "default": "auto"
+          }
+        },
+        "type": "object",
+        "required": [
+          "query"
+        ],
+        "title": "EvidenceRequest",
+        "description": "POST /v1/evidence request body."
+      },
+      "EvidenceResponse": {
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "title": "Success"
+          },
+          "query": {
+            "type": "string",
+            "title": "Query"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/EvidenceSource"
+            },
+            "type": "array",
+            "title": "Sources"
+          },
+          "skipped": {
+            "items": {
+              "$ref": "#/components/schemas/SkippedSource"
+            },
+            "type": "array",
+            "title": "Skipped"
+          },
+          "low_relevance": {
+            "type": "boolean",
+            "title": "Low Relevance",
+            "description": "The search results did not fit the question well.",
+            "default": false
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          }
+        },
+        "type": "object",
+        "required": [
+          "success",
+          "query"
+        ],
+        "title": "EvidenceResponse",
+        "description": "POST /v1/evidence response."
+      },
+      "EvidenceSource": {
+        "properties": {
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title",
+            "default": ""
+          },
+          "text": {
+            "type": "string",
+            "title": "Text",
+            "description": "Quoted passages in page order, with \"[...]\" where text was left out."
+          },
+          "passages": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Passages"
+          },
+          "cached": {
+            "type": "boolean",
+            "title": "Cached",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "url",
+          "text"
+        ],
+        "title": "EvidenceSource",
+        "description": "A page that was read, with the text that fits the question."
+      },
       "FlockRequest": {
         "properties": {
           "urls": {
@@ -6861,6 +7087,12 @@
             "title": "Fallback Used",
             "default": false
           },
+          "low_relevance": {
+            "type": "boolean",
+            "title": "Low Relevance",
+            "description": "No engine gave results that fit the question. These are the best there were.",
+            "default": false
+          },
           "attempts": {
             "items": {
               "$ref": "#/components/schemas/SearchEngineAttempt"
@@ -7088,6 +7320,25 @@
         "type": "object",
         "title": "SearchResultItem",
         "description": "Single search result with scraped content."
+      },
+      "SkippedSource": {
+        "properties": {
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "url",
+          "reason"
+        ],
+        "title": "SkippedSource",
+        "description": "A page that gave no evidence, and why."
       },
       "ValidationError": {
         "properties": {

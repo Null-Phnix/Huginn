@@ -9,6 +9,7 @@ from huginn.proxy import ProxyEndpoint, StaticProxyProvider
 from huginn.searcher import (
     SearchEngineHealthRegistry,
     Searcher,
+    results_fit,
 )
 
 
@@ -211,22 +212,22 @@ class TestSearchEngineHealth:
     def test_score_reorders_after_failure(self):
         health = SearchEngineHealthRegistry(failure_threshold=2, cooldown_seconds=30)
         ordered, opened = health.select()
-        assert ordered == ["bing", "brave", "duckduckgo"]
+        assert ordered == ["duckduckgo", "bing", "brave"]
         assert opened == []
 
-        health.record_failure("bing", 2000, "timeout")
+        health.record_failure("duckduckgo", 2000, "timeout")
         ordered, _ = health.select()
-        assert ordered[0] == "brave"
-        assert health.snapshot()["bing"].status == "degraded"
+        assert ordered[0] == "bing"
+        assert health.snapshot()["duckduckgo"].status == "degraded"
 
     def test_repeated_failures_open_circuit(self):
         health = SearchEngineHealthRegistry(failure_threshold=2, cooldown_seconds=30)
-        health.record_failure("bing", 100, "timeout")
-        health.record_failure("bing", 100, "timeout")
+        health.record_failure("duckduckgo", 100, "timeout")
+        health.record_failure("duckduckgo", 100, "timeout")
         ordered, opened = health.select()
-        assert ordered == ["brave", "duckduckgo"]
-        assert opened == ["bing"]
-        assert health.snapshot()["bing"].status == "open"
+        assert ordered == ["bing", "brave"]
+        assert opened == ["duckduckgo"]
+        assert health.snapshot()["duckduckgo"].status == "open"
 
 
 @pytest.mark.asyncio
@@ -235,8 +236,8 @@ async def test_search_falls_back_to_independent_rendered_engine(monkeypatch):
 
     async def fake_search(engine, query, limit, *, proxy=None):
         calls.append((engine, query, limit, proxy))
-        if engine == "bing":
-            raise TimeoutError("Bing navigation timeout")
+        if engine == "duckduckgo":
+            raise TimeoutError("DuckDuckGo navigation timeout")
         return [{"title": "Prometheus", "link": "https://prometheus.io/", "snippet": "Monitoring"}]
 
     monkeypatch.setattr(starsearch_scrape, "search_web", fake_search)
@@ -246,10 +247,10 @@ async def test_search_falls_back_to_independent_rendered_engine(monkeypatch):
     )
     results = await searcher.search("prometheus", limit=3, scrape_results=False)
 
-    assert [call[0] for call in calls] == ["bing", "brave"]
+    assert [call[0] for call in calls] == ["duckduckgo", "bing"]
     assert results[0].metadata["url"] == "https://prometheus.io/"
-    assert results[0].metadata["engine"] == "brave"
-    assert searcher.last_metadata.selected_engine == "brave"
+    assert results[0].metadata["engine"] == "bing"
+    assert searcher.last_metadata.selected_engine == "bing"
     assert searcher.last_metadata.fallback_used is True
     assert [attempt.status for attempt in searcher.last_metadata.attempts] == ["error", "success"]
 
@@ -336,7 +337,7 @@ async def test_search_proxy_failure_never_retries_direct(monkeypatch):
     )
 
     assert await searcher.search("prometheus", scrape_results=False) == []
-    assert [name for name, _ in calls] == ["bing", "brave", "duckduckgo"]
+    assert [name for name, _ in calls] == ["duckduckgo", "bing", "brave"]
     assert all(proxy == endpoint.as_browser_proxy() for _, proxy in calls)
     assert provider.status()["endpoints"][0]["healthy"] is False
 
@@ -494,3 +495,59 @@ async def test_search_route_fails_closed_when_proxy_inventory_is_exhausted():
     assert response.success is False
     assert response.error_code == "proxy_unavailable"
     assert "cooling down" in response.error
+
+
+QUESTION = "Does melatonin improve sleep onset latency in adults"
+JUNK = [{"title": "DOES definition", "link": "https://dictionary.example/does", "snippet": "Does is a verb."}] * 5
+GOOD = [{"title": "Melatonin and sleep onset", "link": "https://journal.example/1", "snippet": "Adults slept."}]
+
+
+class TestResultsFit:
+    @pytest.mark.parametrize(
+        ("query", "results", "fits"),
+        [
+            (QUESTION, GOOD, True),
+            (QUESTION, JUNK, False),
+            (QUESTION, GOOD + JUNK, False),
+            (QUESTION, GOOD * 2 + JUNK, False),
+            (QUESTION, GOOD * 3 + JUNK, True),
+            ("prometheus", JUNK, True),
+            ("what is the", JUNK, True),
+        ],
+    )
+    def test_results_must_share_the_question_words(self, query, results, fits):
+        assert results_fit(query, results) is fits
+
+    def test_one_shared_word_is_not_enough(self):
+        python = [{"title": "Python (snake)", "link": "https://wiki.example/Python", "snippet": "A genus."}]
+        assert not results_fit("python timeout", python)
+
+
+async def _search(monkeypatch, answers, **kwargs):
+    async def fake_search(engine, query, limit, *, proxy=None):
+        return answers[engine]
+
+    monkeypatch.setattr(starsearch_scrape, "search_web", fake_search)
+    searcher = Searcher(browser=None, health_registry=SearchEngineHealthRegistry())
+    return searcher, await searcher.search(QUESTION, scrape_results=False, **kwargs)
+
+
+async def test_engine_that_answers_another_question_is_passed_over(monkeypatch):
+    searcher, results = await _search(monkeypatch, {"duckduckgo": JUNK, "bing": GOOD})
+    assert results[0].metadata["engine"] == "bing"
+    assert searcher.last_metadata.attempts[0].error.code == "irrelevant_results"
+    assert searcher.last_metadata.engines["duckduckgo"].consecutive_failures == 1
+    assert searcher.last_metadata.low_relevance is False
+
+
+async def test_poor_results_are_marked_when_there_is_nothing_better(monkeypatch):
+    searcher, results = await _search(monkeypatch, {"duckduckgo": JUNK, "bing": JUNK, "brave": []})
+    assert results[0].metadata["engine"] == "duckduckgo"
+    assert searcher.last_metadata.selected_engine == "duckduckgo"
+    assert searcher.last_metadata.low_relevance is True
+
+
+def test_brave_result_hidden_behind_its_redirect_is_dropped():
+    card = '<div class="snippet" data-type="web"><a class="l1" href="{}"><div class="title">T</div></a></div>'
+    html = card.format("/go/v1#token") + card.format("https://example.com/a")
+    assert [r["link"] for r in starsearch_scrape._parse_brave_serp(html, 5)] == ["https://example.com/a"]

@@ -801,7 +801,9 @@ def _parse_brave_serp(html: str, limit: int) -> List[Dict[str, str]]:
             anchor.get("href", ""),
             base_url="https://search.brave.com/search",
         )
-        if not link or link in seen:
+        # Brave may hide the destination behind its own /go/ redirect. That is
+        # no address a caller can use or cite.
+        if not link or link in seen or urllib.parse.urlsplit(link).hostname == "search.brave.com":
             continue
         seen.add(link)
         title_el = card.select_one(".search-snippet-title") or card.select_one(".title")

@@ -99,6 +99,10 @@ class TestBotWall:
         html = f"<main><p>{text}</p></main>"
         assert bot_wall(html, BeautifulSoup(html, "html.parser")) is None
 
+    def test_login_form_with_a_widget_is_a_page(self):
+        html = '<body><form>Sign in <script src="https://challenges.cloudflare.com/turnstile/v0/api.js"></script></form></body>'
+        assert bot_wall(html, BeautifulSoup(html, "html.parser")) is None
+
     def test_short_page_that_loads_a_widget_script_is_a_page(self):
         html = '<body><p>Hello</p><script src="/cdn-cgi/challenge-platform/scripts/jsd/main.js"></script></body>'
         assert bot_wall(html, BeautifulSoup(html, "html.parser")) is None
