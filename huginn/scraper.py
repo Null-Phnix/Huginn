@@ -16,6 +16,7 @@ import httpx
 import markdownify
 from bs4 import BeautifulSoup
 
+from . import official
 from .browser import BrowserManager, parse_wait_for
 from .circuit_breaker import CircuitBreaker, CircuitOpenError, extract_domain, get_circuit_breaker
 from .documents import PDF_CONTENT_TYPE, fetch_pdf, looks_like_pdf_url
@@ -588,6 +589,12 @@ class Scraper:
                     ss.screenshot,
                     (ss.metadata or {}).get("blocked_by"),
                 )):
+                    if (ss.metadata or {}).get("blocked_by") and can_fetch_directly:
+                        page = await self._read_officially(url, ss)
+                        if page:
+                            return await self._postprocess_result(
+                                url, page, remove_base64_images, change_tracking, backend="official_api"
+                            )
                     logger.info(f"Scraped {url} via StarSearch (anti-detect)")
                     return await self._postprocess_result(
                         url, ss, remove_base64_images, change_tracking, backend="starsearch"
@@ -953,6 +960,34 @@ class Scraper:
                 result.html = filtered_html
 
         return result
+    async def _read_officially(self, url: str, blocked: ScrapeData) -> Optional[ScrapeData]:
+        """The same page from its site's own API, or None when that has no text.
+
+        Only used after the site refused the browser, and the metadata says so.
+        """
+        read = official.reader_for(url)
+        if read is None:
+            return None
+        try:
+            page = await read()
+        except (httpx.HTTPError, official.OfficialSourceError, KeyError, ValueError) as exc:
+            logger.warning(f"Official API did not give {url}: {type(exc).__name__}")
+            return None
+        return ScrapeData(
+            markdown=page.markdown,
+            links=[],
+            metadata={
+                "url": url,
+                "source_url": url,
+                "title": page.title,
+                "status_code": 200,
+                "status_code_reported": False,
+                "render_mode": "official_api",
+                "official_source": page.source,
+                "browser_blocked_by": (blocked.metadata or {}).get("blocked_by"),
+            },
+        )
+
     async def _scrape_pdf(
         self, url: str, timeout: int, *, source_url: Optional[str] = None
     ) -> Optional[ScrapeData]:

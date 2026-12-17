@@ -1,6 +1,7 @@
 """Evidence is quoted from pages that were read, and every unread page is named."""
 
 import asyncio
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -8,7 +9,14 @@ from httpx import ASGITransport, AsyncClient
 from huginn import evidence as evidence_module
 from huginn.api import create_app
 from huginn.evidence import Candidate, gather, spread_over_sites
-from huginn.models import ScrapeData, ScrapeResponse, SearchResponse, SearchResultItem
+from huginn.models import (
+    ScrapeData,
+    ScrapeResponse,
+    SearchMetadata,
+    SearchResponse,
+    SearchResultItem,
+)
+from huginn.official import Hit
 from huginn.routers import evidence as evidence_router
 
 
@@ -122,17 +130,33 @@ class TestRoute:
         assert [s["url"] for s in answer["sources"]] == ["https://z.example/z"]
         assert "search" not in ask.asked
 
-    async def test_failed_search_is_an_error(self, ask):
-        ask.asked["found"] = SearchResponse(success=False, error="all down", error_code="search_engines_unavailable")
+    @pytest.mark.parametrize(
+        "found",
+        [
+            SearchResponse(success=False, error="all down"),
+            SearchResponse(
+                success=True,
+                data=[SearchResultItem(metadata={"url": "https://junk.example/"})],
+                metadata=SearchMetadata(low_relevance=True),
+            ),
+        ],
+    )
+    async def test_official_sources_stand_in_for_a_useless_search(self, ask, monkeypatch, found):
+        ask.asked["found"] = found
+        hits = AsyncMock(return_value=[Hit("https://wiki.example/Cat", "Cat", "")])
+        monkeypatch.setattr(evidence_router.official, "search", hits)
         answer = await ask()
-        assert (answer["success"], answer["error"]) == (False, "all down")
+        assert [s["url"] for s in answer["sources"]] == ["https://wiki.example/Cat"]
+        assert answer["searched"] == "official_sources"
 
-    async def test_poor_search_results_are_marked(self, ask):
-        from huginn.models import SearchMetadata
+        hits.return_value = []
+        answer = await ask()
+        assert (answer["success"], answer["error_code"]) == (False, "no_fitting_results")
 
-        ask.asked["found"] = SearchResponse(
-            success=True,
-            data=[SearchResultItem(metadata={"url": "https://a.example/a"})],
-            metadata=SearchMetadata(low_relevance=True),
-        )
-        assert (await ask())["low_relevance"] is True
+    async def test_proxy_rules_out_the_official_sources(self, ask, monkeypatch):
+        ask.asked["found"] = SearchResponse(success=False, error="all down")
+        hits = AsyncMock(return_value=[Hit("https://wiki.example/Cat", "Cat", "")])
+        monkeypatch.setattr(evidence_router.official, "search", hits)
+        monkeypatch.setattr(evidence_router, "get_proxy_provider", lambda config: MagicMock(mode="static"))
+        assert (await ask())["success"] is False
+        hits.assert_not_called()

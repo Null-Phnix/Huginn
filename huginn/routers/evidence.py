@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter, Depends, Request
 
+from .. import official
 from ..config import HuginnConfig
 from ..evidence import Candidate, gather, spread_over_sites
 from ..models import (
@@ -13,11 +14,17 @@ from ..models import (
     SearchRequest,
 )
 from ..state import limiter
+from ..utils import get_proxy_provider
 from .scrape import _do_scrape
 from .search import _do_search
 
 # Room to replace pages that cannot be read.
 _SPARE_RESULTS = 3
+
+
+def _may_go_around_the_browser(config: HuginnConfig) -> bool:
+    """False when a proxy is set: every request then has to leave through it."""
+    return get_proxy_provider(config).mode == "direct"
 
 
 def create_evidence_router(config: HuginnConfig, verify_api_key) -> APIRouter:
@@ -33,10 +40,11 @@ def create_evidence_router(config: HuginnConfig, verify_api_key) -> APIRouter:
         """
         if req.urls:
             wanted = len(req.urls)
-            low_relevance = False
+            searched = None
             candidates = [Candidate(url) for url in dict.fromkeys(req.urls)]
         else:
             wanted = req.max_sources
+            searched = "web"
             found = await _do_search(
                 SearchRequest(
                     query=req.query,
@@ -45,15 +53,21 @@ def create_evidence_router(config: HuginnConfig, verify_api_key) -> APIRouter:
                     search_options=SearchOptions(engine=req.engine),
                 )
             )
-            if not found.success:
-                return EvidenceResponse(
-                    success=False, query=req.query, error=found.error, error_code=found.error_code
-                )
-            low_relevance = bool(found.metadata and found.metadata.low_relevance)
             results = [item.metadata or {} for item in found.data or []]
-            candidates = spread_over_sites(
-                [Candidate(r["url"], r.get("title", "")) for r in results if r.get("url")]
-            )
+            candidates = [Candidate(r["url"], r.get("title", "")) for r in results if r.get("url")]
+            # Passages from pages about something else would read like evidence.
+            if not found.success or (found.metadata and found.metadata.low_relevance):
+                hits = await official.search(req.query) if _may_go_around_the_browser(config) else []
+                searched = "official_sources"
+                candidates = [Candidate(hit.url, hit.title) for hit in hits]
+            if not candidates:
+                return EvidenceResponse(
+                    success=False,
+                    query=req.query,
+                    error="No search engine or official source gave results that fit the question",
+                    error_code="no_fitting_results",
+                )
+            candidates = spread_over_sites(candidates)
 
         async def fetch(url: str) -> ScrapeResponse:
             page = ScrapeRequest(
@@ -75,7 +89,7 @@ def create_evidence_router(config: HuginnConfig, verify_api_key) -> APIRouter:
                 error_code="no_evidence",
             )
         return EvidenceResponse(
-            success=True, query=req.query, sources=sources, skipped=skipped, low_relevance=low_relevance
+            success=True, query=req.query, sources=sources, skipped=skipped, searched=searched
         )
 
     return router

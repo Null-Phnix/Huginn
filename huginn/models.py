@@ -754,7 +754,9 @@ class EvidenceResponse(BaseModel):
     query: str
     sources: List[EvidenceSource] = Field(default_factory=list)
     skipped: List[SkippedSource] = Field(default_factory=list)
-    low_relevance: bool = Field(False, description="The search results did not fit the question well.")
+    searched: Optional[Literal["web", "official_sources"]] = Field(
+        None, description="Where the pages were found. Empty when the caller named them."
+    )
     error: Optional[str] = None
     error_code: Optional[str] = None
 
