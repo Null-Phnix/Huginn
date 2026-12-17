@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import hmac
 import re
@@ -41,6 +42,7 @@ from ..session_downloads import (
     checked_name,
     checked_piece,
     content_disposition,
+    daemon_category,
     is_unknown_command,
 )
 from ..starsearch_scrape import daemon_command, daemon_status, validate_egress_descriptor
@@ -181,19 +183,22 @@ def _downloads_off() -> HTTPException:
     )
 
 
+_DOWNLOAD_ERRORS = {
+    "DownloadNotFound": (404, "download_not_found"),
+    "InvalidDownloadName": (422, "invalid_download_name"),
+    "NotRegularFile": (422, "download_not_regular_file"),
+    "CapabilityDenied": (403, "downloads_disabled"),
+}
+
+
 def _daemon_download_error(exc: Exception) -> HTTPException:
     # No check for an old daemon here: one that restarted older ends the session
     # first (browser_session_interrupted), and _confirm_downloads ran at its start.
     message = _safe_daemon_error(exc)
-    mappings = (
-        ("DownloadNotFound", 404, "download_not_found"),
-        ("InvalidDownloadName", 422, "invalid_download_name"),
-        ("NotRegularFile", 422, "download_not_regular_file"),
-        ("CapabilityDenied", 403, "downloads_disabled"),
-    )
-    for category, status, code in mappings:
-        if category in message:
-            return _download_error(status, code, message, layer="starsearch")
+    mapped = _DOWNLOAD_ERRORS.get(daemon_category(exc))
+    if mapped:
+        status, code = mapped
+        return _download_error(status, code, message, layer="starsearch")
     return _download_error(
         502, "browser_download_failed", message, layer="starsearch", retryable=True
     )
@@ -908,10 +913,12 @@ def create_browser_sessions_router(config: HuginnConfig, verify_api_key) -> APIR
                 lease = metadata.get("proxy_lease")
                 if lease and proxy_failure_likely(message=str(exc)):
                     lease.report_failure(str(exc))
-                if "SessionNotFound" in str(exc):
+                # The category, never the whole message: the detail holds the URL.
+                category = daemon_category(exc)
+                if category == "SessionNotFound":
                     state.browser_sessions.pop(session_id, None)
                     state.browser_session_locks.pop(session_id, None)
-                if "DownloadRefused" in str(exc):
+                if category == "DownloadRefused":
                     raise _download_error(
                         403,
                         "downloads_disabled",
@@ -924,7 +931,7 @@ def create_browser_sessions_router(config: HuginnConfig, verify_api_key) -> APIR
                         "code": "browser_command_failed",
                         "message": _safe_daemon_error(exc),
                         "layer": "starsearch",
-                        "retryable": "SessionNotFound" not in str(exc),
+                        "retryable": category != "SessionNotFound",
                     },
                 ) from exc
             _touch(metadata)
@@ -943,13 +950,14 @@ def create_browser_sessions_router(config: HuginnConfig, verify_api_key) -> APIR
                 "security": response.get("security") or {},
             }
 
-    async def owned_download_session(
-        session_id: str, authorization: str | None
-    ) -> dict[str, Any]:
-        """The tracked session whose files this caller may read, checked under its lock.
+    @contextlib.asynccontextmanager
+    async def owned_download_session(session_id: str, authorization: str | None):
+        """Hold the session's lock while the caller reads its downloads.
 
-        A session another key opened, or one Huginn did not open, is reported
-        as not found, so a caller cannot learn that it exists.
+        Yields the tracked session whose files this caller may read, after the
+        expiry and runtime checks. A session another key opened, or one Huginn
+        did not open, is reported as not found, so a caller cannot learn that
+        it exists.
         """
         state = get_state()
         metadata = state.browser_sessions.get(session_id)
@@ -962,21 +970,36 @@ def create_browser_sessions_router(config: HuginnConfig, verify_api_key) -> APIR
         lock = state.browser_session_locks.setdefault(session_id, asyncio.Lock())
         async with lock:
             if state.browser_sessions.get(session_id) is not metadata:
-                # Closed while this request waited for the lock.
+                # Closed while this request waited.
                 raise HTTPException(status_code=404, detail={"code": "session_not_found"})
             await _check_session_runs(state, session_id, metadata)
-        return metadata
+            yield metadata
+
+    async def download_command(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Send one download command. Call it holding the session's lock."""
+        try:
+            return await daemon_command(payload, timeout=60.0)
+        except Exception as exc:
+            if daemon_category(exc) != "SessionNotFound":
+                raise _daemon_download_error(exc) from exc
+            state = get_state()
+            state.browser_sessions.pop(session_id, None)
+            state.browser_session_locks.pop(session_id, None)
+            raise _download_error(
+                404,
+                "session_not_found",
+                "StarSearch no longer has this session. Open a new one.",
+                layer="starsearch",
+            ) from exc
 
     async def read_piece(
         session_id: str, name: str, offset: int, size: int | None
     ) -> tuple[bytes, int, bool]:
-        try:
-            response = await daemon_command(
-                {"v": 1, "cmd": "get_download", "sid": session_id, "name": name, "offset": offset},
-                timeout=60.0,
-            )
-        except Exception as exc:
-            raise _daemon_download_error(exc) from exc
+        """One checked piece of `name`. Call it holding the session's lock."""
+        response = await download_command(
+            session_id,
+            {"v": 1, "cmd": "get_download", "sid": session_id, "name": name, "offset": offset},
+        )
         try:
             return checked_piece(response.get("result"), name=name, offset=offset, size=size)
         except DownloadIncompleteError as exc:
@@ -1003,24 +1026,30 @@ def create_browser_sessions_router(config: HuginnConfig, verify_api_key) -> APIR
         authorization: str | None = Header(None),
     ):
         del auth
-        metadata = await owned_download_session(session_id, authorization)
-        try:
-            response = await daemon_command({"v": 1, "cmd": "list_downloads", "sid": session_id})
-        except Exception as exc:
-            raise _daemon_download_error(exc) from exc
-        try:
-            files = checked_files(response.get("result"))
-        except ValueError as exc:
-            raise _download_error(
-                502, "invalid_daemon_response", str(exc), layer="starsearch", retryable=True
-            ) from exc
-        _touch(metadata)
+        async with owned_download_session(session_id, authorization) as metadata:
+            response = await download_command(
+                session_id, {"v": 1, "cmd": "list_downloads", "sid": session_id}
+            )
+            try:
+                files = checked_files(response.get("result"))
+            except ValueError as exc:
+                raise _download_error(
+                    502, "invalid_daemon_response", str(exc), layer="starsearch", retryable=True
+                ) from exc
+            _touch(metadata)
         return {"success": True, "id": session_id, "files": files}
 
     @router.get(
         "/sessions/{session_id}/downloads/file",
         response_class=StreamingResponse,
-        responses={200: {"content": {"application/octet-stream": {}}}},
+        responses={
+            200: {
+                "description": "The file's bytes",
+                "content": {
+                    "application/octet-stream": {"schema": {"type": "string", "format": "binary"}}
+                },
+            }
+        },
     )
     async def get_download(
         session_id: str,
@@ -1039,16 +1068,20 @@ def create_browser_sessions_router(config: HuginnConfig, verify_api_key) -> APIR
             checked_name(name)
         except ValueError as exc:
             raise _download_error(422, "invalid_download_name", str(exc)) from exc
-        metadata = await owned_download_session(session_id, authorization)
-        first, size, is_last = await read_piece(session_id, name, 0, None)
-        _touch(metadata)
+        async with owned_download_session(session_id, authorization) as metadata:
+            first, size, is_last = await read_piece(session_id, name, 0, None)
+            _touch(metadata)
 
         async def body():
+            # The lock is taken again for each piece and let go before the
+            # piece is sent, so a slow reader never holds the session, and a
+            # session that expired or closed meanwhile ends the body.
             yield first
             offset, done = len(first), is_last
             while not done:
-                chunk, _, done = await read_piece(session_id, name, offset, size)
-                _touch(metadata)
+                async with owned_download_session(session_id, authorization):
+                    chunk, _, done = await read_piece(session_id, name, offset, size)
+                    _touch(metadata)
                 offset += len(chunk)
                 yield chunk
 
