@@ -65,7 +65,8 @@ dev = [
     "pytest-timeout>=2.0.0",
     "pytest-cov>=4.0.0",
     "httpx>=0.25.0",
-    "mcp>=1.0.0",
+    # mcp_server uses FastMCP, which version 2 renamed.
+    "mcp>=1.0.0,<2",
     "black>=23.0.0",
     "ruff>=0.1.0",
 ]

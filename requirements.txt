@@ -1,3 +1,4 @@
 # Compatibility entry point for tools that still require a requirements file.
+# It brings the dev extra, because such tools install this file and then run the tests.
 # pyproject.toml is the sole dependency declaration; production uses uv.lock.
--e .
+-e .[dev]
