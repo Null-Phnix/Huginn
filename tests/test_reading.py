@@ -356,3 +356,9 @@ def test_word_at_a_cut_is_still_found(filler):
     for length in range(220, 230):
         text, info = read_relevant(filler * length + "needle", "needle", 900)
         assert "needle" in text, length
+
+
+@pytest.mark.parametrize("size", [0, -5])
+def test_no_room_is_an_error_and_not_an_endless_loop(size):
+    with pytest.raises(ValueError, match="at least 1"):
+        read_relevant("article", "article", size)

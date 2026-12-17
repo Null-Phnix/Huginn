@@ -87,6 +87,7 @@ class TestAddresses:
         [
             "https://pubmed.ncbi.nlm.nih.gov/?term=cat",
             "https://example.com/123/",
+            "https://alice:Secret@stackoverflow.com/questions/42",
             "https://pubmed.ncbi.nlm.nih.gov/123/citations/",
             "https://pmc.ncbi.nlm.nih.gov/articles/PMC12/figure/F1/",
             "https://pmc.ncbi.nlm.nih.gov/articles/PMC12/pdf/main.pdf",
@@ -118,6 +119,11 @@ class TestStackExchange:
         page = await official.reader_for("https://unix.stackexchange.com/questions/42")()
         assert "https://unix.stackexchange.com/a/1" in page.markdown
 
+    async def test_only_true_means_accepted(self, api):
+        api.update(stack())
+        api["/answers"]["items"][0]["is_accepted"] = "false"
+        assert "accepted" not in (await official.reader_for(QUESTION)()).markdown
+
     async def test_headings_alone_are_no_page(self, api):
         api.update(stack())
         api["/questions/42"]["items"][0]["body"] = "<p> </p>"
@@ -133,7 +139,7 @@ class TestStackExchange:
         assert "Call [purr]" in page.markdown
 
     @pytest.mark.parametrize("part", ["/questions/42", "/answers"])
-    @pytest.mark.parametrize("number", [7, None])
+    @pytest.mark.parametrize("number", [7, None, 42.0, "42"])
     async def test_text_of_another_question_is_an_error(self, api, part, number):
         api.update(stack())
         api[part]["items"][0]["question_id"] = number
@@ -232,7 +238,8 @@ class TestLibraryOfMedicine:
         with pytest.raises(official.OfficialSourceError, match="does not offer"):
             await official.reader_for("https://pmc.ncbi.nlm.nih.gov/articles/PMC12/")()
 
-    @pytest.mark.parametrize("text", ["Service down\n\nPlease come back later", "1. J.\n\nOther\n\nPMID: 55"])
+    @pytest.mark.parametrize("text", ["Service down\n\nPlease come back later", "1. J.\n\nOther\n\nPMID: 55", "1. J.\n\nPMID: 5",
+                                      "1. J.\n\nOther\n\nPMID: 6\n\n2. J.\n\nCats\n\nPMID: 5"])
     async def test_text_that_is_not_the_record_is_an_error(self, api, text):
         api["efetch"] = text
         with pytest.raises(official.OfficialSourceError):
@@ -267,6 +274,8 @@ class TestLibraryOfMedicine:
             {"esearch": {"esearchresult": {"ERROR": "Search Backend failed"}}},
             {"esearch": {"esearchresult": {"ERROR": "Search Backend failed", "idlist": []}}},
             {"esearch": {"esearchresult": {}}},
+            {"esearch": {"esearchresult": {"idlist": ["", "x"]}}},
+            {"esearch": {"esearchresult": {"idlist": ["1"]}}, "esummary": {"result": {"1": {"uid": "2", "title": "Dogs"}}}},
             {"esearch": {"error": "API rate limit exceeded"}},
             {"esearch": {"esearchresult": {"idlist": ["1"]}}, "esummary": {"result": {}}},
             {"esearch": {"esearchresult": {"idlist": ["1"]}}, "esummary": {"result": {"1": {"error": "gone"}}}},
@@ -462,3 +471,9 @@ async def test_part_of_an_answer_is_no_answer(monkeypatch):
     monkeypatch.setattr(official.httpx, "AsyncClient", lambda **options: real(**{**options, "transport": transport}))
     with pytest.raises(official.OfficialSourceError, match="206"):
         await official._get("https://api.example/")
+
+
+async def test_wikipedia_result_without_a_page_is_left_out(api):
+    api.update(NOTHING_FOUND)
+    api["wikipedia"] = {"pages": [{"key": "", "title": "cats purr", "excerpt": "", "description": None}]}
+    assert await official.search("cats purr") == []

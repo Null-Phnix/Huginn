@@ -67,6 +67,11 @@ class TestReadPdf:
             page.insert_link({"kind": fitz.LINK_URI, "from": fitz.Rect(0, 0, 9, 9), "uri": "https://a.example/"})
         assert (await read_pdf(document.tobytes(), "https://x.example/r.pdf")).links == ["https://a.example/"]
 
+    async def test_link_with_a_password_is_left_out(self, reader):
+        answer = {"title": "", "pages": ["x"], "links": ["https://alice:Secret@a.example/", "https://", "https://b.example/"]}
+        reader(f"import json, sys; json.dump({answer!r}, sys.stdout)")
+        assert (await read_pdf(b"", "u")).links == ["https://b.example/"]
+
     @pytest.mark.parametrize(
         ("body", "reason"),
         [
@@ -139,7 +144,7 @@ class TestReaderProcess:
         results = await asyncio.gather(*(fetch_pdf(f"{site}/r.pdf", allow_private=True) for _ in range(6)))
         assert [pdf.markdown for _, pdf in results] == ["## Page 1\n\nAlpha"] * 6
 
-    @pytest.mark.parametrize("program", ["", "print('[]')", "print('{}')", "print('{\"pages\": [\"x\"]}')"])
+    @pytest.mark.parametrize("program", ["", "print('[]')", "print('[\"error\"]')", "print('{\"title\": \"\", \"links\": [1], \"pages\": [\"x\"]}')", "print('{}')", "print('{\"pages\": [\"x\"]}')"])
     async def test_broken_answer_of_the_reader_is_named(self, reader, program):
         reader(program)
         with pytest.raises(DocumentError, match="another shape"):
@@ -460,6 +465,31 @@ class TestScraper:
         assert failed["status_code"] == 500
         direct.side_effect = DocumentFetchError("HTTP 404", 404)
         assert (await scrape(f"{site}/page")).metadata["status_code"] == 404
+
+    async def test_empty_error_page_keeps_its_status_when_the_fallback_fails(self, scrape, site):
+        browser = scrape.browser
+        browser.allow_playwright_fallback = True
+        scrape.browser_fetch.side_effect = StarSearchEmptyPageError(f"{site}/page", None, 404)
+        browser.new_context, browser.new_page = AsyncMock(), AsyncMock()
+        browser.navigate, browser.last_status_code = AsyncMock(return_value=False), 0
+        assert (await scrape(f"{site}/page")).metadata["status_code"] == 404
+
+    async def test_fault_after_a_refusal_opens_no_other_browser(self, scrape, site, monkeypatch):
+        scrape.browser.allow_playwright_fallback = True
+        scrape.browser_fetch.side_effect = None
+        scrape.browser_fetch.return_value = ScrapeData(markdown="slow down", metadata={"status_code": 429})
+        monkeypatch.setattr(Scraper, "_postprocess_result", AsyncMock(side_effect=RuntimeError("broken")))
+        with pytest.raises(RuntimeError, match="broken"):
+            await scrape(f"{site}/page")
+        scrape.browser.new_context.assert_not_called()
+
+    async def test_log_of_a_failed_download_names_only_the_host(self, scrape, site, monkeypatch, caplog):
+        url = f"{site}/r.pdf?token=Secret"
+        monkeypatch.setattr(scraper_module, "fetch_pdf", AsyncMock(side_effect=DocumentFetchError(f"no {url}")))
+        with caplog.at_level("INFO"), pytest.raises(DocumentFetchError):
+            await scrape(url)
+        assert "No direct download from 127.0.0.1" in caplog.text
+        assert "Secret" not in caplog.text
 
     @pytest.mark.parametrize("status", [429, 503])
     async def test_host_that_refuses_the_file_behind_a_viewer_is_left_alone(self, scrape, site, monkeypatch, status):

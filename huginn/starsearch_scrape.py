@@ -29,6 +29,7 @@ from .config import read_secret_file
 from .documents import PDF_CONTENT_TYPE
 from .models import OutputFormat, ScrapeData
 from .page_content import (
+    absolute_link,
     absolute_links,
     bot_wall,
     has_elements,
@@ -38,6 +39,7 @@ from .page_content import (
     unwrap_layout_tables,
 )
 from .proxy import ProxyEndpoint
+from .security import hide_credentials
 
 logger = logging.getLogger(__name__)
 
@@ -116,7 +118,7 @@ def _page_content(response: dict) -> tuple[str, Optional[str]]:
     if not isinstance(result, dict) or not isinstance(result.get("html"), str):
         raise StarSearchProtocolError("StarSearch get_content returned no HTML")
     url = result.get("url")
-    return result["html"], url if isinstance(url, str) and url else None
+    return result["html"], _web_address(url)
 
 
 @dataclass(frozen=True)
@@ -144,10 +146,17 @@ def _document_state(response: dict) -> _DocumentState:
         content_type, url = state.get("type"), state.get("url")
         if not all(field is None or isinstance(field, str) for field in (content_type, url)):
             raise TypeError("type and url must be text")
-        return _DocumentState(content_type, url, _http_status(state.get("status")))
+        return _DocumentState(content_type, _web_address(url), _http_status(state.get("status")))
     except (TypeError, ValueError, AttributeError, StarSearchProtocolError) as exc:
         logger.warning("StarSearch gave a malformed document state: %s", exc)
         return _DocumentState()
+
+
+def _web_address(value: Any) -> Optional[str]:
+    """A reported address when it is one of the web, without a password. None for about:blank."""
+    if not isinstance(value, str):
+        return None
+    return absolute_link(hide_credentials(value), "")
 
 
 def _needs_another_look(html: str) -> bool:
@@ -503,13 +512,14 @@ async def _fetch_page(
 
         nav = await command("navigate", url=url, timeout_s=max(1, int(timeout)))
         nav_result = _result_object(nav, "navigate")
-        navigated_url = nav_result.get("url") or None
-        if navigated_url is not None and not isinstance(navigated_url, str):
-            raise StarSearchProtocolError("StarSearch navigate returned an address that is not text")
+        # The refusal first: a fault in the rest of the reply must not hide it.
         navigated_status = _http_status(nav_result.get("status"))
-        if navigation is not None:
-            # Known even when reading the page fails, or when a script moves on from it.
-            navigation["first_status"] = navigated_status
+        reported = nav_result.get("url") or None
+        navigated_url = _web_address(reported)
+        if navigation is not None and navigated_status == 429:
+            navigation.update(refused=True, refused_at=navigated_url)
+        if reported is not None and not isinstance(reported, str):
+            raise StarSearchProtocolError("StarSearch navigate returned an address that is not text")
 
         if wait_for is not None:
             if isinstance(wait_for, (int, float)):
@@ -537,13 +547,18 @@ async def _fetch_page(
                 await asyncio.sleep(0.35)
 
         async def read_state() -> _DocumentState:
-            return _document_state(
+            state = _document_state(
                 await send({"v": 1, "cmd": "evaluate", "sid": sid, "script": _DOCUMENT_STATE_SCRIPT})
             )
+            if navigation is not None and state.status == 429:
+                navigation.update(refused=True, refused_at=state.url)
+            return state
+
+        # Where the browser was last seen, and whether it ever left the first page.
+        on, moved = navigated_url or url, False
 
         async def read_document() -> tuple[str, Optional[str], _DocumentState]:
-            on = navigated_url or url
-            moved = False
+            nonlocal on, moved
             for _ in range(READS_OF_A_MOVING_PAGE):
                 html, content_url = _page_content(await command("get_content"))
                 state = await read_state()
@@ -802,9 +817,9 @@ async def scrape(
             # browser session for the same answer.
             raise
         except Exception as exc:
-            if navigation.get("first_status") == 429:
+            if navigation.get("refused"):
                 # The host wants to be left alone, so no new session asks it again.
-                raise StarSearchEmptyPageError(url, None, 429) from exc
+                raise StarSearchEmptyPageError(url, navigation.get("refused_at"), 429) from exc
             if attempt == retries - 1:
                 raise
             await asyncio.sleep(0.4 * (attempt + 1))
@@ -1043,7 +1058,7 @@ async def search_web(
         navigation: dict[str, Any] = {}
         try:
             html, _, egress = await _fetch_page(addr, url, proxy=proxy, navigation=navigation)
-            if navigation.get("first_status") == 429:
+            if navigation.get("refused"):
                 raise too_many
             status = navigation.get("status") or 200
             page = BeautifulSoup(html, "html.parser")
@@ -1058,7 +1073,7 @@ async def search_web(
         except SearchBlockedError:
             raise
         except Exception as exc:
-            if 429 in (navigation.get("first_status"), navigation.get("status")):
+            if navigation.get("refused") or navigation.get("status") == 429:
                 raise too_many from exc
             last_error = exc
             if attempt == retries - 1:

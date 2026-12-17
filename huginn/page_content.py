@@ -127,7 +127,9 @@ def absolute_link(href: str, base_url: str) -> Optional[str]:
     try:
         link = urljoin(base_url, href)
         parts = urlsplit(link)
-        reachable = parts.scheme == "mailto" or (parts.scheme in ("http", "https") and parts.hostname)
+        # A password in an address would end up in results and be inherited by links.
+        web = parts.scheme in ("http", "https") and parts.hostname and "@" not in parts.netloc
+        reachable = parts.scheme == "mailto" or web
         parts.port  # Raises for a port that is no number.
     except ValueError:
         return None
@@ -157,9 +159,10 @@ def make_links_absolute(root: Tag, base_url: str) -> None:
         if not source:
             del image["src"]  # It would become the address of the page.
         elif not source.startswith("data:"):
-            try:
-                image["src"] = urljoin(base_url, source)
-            except ValueError:
+            address = absolute_link(source, base_url)
+            if address:
+                image["src"] = address
+            else:
                 del image["src"]
 
 

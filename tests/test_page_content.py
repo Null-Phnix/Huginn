@@ -413,3 +413,19 @@ async def test_scrape_answer_names_a_bot_check(monkeypatch):
         many = (await client.post("/v1/flock", json={"urls": ["https://x.example/wall"]})).json()
     assert one["error_code"] == "captcha_detected"
     assert many["data"][0]["error_code"] == "captcha_detected"
+
+
+@pytest.mark.parametrize("base", ["https://a.example/", "https://alice:Secret@a.example/"])
+def test_password_in_an_address_on_the_page_is_not_passed_on(base):
+    html = '<base href="https://alice:Secret@b.example/"><a href="https://alice:Secret@c.example/">C</a><a href="/d">D</a>'
+    soup = BeautifulSoup(html + '<img src="https://alice:Secret@c.example/i.png" alt="I">', "html.parser")
+    make_links_absolute(soup, page_base_url(soup, "https://a.example/"))
+    assert "https://a.example/d" in str(soup)
+    assert "Secret" not in str(soup.find_all(["a", "img"]))
+    assert absolute_link("/x", base) == ("https://a.example/x" if "@" not in base else None)
+
+
+def test_picture_from_a_password_base_has_no_address():
+    soup = BeautifulSoup('<img src="/i.png" alt="I">', "html.parser")
+    make_links_absolute(soup, "https://alice:Secret@a.example/")
+    assert str(soup) == '<img alt="I"/>'

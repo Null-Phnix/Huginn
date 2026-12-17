@@ -193,6 +193,8 @@ def read_relevant(markdown: str, query: str, max_chars: int) -> tuple[str, dict[
     the outline is given, so the caller can pick a part or ask in other words.
     Each range in ``passages`` is the exact place of its text on the page.
     """
+    if max_chars < 1:
+        raise ValueError("max_chars must be at least 1")
     # No passage is larger than the budget, so the best one always fits.
     passages = _passages(markdown, min(_PASSAGE_CHARS, max_chars))
     scores = _scores(passages, markdown, query) if passages else []

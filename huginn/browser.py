@@ -483,6 +483,7 @@ class BrowserManager:
             response = await page.goto(url, wait_until=wait_until)
             if not response:
                 logger.warning(f"No response for {url}")
+                self.last_status_code, self.last_url = 0, url  # Another navigation may have set them.
                 return False
 
             # Handle challenge pages (Cloudflare, etc.)

@@ -597,12 +597,14 @@ class Scraper:
                 if exc.status and _unhealthy_status(exc.status):
                     raise  # The host wants to be left alone.
                 # The browser may still reach it.
-                logger.info(f"No direct download of {url}: {exc}")
+                logger.info(f"No direct download from {extract_domain(url)}: {type(exc).__name__}")
                 pdf, failed_download = None, exc
             if pdf:
                 return await self._postprocess_result(
                     url, pdf, remove_base64_images, change_tracking, backend="document"
                 )
+        empty_status: Optional[int] = None
+        ss: Optional[ScrapeData] = None
         if mode != RenderMode.LIGHT and not starsearch_unsupported:
             try:
                 from . import starsearch_scrape
@@ -674,9 +676,12 @@ class Scraper:
                     ) from failed_download
                 if starsearch_enforced or _unhealthy_status(empty.status or 200):
                     raise
+                empty_status = empty.status if (empty.status or 0) >= 400 else None
                 logger.warning(f"{empty}, falling back to Playwright")
             except Exception as e:
-                if starsearch_enforced:
+                # After a refusal no other browser asks the same host.
+                refused = ss is not None and (ss.metadata or {}).get("status_code") == 429
+                if starsearch_enforced or refused:
                     raise
                 if str(e) == "StarSearch TCP is not configured":
                     logger.warning("StarSearch is not configured (set HUGINN_STARSEARCH_TCP); using Playwright")
@@ -795,7 +800,7 @@ class Scraper:
                             "backend": "playwright",
                         })
                     reason = f"Navigation failed. {failed_download}" if failed_download else "Navigation failed"
-                    status = (failed_download and failed_download.status) or 500
+                    status = (failed_download and failed_download.status) or empty_status or 500
                     return ScrapeData(metadata={"url": url, "status_code": status, "error": reason, "backend": "playwright"})
 
                 # Check if response is a PDF -- use PDF extractor instead
@@ -1056,7 +1061,7 @@ class Scraper:
         try:
             page = await read()
         except (httpx.HTTPError, official.OfficialSourceError) as exc:
-            logger.warning(f"Official API did not give {landed}: {type(exc).__name__}: {exc}")
+            logger.warning(f"The official API for {extract_domain(landed)} gave nothing: {type(exc).__name__}")
             return None
         metadata: Dict[str, Any] = {
             "url": landed,

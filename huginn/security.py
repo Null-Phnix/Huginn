@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import re
 import socket
 from dataclasses import dataclass
 from urllib.parse import urlparse
@@ -63,6 +64,11 @@ def refuse_credentials(url: str) -> None:
     """
     if "@" in urlparse(url).netloc:
         raise ValueError("URL must not contain a user name or password")
+
+
+def hide_credentials(text: str) -> str:
+    """The text with the user name and password taken out of every address in it."""
+    return re.sub(r"//[^/?#\s]*@", "//", text)
 
 
 async def validate_public_url(

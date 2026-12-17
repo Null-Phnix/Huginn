@@ -15,6 +15,7 @@ from typing import Any, Optional
 from urllib.parse import urlsplit
 
 from .models import EvidenceSource, ScrapeResponse, SkippedSource
+from .security import hide_credentials
 
 # Two pages of one site rarely disagree, so more of them is not a comparison.
 MAX_PER_SITE = 2
@@ -74,9 +75,12 @@ def _as_source(candidate: Candidate, response: ScrapeResponse) -> EvidenceSource
 
 async def _read(candidate: Candidate, fetch: Fetch) -> EvidenceSource | SkippedSource:
     try:
-        return _as_source(candidate, await fetch(candidate.url))
+        result = _as_source(candidate, await fetch(candidate.url))
     except Exception as exc:  # One bad page must not lose the others.
-        return SkippedSource(url=candidate.url, reason=f"{type(exc).__name__}: {exc}")
+        result = SkippedSource(url=candidate.url, reason=f"{type(exc).__name__}: {exc}")
+    if isinstance(result, SkippedSource):
+        return SkippedSource(url=hide_credentials(result.url), reason=hide_credentials(result.reason))
+    return result
 
 
 def _repeats(source: EvidenceSource, kept: list[EvidenceSource]) -> Optional[str]:

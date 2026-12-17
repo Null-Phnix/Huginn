@@ -167,6 +167,26 @@ class TestStatusBelongsToTheDocument:
                 {"html": "<main>b</main>"}, {}, {"html": "<main>b</main>"}, {},
             )
 
+    async def test_move_is_remembered_while_waiting_for_a_blank_page(self, daemon):
+        with pytest.raises(RuntimeError, match="kept moving"):
+            await self._metadata(
+                daemon, {"url": REQUESTED, "status": 200},
+                {"html": ""}, self._state(LANDED, 200), {"html": ""}, self._state(LANDED, 200),
+                *[{"html": "<main>where?</main>"}, {}] * 3,
+            )
+
+    @pytest.mark.parametrize("address", ["about:blank", "  ", "not an address"])
+    async def test_address_that_is_not_of_the_web_is_unknown(self, daemon, address):
+        metadata = await self._metadata(daemon, {"status": 200}, {"html": "<main>x</main>", "url": address}, {})
+        assert (metadata["url"], metadata["url_reported"]) == (REQUESTED, False)
+
+    async def test_password_of_a_landing_address_is_taken_out(self, daemon):
+        landed = LANDED.replace("//", "//alice:Secret@")
+        metadata = await self._metadata(
+            daemon, {"url": landed, "status": 200}, {"html": "<main>x</main>", "url": landed}, self._state(landed, 200)
+        )
+        assert metadata["url"] == LANDED
+
     async def test_unknown_landing_address_is_said_to_be_unknown(self, daemon):
         metadata = await self._metadata(daemon, {"status": 404}, {"html": "<main>x</main>"}, {})
         assert (metadata["url"], metadata["url_reported"], metadata["redirected"]) == (REQUESTED, False, None)
@@ -413,6 +433,7 @@ class TestSessionGetContentSelector:
             {"html": "  ", "matches": 1},
             {"html": "", "matches": 0, "text": "the whole page"},
             {"matches": 1},
+            {"html": PAGE, "matches": 1, "selector": "body"},
         ],
     )
     async def test_reply_that_may_not_be_filtered_is_an_error(self, session, result):
@@ -503,3 +524,25 @@ async def test_rate_limited_page_that_cannot_be_read_is_not_asked_for_again(daem
         await starsearch_scrape.scrape(REQUESTED, retries=3)
     assert info.value.status == 429
     assert [payload.get("cmd") for payload in holder["writer"].payloads].count("navigate") == 1
+
+
+@pytest.mark.parametrize(
+    "replies",
+    [
+        [{"url": {"not": "text"}, "status": 429}],
+        [{}, {"html": "<main>slow down</main>", "url": LANDED}, {"value": json.dumps({"url": LANDED, "status": 429})}, {}],
+    ],
+)
+async def test_rate_limit_seen_anywhere_is_kept_when_the_rest_fails(daemon, replies):
+    holder = daemon(_session(*replies))
+    with pytest.raises(StarSearchEmptyPageError) as info:
+        await starsearch_scrape.scrape(REQUESTED, formats=[OutputFormat.SCREENSHOT], retries=3)
+    assert info.value.status == 429
+    assert [payload.get("cmd") for payload in holder["writer"].payloads].count("navigate") == 1
+
+
+async def test_refusal_names_the_page_it_came_from(daemon):
+    daemon(_session({"url": LANDED, "status": 429}, {"nothing": "readable"}))
+    with pytest.raises(StarSearchEmptyPageError) as info:
+        await starsearch_scrape.scrape(REQUESTED, retries=3)
+    assert info.value.final_url == LANDED

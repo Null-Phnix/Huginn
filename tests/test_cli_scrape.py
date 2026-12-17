@@ -109,3 +109,18 @@ def test_password_of_an_address_is_not_written():
         result = runner.invoke(cli, ["scrape", "https://alice:Secret@example.com/a@b", "-F", "json"])
     assert json.loads(result.stdout)["metadata"]["url"] == "https://example.com/a@b"
     assert "Secret" not in result.output
+
+
+@pytest.mark.parametrize("failure", [RuntimeError("failed at https://alice:Secret@example.com/"), None])
+def test_failed_picture_leaves_the_old_one_alone(tmp_path, failure):
+    picture = tmp_path / "shot.png"
+    picture.write_bytes(b"old picture")
+    scraper = AsyncMock()
+    scraper.scrape.side_effect = failure
+    scraper.scrape.return_value = FAILED
+    with patch("huginn.cli._get_browser", AsyncMock()), patch("huginn.scraper.Scraper", return_value=scraper):
+        result = runner.invoke(cli, ["scrape", "https://example.com", "-f", "screenshot", "-o", str(picture)])
+        piped = runner.invoke(cli, ["scrape", "https://example.com", "-F", "json"])
+    assert result.exit_code == 1
+    assert picture.read_bytes() == b"old picture"
+    assert "Secret" not in result.output + result.stderr + piped.output + piped.stderr

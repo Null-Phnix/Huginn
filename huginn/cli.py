@@ -19,7 +19,6 @@ import asyncio
 import csv
 import json
 import platform
-import re
 import sys
 from datetime import datetime
 from io import StringIO
@@ -192,6 +191,7 @@ async def _i_scrape():
 async def _do_scrape(url: str, fmt: str, out: str, outfmt: str = "json"):
     from .models import OutputFormat, ScrapeData
     from .scraper import Scraper
+    from .security import hide_credentials
     fmt_map = {
         "markdown": OutputFormat.MARKDOWN,
         "html": OutputFormat.HTML,
@@ -220,8 +220,8 @@ async def _do_scrape(url: str, fmt: str, out: str, outfmt: str = "json"):
                 scraper = Scraper(browser)
                 data = await scraper.scrape(url=url, formats=formats)
             except Exception as exc:
-                shown = re.sub(r"//[^/?#]*@", "//", url)
-                data = ScrapeData(metadata={"url": shown, "error": str(exc) or type(exc).__name__})
+                error = hide_credentials(str(exc) or type(exc).__name__)
+                data = ScrapeData(metadata={"url": hide_credentials(url), "error": error})
 
         # If screenshot was requested and we have one, write it separately
         if data.screenshot:
@@ -236,8 +236,10 @@ async def _do_scrape(url: str, fmt: str, out: str, outfmt: str = "json"):
                 console.print(f"[green]Wrote screenshot {Path(png_path).resolve()}[/green]")
                 data.screenshot = None  # Remove from JSON output since it's on disk
 
-        _write_output(data.model_dump(exclude_none=True), out, outfmt)
         error = (data.metadata or {}).get("error")
+        # A failure is no picture, so it must not take the place of one.
+        if not (error and out.endswith((".png", ".jpg"))):
+            _write_output(data.model_dump(exclude_none=True), out, outfmt)
         if error:
             err_console.print(f"[red]Error: {error}[/red]")
             return 1

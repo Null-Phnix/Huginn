@@ -485,3 +485,21 @@ async def test_two_navigations_keep_their_own_outcome():
     assert await visit(page(200, "https://b.example/")) == (200, "https://b.example/")
     gate.set()
     assert await slow == (404, "https://a.example/slow")
+
+
+async def test_navigation_without_an_answer_does_not_show_that_of_another():
+    from huginn.browser import BrowserManager
+
+    browser, gate = BrowserManager(), asyncio.Event()
+    browser._is_challenge_page = AsyncMock(return_value=False)
+
+    async def no_answer(*_, **__):
+        await gate.wait()
+
+    slow = asyncio.create_task(browser.navigate(AsyncMock(goto=no_answer), "https://a.example/"))
+    await asyncio.sleep(0)
+    refused = MagicMock(status=429, ok=False, url="https://b.example/")
+    await browser.navigate(AsyncMock(goto=AsyncMock(return_value=refused)), "https://b.example/")
+    gate.set()
+    assert await slow is False
+    assert (browser.last_status_code, browser.last_url) == (0, "https://a.example/")

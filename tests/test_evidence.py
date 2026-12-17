@@ -81,6 +81,13 @@ class TestGather:
         assert [s.url[8] for s in sources] == ["a", "d", "e"]
         assert [(s.url[8], s.reason) for s in skipped] == [("b", "HTTP 403"), ("c", "RuntimeError: boom")]
 
+    async def test_password_in_an_address_is_not_repeated(self):
+        async def fetch(url):
+            raise RuntimeError(f"no {url}")
+
+        _, skipped = await gather([Candidate("https://alice:Secret@a.example/")], fetch, 1)
+        assert (skipped[0].url, skipped[0].reason) == ("https://a.example/", "RuntimeError: no https://a.example/")
+
     async def test_spare_pages_are_not_opened(self):
         fetch = reader()
         await gather(urls("a", "b", "c", "d"), fetch, 2)

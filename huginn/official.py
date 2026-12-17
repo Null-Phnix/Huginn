@@ -191,7 +191,8 @@ async def _read_stack_question(site: str, question_id: str, url: str) -> Officia
     if not question:
         raise OfficialSourceError("Stack Exchange has no such question")
     asked = question[0]
-    if any(post.get("question_id") != int(question_id) for post in (asked, *answers)):
+    numbers = [post.get("question_id") for post in (asked, *answers)]
+    if any(type(number) is not int or number != int(question_id) for number in numbers):
         raise OfficialSourceError("Stack Exchange gave another question")
     title = unescape(asked["title"])
     texts = [_post_markdown(post, url) for post in (asked, *answers)]
@@ -199,7 +200,7 @@ async def _read_stack_question(site: str, question_id: str, url: str) -> Officia
         raise OfficialSourceError("Stack Exchange gave no text for this question")
     parts = [f"# {title}", texts[0]]
     for answer, text in zip(answers, texts[1:]):
-        accepted = ", accepted" if answer["is_accepted"] else ""
+        accepted = ", accepted" if answer["is_accepted"] is True else ""
         if text:
             parts += [f"## Answer ({answer['score']} votes{accepted})", text]
     notes = []
@@ -265,8 +266,9 @@ async def _read_pubmed(pubmed_id: str) -> OfficialPage:
     )
     text = response.text.replace("\r\n", "\n").strip()
     blocks = [" ".join(block.split()) for block in text.split("\n\n") if block.strip()]
-    # Each record ends with its own number. A page about an error does not.
-    if len(blocks) < 2 or not re.search(rf"^PMID: {pubmed_id}\b", text, re.MULTILINE):
+    # Each record ends with its own number, after a citation and a title. A page
+    # about an error does not, and a second record would be another article.
+    if len(blocks) < 3 or set(re.findall(r"^PMID: (\d+)", text, re.MULTILINE)) != {pubmed_id}:
         raise OfficialSourceError("PubMed has no such record")
     # The first block is the citation and the second the title.
     title = blocks[1]
@@ -311,6 +313,8 @@ async def _search_pubmed(query: str, limit: int) -> list[Hit]:
     if "ERROR" in answer:
         raise OfficialSourceError(f"PubMed could not search: {answer['ERROR']}")
     ids = _list(answer["idlist"])
+    if not all(isinstance(i, str) and i.isdecimal() for i in ids):
+        raise OfficialSourceError("PubMed gave a record without a number")
     if not ids:
         return []
     summary = await _get_ncbi(
@@ -321,7 +325,7 @@ async def _search_pubmed(query: str, limit: int) -> list[Hit]:
     hits = [
         Hit(f"https://pubmed.ncbi.nlm.nih.gov/{i}/", _plain(records[i]["title"]), records[i].get("source", ""))
         for i in ids
-        if "title" in records.get(i, {})
+        if "title" in records.get(i, {}) and records[i].get("uid", i) == i
     ]
     if not hits:
         raise OfficialSourceError("PubMed found records and gave none of them")
@@ -341,6 +345,7 @@ async def _search_wikipedia(query: str, limit: int) -> list[Hit]:
             f"{_plain(page['excerpt'])} {page.get('description') or ''}".strip(),
         )
         for page in _list(found.json()["pages"])
+        if page["key"]
     ]
 
 
@@ -363,6 +368,8 @@ def reader_for(url: str) -> Optional[Callable[[], Awaitable[OfficialPage]]]:
 
     It raises OfficialSourceError or httpx.HTTPError when the API has no text.
     """
+    if "@" in urlsplit(url).netloc:
+        return None
     if question := _stack_question(url):
         return lambda: _checked(_read_stack_question(*question, url))
     if pubmed_id := _pubmed_id(url):

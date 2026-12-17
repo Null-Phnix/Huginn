@@ -21,6 +21,7 @@ import aiohttp
 from anyio import CapacityLimiter
 from anyio.lowlevel import RunVar
 
+from .page_content import absolute_link
 from .security import (
     PinnedResolver,
     UnresolvedHostnameError,
@@ -176,10 +177,18 @@ async def _run_reader(body: bytes, timeout: float) -> dict[str, Any]:
         raise DocumentError("The PDF reader stopped while it read this file")
     try:
         found = json.loads(answer)
-        if "error" in found or (isinstance(found["title"], str) and isinstance(found["links"], list)):
+    except ValueError:
+        found = None
+    if isinstance(found, dict):
+        links = found.get("links")
+        if isinstance(found.get("error"), str):
             return found
-    except (ValueError, TypeError, KeyError):
-        pass
+        if (
+            isinstance(found.get("title"), str)
+            and isinstance(links, list)
+            and all(isinstance(link, str) for link in links)
+        ):
+            return found
     raise DocumentError("The PDF reader gave an answer of another shape")
 
 
@@ -201,8 +210,9 @@ async def read_pdf(body: bytes, url: str, *, timeout: float = 30.0) -> PdfText:
         f"## Page {number}\n\n{text or '[No text on this page]'}" for number, text in enumerate(pages, 1)
     )
     name = unquote(urlparse(url).path.rsplit("/", 1)[-1])
+    links = [link for link in answer["links"] if absolute_link(link, "")]
     empty = [number for number, text in enumerate(pages, 1) if not text]
-    return PdfText(markdown, answer["title"] or name, len(pages), empty, answer["links"])
+    return PdfText(markdown, answer["title"] or name, len(pages), empty, links)
 
 
 async def fetch_pdf(
