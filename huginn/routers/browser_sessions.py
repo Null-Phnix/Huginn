@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import hashlib
 import hmac
+import logging
 import re
 import time
 import urllib.parse
@@ -49,6 +50,13 @@ from ..session_downloads import (
 from ..starsearch_scrape import daemon_command, daemon_status, validate_egress_descriptor
 from ..state import get_state
 from ..utils import get_proxy_provider, proxy_failure_likely
+
+logger = logging.getLogger(__name__)
+
+# How long to wait for StarSearch to close a session that nobody will use.
+_DISCARD_SECONDS = 10.0
+# The loop keeps only a weak reference to a task, so running closes are held here.
+_closing: set[asyncio.Task[None]] = set()
 
 _CONTEXT_NAME = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 
@@ -205,12 +213,28 @@ def _daemon_download_error(exc: Exception) -> HTTPException:
     )
 
 
-async def _discard_session(session_id: str) -> None:
-    """Close a session Huginn will not hand out. The caller's error matters more than this one."""
+async def _close_unseen_session(session_id: str) -> None:
     try:
-        await daemon_command({"v": 1, "cmd": "close_session", "sid": session_id})
-    except Exception:
-        pass
+        payload = {"v": 1, "cmd": "close_session", "sid": session_id}
+        await asyncio.wait_for(daemon_command(payload), _DISCARD_SECONDS)
+    except Exception as exc:
+        # Only the kind of error: the daemon's detail can hold an address.
+        logger.warning(
+            "StarSearch did not close a new session that nobody will use: %s",
+            daemon_category(exc) or type(exc).__name__,
+        )
+
+
+async def _discard_session(session_id: str) -> None:
+    """Close a session Huginn will not hand out. The caller's error matters more than this one.
+
+    The close goes on when the request is cancelled meanwhile, because nobody
+    else knows this session.
+    """
+    closing = asyncio.create_task(_close_unseen_session(session_id))
+    _closing.add(closing)
+    closing.add_done_callback(_closing.discard)
+    await asyncio.shield(closing)
 
 
 async def _confirm_downloads(session_id: str) -> None:
@@ -222,6 +246,9 @@ async def _confirm_downloads(session_id: str) -> None:
     try:
         response = await daemon_command({"v": 1, "cmd": "list_downloads", "sid": session_id})
         checked_files(response.get("result"))
+    except asyncio.CancelledError:
+        await _discard_session(session_id)
+        raise
     except Exception as exc:
         await _discard_session(session_id)
         if is_unknown_command(exc):
@@ -1084,8 +1111,10 @@ def create_browser_sessions_router(config: HuginnConfig, verify_api_key) -> APIR
             # The lock is taken again for each piece and let go before the
             # piece is sent, so a slow reader never holds the session, and a
             # session that expired or closed meanwhile ends the body.
-            yield first
+            nonlocal first
             offset, done = len(first), is_last
+            yield first
+            first = b""  # Up to 8 MiB, not needed while the rest is sent.
             while not done:
                 async with owned_download_session(session_id, authorization, metadata):
                     chunk, _, done = await read_piece(session_id, name, offset, size)

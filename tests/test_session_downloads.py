@@ -13,6 +13,7 @@ from httpx import ASGITransport, AsyncClient
 
 from huginn.api import create_app
 from huginn.config import HuginnConfig
+from huginn.routers import browser_sessions
 from huginn.session_downloads import PIECE_BYTES, PieceError, checked_piece
 from huginn.starsearch_scrape import _response_error
 from huginn.state import get_state, reset_state
@@ -51,6 +52,9 @@ class FakeDaemon:
         self.listing = None
         self.list_gate: asyncio.Event | None = None
         self.list_entered = asyncio.Event()
+        self.close_gate: asyncio.Event | None = None
+        self.close_entered = asyncio.Event()
+        self.closed = 0
 
     def fail(self, payload: dict, error: str, detail: str | None = None):
         raise _response_error({"ok": False, "error": error, "detail": detail}, payload["cmd"])
@@ -95,6 +99,10 @@ class FakeDaemon:
                 f"{payload['url']} is a download and this session may not download",
             )
         if cmd == "close_session":
+            self.close_entered.set()
+            if self.close_gate:
+                await self.close_gate.wait()
+            self.closed += 1
             return {"ok": True, "sid": SID, "result": {"closed": True, "warnings": []}}
         return {"ok": True, "sid": SID, "result": {"url": payload.get("url")}}
 
@@ -416,9 +424,10 @@ def test_a_piece_field_of_the_wrong_type_is_refused(piece):
 
 
 def test_a_later_piece_at_offset_true_is_refused():
-    piece = _piece(offset=True, size=5, data=base64.b64encode(b"b").decode())
-    with pytest.raises(PieceError):
-        checked_piece(piece, name="f", offset=1, size=5)
+    """Four bytes from byte 1 end a file of 5, so only the type of the offset is wrong."""
+    assert checked_piece(_piece(offset=1, size=5), name="f", offset=1, size=5) == (b"abcd", 5, True)
+    with pytest.raises(PieceError, match="at offset True"):
+        checked_piece(_piece(offset=True, size=5), name="f", offset=1, size=5)
 
 
 @pytest.mark.asyncio
@@ -547,9 +556,8 @@ async def test_a_close_waits_for_a_download_list_in_flight(daemon, config):
     assert closed.json()["status"] == "closed"
 
 
-async def _stream_and_meddle(config: HuginnConfig, meddle) -> list[bytes]:
-    """Fetch f.bin through the ASGI app, calling `meddle()` after the first piece is sent."""
-    app = create_app(config)
+async def _stream(config: HuginnConfig, send) -> None:
+    """Fetch f.bin through the ASGI app."""
     scope = {
         "type": "http",
         "asgi": {"version": "3.0"},
@@ -563,10 +571,16 @@ async def _stream_and_meddle(config: HuginnConfig, meddle) -> list[bytes]:
         "client": ("127.0.0.1", 1),
         "server": ("test", 80),
     }
-    bodies: list[bytes] = []
 
     async def receive():
         await asyncio.sleep(3600)
+
+    await create_app(config)(scope, receive, send)
+
+
+async def _stream_and_meddle(config: HuginnConfig, meddle) -> list[bytes]:
+    """Fetch f.bin, calling `meddle()` after the first piece is sent."""
+    bodies: list[bytes] = []
 
     async def send(message):
         if message["type"] == "http.response.body" and message.get("body"):
@@ -575,7 +589,7 @@ async def _stream_and_meddle(config: HuginnConfig, meddle) -> list[bytes]:
                 await meddle()
 
     with pytest.raises(RuntimeError, match="response already started"):
-        await app(scope, receive, send)
+        await _stream(config, send)
     return bodies
 
 
@@ -632,3 +646,84 @@ async def test_a_session_reopened_under_the_same_id_is_not_read_mid_stream(daemo
     assert bodies == [b"0123"]
     offsets = [call["offset"] for call in daemon.calls if call["cmd"] == "get_download"]
     assert offsets == [0]
+
+
+@pytest.mark.asyncio
+async def test_the_first_piece_is_let_go_after_it_is_sent(daemon, config, monkeypatch):
+    daemon.files = {"f.bin": (b"0123456789", True)}
+    daemon.piece_bytes = 4
+    freed: list[bytes] = []
+
+    class Piece(bytes):
+        def __del__(self):
+            freed.append(bytes(self))
+
+    def watched(*args, **kwargs):
+        chunk, size, is_last = checked_piece(*args, **kwargs)
+        return Piece(chunk), size, is_last
+
+    monkeypatch.setattr("huginn.routers.browser_sessions.checked_piece", watched)
+    freed_before_the_last: list[bytes] = []
+
+    def note(offset, piece):
+        if offset == 8:
+            freed_before_the_last.extend(freed)
+        return piece
+
+    daemon.tamper = note
+    async with _client(config) as client:
+        await _open(client, allow_downloads=True)
+    sent = []
+
+    async def send(message):
+        sent.append(len(message.get("body", b"")))
+
+    await _stream(config, send)
+    assert sum(sent) == 10
+    assert b"0123" in freed_before_the_last
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("times", [1, 2])
+async def test_a_request_cancelled_while_it_opens_leaves_no_session(daemon, config, times):
+    """The second cancel comes while StarSearch is still closing the session."""
+    daemon.list_gate, daemon.close_gate = asyncio.Event(), asyncio.Event()
+    async with _client(config) as client:
+        opening = asyncio.create_task(
+            client.post("/v1/browser/sessions", json={"allow_downloads": True}, headers=AUTH)
+        )
+        await asyncio.wait_for(daemon.list_entered.wait(), timeout=5)
+        opening.cancel()
+        await asyncio.wait_for(daemon.close_entered.wait(), timeout=5)
+        if times == 2:
+            opening.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(opening, timeout=5)
+        daemon.close_gate.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(opening, timeout=5)
+    await asyncio.wait_for(asyncio.gather(*browser_sessions._closing), timeout=5)
+
+    assert daemon.closed == 1
+    assert SID not in get_state().browser_sessions
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stuck", [False, True])
+async def test_a_failed_clean_up_is_logged_without_an_address(daemon, config, caplog, monkeypatch, stuck):
+    monkeypatch.setattr(browser_sessions, "_DISCARD_SECONDS", 0.05)
+    daemon.knows_downloads = False
+    if stuck:
+        daemon.close_gate = asyncio.Event()
+    else:
+        daemon.errors["close_session"] = ("SessionCrashed", "at https://a.example/?token=Secret")
+    async with _client(config) as client:
+        response = await asyncio.wait_for(
+            client.post("/v1/browser/sessions", json={"allow_downloads": True}, headers=AUTH), timeout=5
+        )
+
+    assert response.json()["detail"]["code"] == "starsearch_downloads_unsupported"
+    lines = [r.getMessage() for r in caplog.records if r.name == "huginn.routers.browser_sessions"]
+    assert len(lines) == 1
+    assert ("TimeoutError" if stuck else "SessionCrashed") in lines[0]
+    assert "Secret" not in lines[0] and "a.example" not in lines[0]
