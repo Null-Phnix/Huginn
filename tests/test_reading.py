@@ -362,3 +362,14 @@ def test_word_at_a_cut_is_still_found(filler):
 def test_no_room_is_an_error_and_not_an_endless_loop(size):
     with pytest.raises(ValueError, match="at least 1"):
         read_relevant("article", "article", size)
+
+
+async def test_long_error_page_is_cut_as_asked(monkeypatch):
+    page = ScrapeData(markdown=GUIDE * 20, metadata={"status_code": 404})
+    monkeypatch.setattr(Scraper, "scrape", AsyncMock(return_value=page))
+    monkeypatch.setattr(get_state(), "browser", object())
+    async with AsyncClient(transport=ASGITransport(app=create_app(HuginnConfig())), base_url="http://test") as client:
+        body = {"url": "https://x.example/gone", "max_chars": 500, "start_char": 10, "page_version": "0" * 16}
+        answer = (await client.post("/v1/probe", json=body)).json()
+    assert (answer["success"], answer["error_code"]) == (False, "not_found")
+    assert 0 < len(answer["data"]["markdown"]) <= 500

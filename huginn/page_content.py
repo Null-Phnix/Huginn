@@ -129,7 +129,7 @@ def absolute_link(href: str, base_url: str) -> Optional[str]:
         parts = urlsplit(link)
         # A password in an address would end up in results and be inherited by links.
         web = parts.scheme in ("http", "https") and parts.hostname and "@" not in parts.netloc
-        reachable = parts.scheme == "mailto" or web
+        reachable = (parts.scheme == "mailto" and not parts.netloc) or web
         parts.port  # Raises for a port that is no number.
     except ValueError:
         return None

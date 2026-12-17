@@ -551,7 +551,7 @@ async def _fetch_page(
                 await send({"v": 1, "cmd": "evaluate", "sid": sid, "script": _DOCUMENT_STATE_SCRIPT})
             )
             if navigation is not None and state.status == 429:
-                navigation.update(refused=True, refused_at=state.url)
+                navigation.update(refused=True, refused_at=state.url or navigation.get("refused_at"))
             return state
 
         # Where the browser was last seen, and whether it ever left the first page.
@@ -809,10 +809,17 @@ async def scrape(
                 final_url=navigation.get("final_url"),
                 status_code=navigation.get("status"),
             )
-            if navigation.get("blank") and not _supplies_any(result, formats):
+            # A splash page has a picture and no text. Without this it was a success
+            # that gave nothing.
+            refusal = result.metadata.get("blocked_by") or (navigation.get("status") or 200) >= 400
+            chosen = include_tags or exclude_tags  # The caller may have picked an empty part.
+            no_text = OutputFormat.MARKDOWN in formats and not result.markdown and not (refusal or chosen)
+            if (navigation.get("blank") or no_text) and not _supplies_any(result, formats):
                 raise empty
             return result
-        except StarSearchEmptyPageError:
+        except StarSearchEmptyPageError as blank:
+            if navigation.get("refused") and blank.status != 429:
+                raise StarSearchEmptyPageError(url, navigation.get("refused_at"), 429) from blank
             # Permanent: the page loaded and is empty. Retrying opens a new
             # browser session for the same answer.
             raise

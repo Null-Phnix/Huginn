@@ -68,7 +68,8 @@ def refuse_credentials(url: str) -> None:
 
 def hide_credentials(text: str) -> str:
     """The text with the user name and password taken out of every address in it."""
-    return re.sub(r"//[^/?#\s]*@", "//", text)
+    # Only right after a scheme. A path can hold "//name@version" too.
+    return re.sub(r"(?<=[a-zA-Z]:)//[^/?#\s]*@", "//", text)
 
 
 async def validate_public_url(

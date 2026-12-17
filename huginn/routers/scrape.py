@@ -190,6 +190,9 @@ async def _do_scrape(request: Request, req: ScrapeRequest, config: HuginnConfig)
                 proxy_lease.report_failure(message)
             _replay_status = "error"
             _replay_error = message
+            if req.reads_a_part and data and data.markdown:
+                # An error page can be long as well. Its version is no concern here.
+                data = await asyncio.to_thread(_read_as_asked, req.model_copy(update={"page_version": None}), data)
             return ScrapeResponse(
                 success=False,
                 data=data,

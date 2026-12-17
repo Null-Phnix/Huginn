@@ -368,8 +368,9 @@ def reader_for(url: str) -> Optional[Callable[[], Awaitable[OfficialPage]]]:
 
     It raises OfficialSourceError or httpx.HTTPError when the API has no text.
     """
-    if "@" in urlsplit(url).netloc:
-        return None
+    parts = urlsplit(url)
+    if "@" in parts.netloc or parts.port not in (None, 80, 443):
+        return None  # Another port is another site.
     if question := _stack_question(url):
         return lambda: _checked(_read_stack_question(*question, url))
     if pubmed_id := _pubmed_id(url):

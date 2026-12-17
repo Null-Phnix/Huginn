@@ -88,6 +88,8 @@ class TestAddresses:
             "https://pubmed.ncbi.nlm.nih.gov/?term=cat",
             "https://example.com/123/",
             "https://alice:Secret@stackoverflow.com/questions/42",
+            "https://stackoverflow.com:8443/questions/42",
+            "https://pubmed.ncbi.nlm.nih.gov:8443/123/",
             "https://pubmed.ncbi.nlm.nih.gov/123/citations/",
             "https://pmc.ncbi.nlm.nih.gov/articles/PMC12/figure/F1/",
             "https://pmc.ncbi.nlm.nih.gov/articles/PMC12/pdf/main.pdf",

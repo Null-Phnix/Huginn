@@ -21,6 +21,7 @@ from huginn.page_content import (
     shows_nothing,
 )
 from huginn.scraper import Scraper
+from huginn.security import hide_credentials
 from huginn.starsearch_scrape import StarSearchEmptyPageError, _html_to_scrapedata
 from huginn.state import get_state
 from huginn.utils import failure_code, scrape_failure
@@ -429,3 +430,40 @@ def test_picture_from_a_password_base_has_no_address():
     soup = BeautifulSoup('<img src="/i.png" alt="I">', "html.parser")
     make_links_absolute(soup, "https://alice:Secret@a.example/")
     assert str(soup) == '<img alt="I"/>'
+
+
+def test_at_sign_in_a_path_is_no_password():
+    address = "https://a.example/files//release@v2/report"
+    assert hide_credentials(address) == starsearch_scrape._web_address(address) == address
+    assert hide_credentials("no https://alice:Secret@a.example/x@y here") == "no https://a.example/x@y here"
+
+
+def test_mail_address_is_a_link_and_mail_with_a_password_is_not():
+    assert absolute_link("mailto:alice@a.example", "https://a.example/") == "mailto:alice@a.example"
+    assert absolute_link("mailto://alice:Secret@a.example", "https://a.example/") is None
+
+
+class TestPageWithoutText:
+    SPLASH = "<body><main><svg></svg></main></body>"
+
+    async def _scrape(self, daemon, formats=(OutputFormat.MARKDOWN,), status=200, html=SPLASH, **options):  # noqa: F811
+        state = {"value": json.dumps({"status": status, "url": PAGE})}
+        daemon(_session({"status": status, "url": PAGE}, {"html": html, "url": PAGE}, state))
+        return await starsearch_scrape.scrape(PAGE, formats=list(formats), retries=1, **options)
+
+    async def test_splash_page_is_no_success(self, daemon):  # noqa: F811
+        with pytest.raises(StarSearchEmptyPageError):
+            await self._scrape(daemon)
+
+    async def test_other_answers_without_text_stay_as_they_are(self, daemon):  # noqa: F811
+        assert (await self._scrape(daemon, status=404)).metadata["status_code"] == 404
+        assert (await self._scrape(daemon, include_tags=["p"])).markdown == ""
+        assert (await self._scrape(daemon, [OutputFormat.MARKDOWN, OutputFormat.HTML])).html
+
+    async def test_refusal_is_kept_when_the_page_is_blank(self, daemon):  # noqa: F811
+        calm = {"value": json.dumps({"status": 200, "url": PAGE})}
+        blank = [{"html": "<body></body>", "url": PAGE}, calm] * 3
+        daemon(_session({"status": 429, "url": PAGE}, *blank))
+        with pytest.raises(StarSearchEmptyPageError) as info:
+            await starsearch_scrape.scrape(PAGE, retries=1)
+        assert info.value.status == 429
