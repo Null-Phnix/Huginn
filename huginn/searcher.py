@@ -465,7 +465,7 @@ class Searcher:
                     return item
                 except Exception as e:
                     self._report_proxy_failure(e)
-                    logger.warning(f"Failed to scrape {result.get('link', '')}: {e}")
+                    logger.warning(f"Failed to scrape {result.get('link', '')}: {text_of(e)}")
                     # Return just the search snippet
                     return SearchResultItem(
                         metadata={

@@ -27,6 +27,7 @@ from typing import Any, Dict, List, Optional
 
 from .browser import BrowserManager
 from .circuit_breaker import extract_domain, get_circuit_breaker
+from .errors import text_of
 from .extractor import Extractor
 from .mapper import Mapper
 from .models import OutputFormat
@@ -276,7 +277,7 @@ class ResearchAgent:
                 for sq in sub_qs
             ]
         except Exception as e:
-            logger.warning(f"Query decomposition failed: {e}, using fallback")
+            logger.warning(f"Query decomposition failed: {text_of(e)}, using fallback")
             keywords = [k.strip() for k in query.split() if len(k) > 4][:5]
             return [SubQuery(text=q, parent_query=query) for q in keywords[:3]]
 
@@ -300,7 +301,7 @@ class ResearchAgent:
                 except Exception as e:
                     sq.status = "failed"
                     sq.error = own_words(e)[:200]
-                    logger.error(f"Sub-query failed: {sq.text[:50]} -- {e}")
+                    logger.error(f"Sub-query failed: {sq.text[:50]} -- {text_of(e)}")
 
         await asyncio.gather(*[worker(sq) for sq in sub_queries])
 
@@ -341,7 +342,7 @@ class ResearchAgent:
             if urls:
                 return urls
         except Exception as e:
-            logger.debug(f"Source discovery failed for '{query}': {e}")
+            logger.debug(f"Source discovery failed for '{query}': {text_of(e)}")
 
         # Try known source hints
         if sub_query.source_hint == "academic":
@@ -396,7 +397,7 @@ class ResearchAgent:
             return source
 
         except Exception as e:
-            logger.debug(f"Failed to scrape {url}: {e}")
+            logger.debug(f"Failed to scrape {url}: {text_of(e)}")
             return None
 
     def _score_relevance(self, content: str, query: str) -> float:
@@ -455,7 +456,7 @@ class ResearchAgent:
                     source_b=c["source_b"],
                 )
         except Exception as e:
-            logger.debug(f"Contradiction detection failed: {e}")
+            logger.debug(f"Contradiction detection failed: {text_of(e)}")
 
     async def _identify_gaps(self, report: ResearchReport) -> None:
         """Identify missing aspects of the research topic."""
@@ -481,7 +482,7 @@ class ResearchAgent:
             for gap in data.get("gaps", []):
                 report.add_gap(gap)
         except Exception as e:
-            logger.debug(f"Gap identification failed: {e}")
+            logger.debug(f"Gap identification failed: {text_of(e)}")
 
     async def _synthesize(
         self, query: str, report: ResearchReport, passes: int = 2
@@ -517,7 +518,7 @@ class ResearchAgent:
         try:
             draft = await self.extractor._call_llm(messages, schema=None)
         except Exception as e:
-            logger.error(f"Synthesis failed: {e}")
+            logger.error(f"Synthesis failed: {text_of(e)}")
             return f"Synthesis failed: {own_words(e)}"
 
         # Additional refinement passes
@@ -534,7 +535,7 @@ class ResearchAgent:
                 ]
                 draft = await self.extractor._call_llm(messages, schema=None)
             except Exception as e:
-                logger.debug(f"Refinement pass {i+1} failed: {e}")
+                logger.debug(f"Refinement pass {i+1} failed: {text_of(e)}")
                 break
 
         return draft

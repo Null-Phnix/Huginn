@@ -6,6 +6,7 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from ..config import HuginnConfig
+from ..errors import text_of
 from ..models import OutputFormat, SearchEngineHealthResponse, SearchRequest, SearchResponse
 from ..proxy import ProxyConfigurationError, ProxyUnavailable
 from ..searcher import SEARCH_ENGINE_HEALTH, Searcher
@@ -77,7 +78,7 @@ async def _do_search(req: SearchRequest) -> SearchResponse:
             metadata=searcher.last_metadata,
         )
     except Exception as e:
-        logger.error(f"Search failed: {e}", exc_info=True)
+        logger.error(f"Search failed: {text_of(e)}", exc_info=True)
         return SearchResponse(success=False, error=own_words(e), error_code="search_failed")
 
 

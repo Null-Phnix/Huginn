@@ -132,6 +132,15 @@ def shown(address: Any) -> str:
     return urlunsplit((parts.scheme, parts.netloc.rpartition("@")[2], parts.path, "", ""))
 
 
+def _http_status(exc: BaseException) -> Optional[int]:
+    """The status in an HTTP library's error, when it has a real one."""
+    try:
+        status = exc.response.status_code  # type: ignore[attr-defined]
+    except Exception:  # There is none, or the library's own code fails.
+        return None
+    return status if type(status) is int and 100 <= status <= 999 else None
+
+
 def own_words(exc: BaseException, address: Any = None) -> str:
     """What to tell a caller about an error.
 
@@ -149,8 +158,8 @@ def own_words(exc: BaseException, address: Any = None) -> str:
         return text or kind.__name__
     else:
         said = kind.__name__ if library == "builtins" else f"{library} raised {kind.__name__}"
-    status = getattr(getattr(exc, "response", None), "status_code", None)
+    status = _http_status(exc)
     known = [f"net::{code}" for code in _NET_CODE.findall(text) if code in _NET_CODES]
-    code = f"HTTP {status}" if type(status) is int else "".join(known[:1])
+    code = f"HTTP {status}" if status else "".join(known[:1])
     site = origin(address)
     return said + (f" ({code})" if code else "") + (f" at {site[1]}" if site else "")

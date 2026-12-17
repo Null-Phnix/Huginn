@@ -18,6 +18,7 @@ from urllib.parse import urlparse
 import httpx
 
 from .browser import BrowserManager
+from .errors import text_of
 from .models import OutputFormat, ScrapeData
 from .scraper import Scraper
 from .utils import scrape_failure
@@ -400,7 +401,7 @@ class Crawler:
                             on_progress(result.completed, len(result.queued))
 
                     except Exception as e:
-                        logger.error(f"Crawl error on {url}: {e}")
+                        logger.error(f"Crawl error on {url}: {text_of(e)}")
                         result.errors.append(f"{shown(url)}: {own_words(e)}")
 
                 # Update pending count: new URLs in, this one out

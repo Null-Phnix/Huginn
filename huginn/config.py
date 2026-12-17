@@ -201,18 +201,18 @@ def read_secret_file(path: str, setting: str, owner_env: str) -> str:
     try:
         fd = os.open(path, flags)
     except OSError as exc:
-        raise HuginnRuntimeError(f"Cannot securely open {setting} {path}: {exc}") from exc
+        raise HuginnRuntimeError(f"Cannot securely open the file of {setting}: {type(exc).__name__}") from exc
 
     try:
         metadata = os.fstat(fd)
         if not stat.S_ISREG(metadata.st_mode):
-            raise HuginnRuntimeError(f"{setting} {path} must be a regular file")
+            raise HuginnRuntimeError(f"The file of {setting} must be a regular file")
         if metadata.st_uid != expected_owner:
-            raise HuginnRuntimeError(f"{setting} {path} must be owned by UID {expected_owner}")
+            raise HuginnRuntimeError(f"The file of {setting} must be owned by UID {expected_owner}")
         mode = stat.S_IMODE(metadata.st_mode)
         if mode & ~0o600:
             raise HuginnRuntimeError(
-                f"{setting} {path} permissions must be 0600 or stricter"
+                f"The permissions of the file of {setting} must be 0600 or stricter"
             )
         with os.fdopen(fd, "r", encoding="utf-8") as key_file:
             fd = -1
@@ -222,7 +222,7 @@ def read_secret_file(path: str, setting: str, owner_env: str) -> str:
             os.close(fd)
 
     if not api_key:
-        raise HuginnRuntimeError(f"{setting} {path} is empty")
+        raise HuginnRuntimeError(f"The file of {setting} is empty")
     return api_key
 
 

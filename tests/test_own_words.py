@@ -11,7 +11,7 @@ import huginn
 from huginn import starsearch_scrape, tasks
 from huginn.api import create_app
 from huginn.circuit_breaker import CircuitBreaker
-from huginn.config import HuginnConfig
+from huginn.config import HuginnConfig, read_secret_file
 from huginn.crawler import Crawler
 from huginn.errors import HuginnRuntimeError, HuginnValueError, StarSearchError
 from huginn.extractor import Extractor
@@ -20,6 +20,7 @@ from huginn.proxy import ProxyEndpoint, StaticProxyProvider
 from huginn.research import ResearchAgent
 from huginn.scraper import Scraper, UnsupportedRenderModeError
 from huginn.searcher import Searcher
+from huginn.security import validate_public_url
 from huginn.session_downloads import PieceError, checked_piece
 from huginn.state import get_state, reset_state
 from huginn.web_address import own_words
@@ -31,9 +32,18 @@ SECRET = "failed at https://files.example/a?token=Secret"
 PAGE = "https://shop.example/w?token=Secret"
 
 
-@pytest.fixture(params=["library", "daemon"])
+class UnprintableError(Exception):
+    def __str__(self):
+        raise ValueError(SECRET)
+
+
+@pytest.fixture(params=["library", "daemon", "unprintable"])
 def failure(request):
-    return RuntimeError(SECRET) if request.param == "library" else StarSearchError("navigate", "NavigationFailed", SECRET)
+    return {
+        "library": RuntimeError(SECRET),
+        "daemon": StarSearchError("navigate", "NavigationFailed", SECRET),
+        "unprintable": UnprintableError(),
+    }[request.param]
 
 
 @pytest.fixture
@@ -118,6 +128,16 @@ async def test_research_report(failure):
     assert _clean(said).startswith("Synthesis failed: ")
 
 
+async def test_failed_question_of_a_research_does_not_stop_the_others(failure):
+    agent = ResearchAgent.__new__(ResearchAgent)
+    agent.parallel_subqueries = 2
+    agent._research_subquery = AsyncMock(side_effect=[failure, []])
+    bad, good = MagicMock(text="bad", findings=[]), MagicMock(text="good", findings=[])
+    await agent._run_subqueries([bad, good], MagicMock())
+    assert (bad.status, good.status) == ("failed", "done")
+    _clean(bad.error)
+
+
 def test_status_of_a_proxy():
     """The text a proxy failure leaves behind is shown by the status route."""
     provider = StaticProxyProvider([ProxyEndpoint.parse("http://proxy.example:8080")])
@@ -126,7 +146,11 @@ def test_status_of_a_proxy():
 
 
 def _quoted_errors(tree: ast.AST) -> list[str]:
-    """Functions that put the text of a caught error into something other than a log or a decision."""
+    """Functions that pass the text of a caught error on, or that fail when it has none.
+
+    text_of() never fails, so it may stand in a log or a decision. str() and an
+    f-string fail with an error that cannot be printed, so they may stand nowhere.
+    """
     found = []
 
     def look(node, function, names, harmless):
@@ -141,12 +165,12 @@ def _quoted_errors(tree: ast.AST) -> list[str]:
         harmless = harmless or isinstance(node, ast.Compare)
         if isinstance(node, ast.keyword) and node.arg == "error" and ast.unparse(node.value) in ("str(item)", "str(result)"):
             found.append(function)  # What asyncio.gather gave back in place of a result.
-        quoted = None
+        quoted, safe = None, False
         if isinstance(node, ast.Call) and ast.unparse(node.func) in ("str", "text_of") and node.args:
-            quoted = node.args[0]
+            quoted, safe = node.args[0], harmless and ast.unparse(node.func) == "text_of"
         elif isinstance(node, ast.FormattedValue):
             quoted = node.value
-        if isinstance(quoted, ast.Name) and quoted.id in names and not harmless:
+        if isinstance(quoted, ast.Name) and quoted.id in names and not safe:
             found.append(function)
         for child in ast.iter_child_nodes(node):
             look(child, function, names, harmless)
@@ -174,9 +198,9 @@ _DECIDES = {"classify_error", "_classify_engine_error", "own_words", "text_of", 
 def test_no_other_place_passes_the_text_of_an_error_on():
     root = Path(huginn.__file__).parent
     quoting = {
-        str(path.relative_to(root)): sorted(found)
+        path.relative_to(root).as_posix(): sorted(found)
         for path in root.rglob("*.py")
-        if "tests" not in path.relative_to(root).parts and (found := set(_quoted_errors(ast.parse(path.read_text()))) - _DECIDES)
+        if "tests" not in path.relative_to(root).parts and (found := set(_quoted_errors(ast.parse(path.read_text(encoding="utf-8")))) - _DECIDES)
     }
     assert {name: where for name, where in quoting.items() if name not in _MAY_QUOTE} == {}
     assert set(quoting["routers/evidence.py"]) == {"evidence"}
@@ -184,10 +208,12 @@ def test_no_other_place_passes_the_text_of_an_error_on():
 
 
 def test_the_rule_sees_what_it_should():
-    leak = "def f():\n try: g()\n except Exception as e:\n  logger.error(str(e)); h(error={})\n"
+    leak = "def f():\n try: g()\n except Exception as e:\n  logger.error(text_of(e)); h(error={})\n"
     assert _quoted_errors(ast.parse(leak.format("str(e)"))) == ["f"]
     assert _quoted_errors(ast.parse(leak.format("f'no: {e}'"))) == ["f"]
+    assert _quoted_errors(ast.parse(leak.format("text_of(e)"))) == ["f"]
     assert _quoted_errors(ast.parse(leak.format("own_words(e)"))) == []
+    assert _quoted_errors(ast.parse(leak.format("1").replace("text_of(e)", "f'{e}'"))) == ["f"]
 
 
 # Huginn's own words do not repeat what a caller, a page or the daemon gave.
@@ -240,3 +266,41 @@ async def test_failed_page_of_a_crawl(failure):
     crawler.scraper = MagicMock(scrape=AsyncMock(side_effect=failure))
     result = await crawler.crawl(PAGE)
     assert _clean(result.errors[0]).startswith("https://shop.example/w: ")
+
+
+async def test_whether_a_session_is_gone_is_read_from_the_kind(client, monkeypatch):
+    """The detail can hold any word, also one that names another kind."""
+    session = {"sid": "s", "daemon_instance_id": "a" * 32, "egress": EGRESS}
+
+    async def daemon(payload, timeout=30.0):
+        if payload["cmd"] == "close_session":
+            raise StarSearchError("close_session", "AuditUnavailable", "SessionNotFound is in the log")
+        return {"ok": True, "sid": "s", "result": session}
+
+    monkeypatch.setattr("huginn.routers.browser_sessions.daemon_command", daemon)
+    opened = (await client.post("/v1/browser/sessions", json={})).json()
+    tracked = await client.delete(f"/v1/browser/sessions/{opened['id']}")
+    unknown = await client.delete("/v1/browser/sessions/other")
+    assert (tracked.status_code, unknown.status_code) == (502, 502)
+    assert get_state().browser_sessions["s"]["status"] == "close_failed"
+
+
+async def test_daemon_that_is_not_configured_is_a_503_and_not_quoted(client, monkeypatch):
+    gone = RuntimeError(f"not configured: {SECRET}")
+    monkeypatch.setattr("huginn.routers.browser_sessions.daemon_command", AsyncMock(side_effect=gone))
+    response = await client.post("/v1/browser/sessions", json={})
+    assert response.status_code == 503
+    _clean(response.json()["detail"]["message"])
+
+
+async def test_blocked_name_is_repeated_only_when_it_is_one():
+    for url, said in (("http://printer.localhost/", "printer.localhost"), ("http://token=Secret x.localhost/", "not a usable name")):
+        with pytest.raises(HuginnValueError) as info:
+            await validate_public_url(url)
+        assert str(info.value) == f"SSRF blocked hostname: {said}"
+
+
+def test_secret_file_is_named_by_its_setting(tmp_path):
+    with pytest.raises(HuginnRuntimeError) as info:
+        read_secret_file(str(tmp_path / "Secret"), "HUGINN_TOKEN_FILE", "HUGINN_OWNER")
+    assert str(info.value) == "Cannot securely open the file of HUGINN_TOKEN_FILE: FileNotFoundError"

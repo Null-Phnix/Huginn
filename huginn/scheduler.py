@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional
 
 from croniter import croniter
 
-from .errors import HuginnValueError
+from .errors import HuginnValueError, text_of
 from .web_address import own_words
 
 logger = logging.getLogger(__name__)
@@ -34,7 +34,7 @@ def _calculate_next_run(cron: Optional[str], interval_seconds: Optional[int]) ->
             cron_iter = croniter(cron, now)
             return cron_iter.get_next(datetime)
         except Exception as e:
-            logger.error(f"Invalid cron expression '{cron}': {e}")
+            logger.error(f"Invalid cron expression '{cron}': {text_of(e)}")
             return now
     elif interval_seconds:
         return datetime.fromtimestamp(now.timestamp() + interval_seconds, tz=timezone.utc)
@@ -223,7 +223,7 @@ class Scheduler:
             return True
 
         except Exception as e:
-            logger.error(f"Error firing schedule {schedule_id}: {e}", exc_info=True)
+            logger.error(f"Error firing schedule {schedule_id}: {text_of(e)}", exc_info=True)
             # Still update last_run even on failure
             await self.job_store.update_schedule(
                 schedule_id,
@@ -272,5 +272,5 @@ class Scheduler:
                 if fired:
                     logger.info(f"Scheduler fired {len(fired)} schedule(s): {fired}")
             except Exception as e:
-                logger.error(f"Scheduler tick error: {e}", exc_info=True)
+                logger.error(f"Scheduler tick error: {text_of(e)}", exc_info=True)
             await asyncio.sleep(interval)

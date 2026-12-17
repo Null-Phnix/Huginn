@@ -477,7 +477,7 @@ async def _close_session_under_lock(
         warnings = [str(warning)[:1000] for warning in warnings if warning]
         status = "closed_with_warnings" if warnings else "closed"
     except Exception as exc:
-        if "SessionNotFound" not in text_of(exc):
+        if daemon_category(exc) != "SessionNotFound":
             metadata["status"] = "close_failed"
             metadata["warning"] = _safe_daemon_error(exc)
             raise
@@ -783,10 +783,10 @@ def create_browser_sessions_router(config: HuginnConfig, verify_api_key) -> APIR
         except Exception as exc:
             if proxy_lease and proxy_failure_likely(message=text_of(exc)):
                 proxy_lease.report_failure(own_words(exc))
-            if req.context_id and "Context" in text_of(exc):
+            if req.context_id and "Context" in (daemon_category(exc) or ""):
                 raise _daemon_context_error(exc) from exc
             message = _safe_daemon_error(exc, req.proxy)
-            status = 503 if "not configured" in message.lower() else 502
+            status = 503 if "not configured" in text_of(exc).lower() else 502
             raise HTTPException(
                 status_code=status,
                 detail={
@@ -1144,7 +1144,7 @@ def create_browser_sessions_router(config: HuginnConfig, verify_api_key) -> APIR
             try:
                 response = await daemon_command({"v": 1, "cmd": "close_session", "sid": session_id})
             except Exception as exc:
-                if "SessionNotFound" not in text_of(exc):
+                if daemon_category(exc) != "SessionNotFound":
                     raise HTTPException(
                         status_code=502,
                         detail={

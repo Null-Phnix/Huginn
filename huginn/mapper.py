@@ -13,6 +13,7 @@ from urllib.parse import urljoin, urlparse
 import httpx
 
 from .browser import BrowserManager
+from .errors import text_of
 from .models import CrawlGraph, OutputFormat
 from .scraper import Scraper
 from .utils import scrape_failure
@@ -225,7 +226,7 @@ class Mapper:
                 only_main_content=False,
             )
         except Exception as e:
-            logger.warning(f"Page link extraction failed for {url}: {e}")
+            logger.warning(f"Page link extraction failed for {url}: {text_of(e)}")
             return (set(), None, None)
 
         failure = scrape_failure(page_data)

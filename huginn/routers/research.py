@@ -5,6 +5,7 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException
 
 from ..config import HuginnConfig
+from ..errors import text_of
 from ..models import (
     ResearchCitation,
     ResearchFinding,
@@ -85,7 +86,7 @@ def create_research_router(config: HuginnConfig, verify_api_key) -> APIRouter:
             )
 
         except Exception as e:
-            logger.error(f"Deep research failed: {e}", exc_info=True)
+            logger.error(f"Deep research failed: {text_of(e)}", exc_info=True)
             return ResearchResponse(
                 success=False,
                 error=own_words(e),

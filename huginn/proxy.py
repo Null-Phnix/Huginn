@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Optional
 
 from .config import HuginnConfig, read_secret_file
+from .web_address import own_words
 
 
 class ProxyConfigurationError(ValueError):
@@ -318,7 +319,7 @@ def _configured_proxy_values(config: HuginnConfig) -> list[str]:
                 "HUGINN_SECRET_OWNER_UID",
             ).splitlines()
         except RuntimeError as exc:
-            raise ProxyConfigurationError(f"Cannot read proxy URL file {path}: {exc}") from exc
+            raise ProxyConfigurationError(own_words(exc)) from exc
         values.extend(
             line.strip() for line in lines if line.strip() and not line.lstrip().startswith("#")
         )

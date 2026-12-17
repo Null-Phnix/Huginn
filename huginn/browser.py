@@ -21,7 +21,7 @@ from playwright.async_api import Browser, BrowserContext, Page, async_playwright
 from pydantic import BaseModel, Field
 
 from .config import BrowserConfig
-from .errors import HuginnRuntimeError, StarSearchError
+from .errors import HuginnRuntimeError, StarSearchError, text_of
 
 logger = logging.getLogger(__name__)
 
@@ -174,7 +174,7 @@ class StarSearchBackend:
             logger.info(f"StarSearch backend connected to {self.socket_path}")
             return True
         except Exception as exc:
-            logger.warning(f"StarSearch: failed to connect to {self.socket_path}: {exc}")
+            logger.warning(f"StarSearch: failed to connect to {self.socket_path}: {text_of(exc)}")
             self._connected = False
             return False
 
@@ -364,7 +364,7 @@ class BrowserManager:
                 args=launch_args,
             )
         except Exception as e:
-            logger.error(f"Failed to launch browser: {e}")
+            logger.error(f"Failed to launch browser: {text_of(e)}")
             if self._playwright:
                 await self._playwright.stop()
                 self._playwright = None
@@ -494,7 +494,7 @@ class BrowserManager:
             self.last_url = response.url  # Where redirects ended.
             return response.ok
         except Exception as e:
-            logger.error(f"Navigation failed for {url}: {e}")
+            logger.error(f"Navigation failed for {url}: {text_of(e)}")
             self.last_status_code = 0
             return False
 
@@ -513,7 +513,7 @@ class BrowserManager:
             try:
                 await page.wait_for_selector(value, timeout=timeout_ms)
             except Exception as e:
-                logger.warning(f"Selector wait failed for '{value}': {e}")
+                logger.warning(f"Selector wait failed for '{value}': {text_of(e)}")
         elif strategy == WaitStrategy.NETWORK_IDLE:
             try:
                 await page.wait_for_load_state("networkidle", timeout=timeout_ms)
@@ -956,7 +956,7 @@ class BrowserManager:
                 else:
                     logger.warning(f"Unknown action type: {action_type}")
             except Exception as e:
-                logger.warning(f"Action failed: {action_type} - {e}")
+                logger.warning(f"Action failed: {action_type} - {text_of(e)}")
 
     @property
     def backend(self) -> str:

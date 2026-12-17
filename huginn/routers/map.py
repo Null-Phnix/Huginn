@@ -5,6 +5,7 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from ..config import HuginnConfig
+from ..errors import text_of
 from ..mapper import Mapper
 from ..models import ErrorCode, GraphRequest, GraphResponse, MapRequest, MapResponse
 from ..state import get_state, limiter
@@ -30,7 +31,7 @@ async def _do_chart_site(req: MapRequest) -> MapResponse:
         )
         return MapResponse(success=True, links=links)
     except Exception as e:
-        logger.error(f"Map failed: {e}", exc_info=True)
+        logger.error(f"Map failed: {text_of(e)}", exc_info=True)
         return MapResponse(success=False, error=own_words(e))
 
 
@@ -67,7 +68,7 @@ def create_map_router(config: HuginnConfig, verify_api_key) -> APIRouter:
             )
             return GraphResponse(success=True, data=graph)
         except Exception as e:
-            logger.error(f"Graph failed: {e}", exc_info=True)
+            logger.error(f"Graph failed: {text_of(e)}", exc_info=True)
             return GraphResponse(success=False, error=own_words(e), error_code=ErrorCode.INTERNAL_ERROR)
 
     return router

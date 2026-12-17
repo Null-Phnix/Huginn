@@ -699,13 +699,13 @@ class Scraper:
                 if starsearch_enforced or _unhealthy_status(empty.status or 200):
                     raise
                 empty_status = empty.status if (empty.status or 0) >= 400 else None
-                logger.warning(f"{empty}, falling back to Playwright")
+                logger.warning(f"{text_of(empty)}, falling back to Playwright")
             except Exception as e:
                 # After a refusal no other browser asks the same host.
                 refused = ss is not None and (ss.metadata or {}).get("status_code") == 429
                 if starsearch_enforced or refused:
                     raise
-                if str(e) == "StarSearch TCP is not configured":
+                if text_of(e) == "StarSearch TCP is not configured":
                     logger.warning("StarSearch is not configured (set HUGINN_STARSEARCH_TCP); using Playwright")
                 else:
                     logger.warning(f"StarSearch scrape failed for {shown(url)}: {own_words(e)}, falling back to Playwright")

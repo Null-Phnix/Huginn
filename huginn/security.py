@@ -11,6 +11,7 @@ from urllib.parse import urlparse
 from aiohttp.abc import AbstractResolver, ResolveResult
 
 from .errors import HuginnValueError
+from .web_address import web_parts
 
 _BLOCKED_HOSTS = {
     "localhost",
@@ -85,7 +86,8 @@ async def validate_public_url(
         return
 
     if hostname in _BLOCKED_HOSTS or hostname.endswith(".localhost"):
-        raise HuginnValueError(f"SSRF blocked hostname: {hostname}")
+        # Anything may stand before ".localhost", and only a real name is repeated.
+        raise HuginnValueError(f"SSRF blocked hostname: {hostname if web_parts(url) else 'not a usable name'}")
 
     try:
         _require_global_ip(hostname)

@@ -9,6 +9,8 @@ We shipped it in one session.
 
 import logging
 
+from .errors import text_of
+
 logger = logging.getLogger(__name__)
 
 
@@ -64,7 +66,7 @@ def _extract_with_pymupdf(pdf_bytes: bytes) -> str:
         doc.close()
         return "\n\n".join(pages)
     except Exception as e:
-        logger.warning(f"PyMuPDF extraction failed: {e}")
+        logger.warning(f"PyMuPDF extraction failed: {text_of(e)}")
         return ""
 
 
@@ -93,7 +95,7 @@ def _extract_with_ocr(pdf_bytes: bytes, lang: str = "eng") -> str:
 
         return "\n\n".join(pages)
     except Exception as e:
-        logger.warning(f"OCR extraction failed: {e}")
+        logger.warning(f"OCR extraction failed: {text_of(e)}")
         return ""
 
 

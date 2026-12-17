@@ -161,6 +161,19 @@ def test_only_known_browser_codes_are_passed_on():
         assert own_words(OSError(made_up)) == "OSError"
 
 
+def test_only_a_real_http_status_is_passed_on():
+    class LibraryFaultError(Exception):
+        @property
+        def response(self):
+            raise RuntimeError("closed")
+
+    assert own_words(LibraryFaultError()).endswith("LibraryFaultError")
+    for status in (7, 1000, -1, 10**5000, True, "401"):
+        error = RuntimeError("x")
+        error.response = MagicMock(status_code=status)
+        assert own_words(error) == "RuntimeError"
+
+
 def test_error_of_a_library_cannot_bring_its_own_public_words():
     for public in (SIGNED, 7, {"a": 1}):
         error = RuntimeError("x")
@@ -191,7 +204,7 @@ def test_huginn_raises_its_words_in_classes_of_its_own():
         f"{path.relative_to(root)}:{node.lineno}"
         for path in root.rglob("*.py")
         if path.name not in _VALIDATORS and "tests" not in path.relative_to(root).parts
-        for node in ast.walk(ast.parse(path.read_text()))
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
         if isinstance(node, ast.Raise)
         and isinstance(node.exc, ast.Call)
         and getattr(node.exc.func, "id", "") in {"ValueError", "RuntimeError", "ConnectionError"}

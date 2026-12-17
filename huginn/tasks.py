@@ -154,7 +154,7 @@ async def run_crawl(job_id: str, req: CrawlRequest):
     except asyncio.CancelledError:
         await _job_store.update_job(job_id, status="cancelled", error="Job cancelled")
     except Exception as e:
-        logger.error(f"Crawl job {job_id} failed: {e}", exc_info=True)
+        logger.error(f"Crawl job {job_id} failed: {text_of(e)}", exc_info=True)
         await _job_store.update_job(job_id, status="failed", error=own_words(e))
     finally:
         await _close_scraper(crawler.scraper)
@@ -216,7 +216,7 @@ async def run_distill(job_id: str, req: DistillRequest):
     except asyncio.CancelledError:
         await _job_store.update_job(job_id, status="cancelled", error="Job cancelled")
     except Exception as e:
-        logger.error(f"Extract job {job_id} failed: {e}", exc_info=True)
+        logger.error(f"Extract job {job_id} failed: {text_of(e)}", exc_info=True)
         await _job_store.update_job(job_id, status="failed", error=own_words(e))
     finally:
         await http_client.aclose()
@@ -362,7 +362,7 @@ async def run_flock(job_id: str, req: FlockRequest):
     except asyncio.CancelledError:
         await _job_store.update_job(job_id, status="cancelled", error="Job cancelled")
     except Exception as e:
-        logger.error(f"Flock job {job_id} failed: {e}", exc_info=True)
+        logger.error(f"Flock job {job_id} failed: {text_of(e)}", exc_info=True)
         await _job_store.update_job(job_id, status="failed", error=own_words(e))
     finally:
         await _close_scraper(scraper)
@@ -414,7 +414,7 @@ async def stream_crawl(req: CrawlRequest):
                 )
                 await page_queue.put(("done", result))
             except Exception as e:
-                logger.error(f"Stream crawl failed: {e}", exc_info=True)
+                logger.error(f"Stream crawl failed: {text_of(e)}", exc_info=True)
                 await page_queue.put(("error", own_words(e)))
 
         # Start the crawl task
@@ -459,7 +459,7 @@ async def stream_crawl(req: CrawlRequest):
             yield sse_event("done", done_payload)
 
     except Exception as e:
-        logger.error(f"SSE crawl stream error: {e}", exc_info=True)
+        logger.error(f"SSE crawl stream error: {text_of(e)}", exc_info=True)
         yield sse_event("done", {"type": "done", "data": {"success": False, "status": "failed", "error": own_words(e)}})
     finally:
         await _close_scraper(crawler.scraper)
@@ -512,7 +512,7 @@ async def jsonl_stream_crawl(req: CrawlRequest):
             result_ref[0] = result
             await page_queue.put(None)  # sentinel
         except Exception as e:
-            logger.error(f"JSONL crawl failed: {e}", exc_info=True)
+            logger.error(f"JSONL crawl failed: {text_of(e)}", exc_info=True)
             await page_queue.put(None)
 
     crawl_task = asyncio.create_task(_crawl_and_stream())
@@ -547,7 +547,7 @@ async def jsonl_stream_crawl(req: CrawlRequest):
             yield json.dumps({"type": "__done__", "success": False, "status": "failed"}) + "\n"
 
     except Exception as e:
-        logger.error(f"JSONL crawl stream error: {e}", exc_info=True)
+        logger.error(f"JSONL crawl stream error: {text_of(e)}", exc_info=True)
         yield json.dumps({"type": "__done__", "success": False, "status": "failed", "error": own_words(e)}) + "\n"
     finally:
         await _close_scraper(crawler.scraper)
@@ -598,7 +598,7 @@ async def stream_distill(req: DistillRequest):
                         "length": len(page_data.markdown),
                     })
             except Exception as e:
-                logger.warning(f"Failed to scrape {url}: {e}")
+                logger.warning(f"Failed to scrape {url}: {text_of(e)}")
 
         # Now run extraction with all scraped content
         yield sse_event("progress", {
@@ -627,5 +627,5 @@ async def stream_distill(req: DistillRequest):
         yield sse_event("done", {"type": "done", "data": result})
 
     except Exception as e:
-        logger.error(f"SSE extract stream error: {e}", exc_info=True)
+        logger.error(f"SSE extract stream error: {text_of(e)}", exc_info=True)
         yield sse_event("done", {"type": "done", "data": {"success": False, "status": "failed", "error": own_words(e)}})

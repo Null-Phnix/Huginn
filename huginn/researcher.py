@@ -43,6 +43,7 @@ import httpx
 
 from .browser import BrowserManager
 from .circuit_breaker import extract_domain, get_circuit_breaker
+from .errors import text_of
 from .extractor import Extractor
 from .mapper import Mapper
 from .models import OutputFormat
@@ -396,7 +397,7 @@ class DeepResearcher:
             plan = await self._llm_decompose_query(query, depth, max_sources)
             return plan
         except Exception as e:
-            logger.warning(f"LLM query decomposition failed, using fallback: {e}")
+            logger.warning(f"LLM query decomposition failed, using fallback: {text_of(e)}")
             return self._rule_based_decompose(query, depth)
 
     async def _llm_decompose_query(
@@ -487,7 +488,7 @@ class DeepResearcher:
         try:
             search_urls = await self._find_relevant_urls(question, plan)
         except Exception as e:
-            logger.warning(f"URL finding failed for '{question}': {e}")
+            logger.warning(f"URL finding failed for '{question}': {text_of(e)}")
             return None
 
         if not search_urls:
@@ -562,7 +563,7 @@ class DeepResearcher:
                             if len(urls) >= 5:
                                 break
         except Exception as e:
-            logger.debug(f"Search URL extraction failed: {e}")
+            logger.debug(f"Search URL extraction failed: {text_of(e)}")
 
         # Also try Bing
         try:
@@ -619,7 +620,7 @@ class DeepResearcher:
                 timeout=20000,
             )
         except Exception as e:
-            logger.debug(f"Failed to scrape {url}: {e}")
+            logger.debug(f"Failed to scrape {url}: {text_of(e)}")
             return None
 
         if not scraped or not scraped.markdown:
@@ -687,7 +688,7 @@ class DeepResearcher:
                 new_questions = extracted.get("follow_up_questions", [])[:3]
 
         except Exception as e:
-            logger.debug(f"LLM extraction failed for {url}: {e}")
+            logger.debug(f"LLM extraction failed for {url}: {text_of(e)}")
 
         return [citation], new_questions, findings
 
