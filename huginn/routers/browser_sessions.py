@@ -443,7 +443,8 @@ def _select_content(result: Any, selector: str) -> dict[str, Any]:
         raise _malformed_content("returned no HTML")
     if "matches" in result:
         matches = result["matches"]
-        if type(matches) is not int or matches < 0 or (matches == 0 and result["html"]):
+        # An element always has HTML, so a count and an empty text disagree.
+        if type(matches) is not int or matches < 0 or (matches == 0) != (result["html"] == ""):
             raise _malformed_content("returned an invalid match count")
         return result
     from bs4 import BeautifulSoup

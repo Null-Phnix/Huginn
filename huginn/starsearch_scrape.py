@@ -500,6 +500,8 @@ async def _fetch_page(
         nav = await command("navigate", url=url, timeout_s=max(1, int(timeout)))
         nav_result = _result_object(nav, "navigate")
         navigated_url = nav_result.get("url") or None
+        if navigated_url is not None and not isinstance(navigated_url, str):
+            raise StarSearchProtocolError("StarSearch navigate returned an address that is not text")
         navigated_status = _http_status(nav_result.get("status"))
 
         if wait_for is not None:
@@ -532,6 +534,9 @@ async def _fetch_page(
             state = _document_state(
                 await send({"v": 1, "cmd": "evaluate", "sid": sid, "script": _DOCUMENT_STATE_SCRIPT})
             )
+            if content_url and state.url not in (None, content_url):
+                # The page moved on between the two reads. This is about the next one.
+                state = _DocumentState()
             return html, content_url, state
 
         html, content_url, state = await read_document()
@@ -552,9 +557,7 @@ async def _fetch_page(
             final_url = content_url or state.url or navigated_url
             # A page can move on after navigate answered. A status goes only
             # with the document it was reported for.
-            status = None
-            if state.url in (None, final_url):
-                status = state.status
+            status = state.status
             if status is None and (navigated_url or url) == (final_url or url):
                 status = navigated_status
             navigation.update(

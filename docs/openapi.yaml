@@ -4266,6 +4266,8 @@ components:
         page_version:
           anyOf:
           - type: string
+            maxLength: 64
+            minLength: 1
           - type: 'null'
           title: Page Version
           description: metadata.reading.page_version of the part before this one.

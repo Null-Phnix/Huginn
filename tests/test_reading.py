@@ -215,7 +215,10 @@ class TestRequest:
         for option in ({"max_chars": 500}, {"start_char": 9}, {"query": "cat"}, {"page_version": "v"}):
             assert _cache_context(ScrapeRequest(url="https://x.example", **option)) == _cache_context(whole)
 
-    @pytest.mark.parametrize("option", [{"start_char": True}, {"start_char": False}, {"query": " \t\n"}])
+    @pytest.mark.parametrize("option", [
+        {"start_char": True}, {"start_char": False}, {"query": " \t\n"}, {"page_version": ""},
+        {"page_version": " \t"}, {"page_version": "", "start_char": 9}, {"page_version": "", "formats": ["html"]},
+    ])
     def test_value_that_says_nothing_is_refused(self, option):
         with pytest.raises(ValidationError):
             ScrapeRequest(url="https://x.example", **option)
@@ -310,6 +313,10 @@ class TestContinuation:
     async def test_cached_page_is_checked_too(self, read):
         await read()
         answer = await read(start_char=10, page_version="another")
+        assert answer["error_code"] == "page_changed"
+
+    async def test_version_alone_is_checked(self, read):
+        answer = await read(page_version="another", max_chars=None)
         assert answer["error_code"] == "page_changed"
 
     async def test_part_without_a_version_comes_with_a_warning(self, read):

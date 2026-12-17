@@ -205,20 +205,21 @@ class TestIsOpenRecovers:
 
     async def test_idle_half_open_circuit_gives_its_probe_the_full_time(self):
         """The probe's time starts when it is let through, not when the window opened."""
-        cb = CircuitBreaker(failure_threshold=1, recovery_timeout=0.05)
+        cb = CircuitBreaker(failure_threshold=1, recovery_timeout=30)
         await _open(cb)
-        await asyncio.sleep(0.08)
+        cb._domains[D].state_since -= 30  # the wait is over
         await cb.get_stats()  # a reader moves it to half-open, then nobody calls
-        await asyncio.sleep(0.08)
+        cb._domains[D].state_since -= 30
 
         release = asyncio.Event()
         probe = asyncio.create_task(cb.call(D, release.wait))
         await asyncio.sleep(0)
-        assert cb.is_open(D)
-        with pytest.raises(CircuitOpenError):
-            await cb.call(D, release.wait)
-        release.set()
-        await probe
+        try:
+            with pytest.raises(CircuitOpenError):
+                await cb.call(D, AsyncMock())
+        finally:
+            release.set()
+            await probe
         assert cb.get_state(D) == CircuitState.CLOSED
 
     @staticmethod

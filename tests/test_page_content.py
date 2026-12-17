@@ -8,7 +8,7 @@ from bs4 import BeautifulSoup
 
 from huginn import starsearch_scrape
 from huginn.models import OutputFormat
-from huginn.page_content import bot_wall, shows_nothing
+from huginn.page_content import _span, bot_wall, shows_nothing
 from huginn.starsearch_scrape import StarSearchEmptyPageError, _html_to_scrapedata
 from huginn.utils import scrape_failure
 from tests.test_fetch_redirects_and_selectors import _session, daemon  # noqa: F401
@@ -96,6 +96,11 @@ class TestTables:
         table = '<table><tr><td colspan="all">Ada</td><td rowspan="999999999">1</td></tr><tr><td>Bob</td></tr></table>'
         assert "| Ada |" in convert(f"<main>{table}</main>").markdown
 
+    @pytest.mark.parametrize(("span", "columns"), [("9" * 5_000, 1000), ("0" * 5_000 + "2", 2), ("0", 1)])
+    def test_span_of_any_length_is_read(self, span, columns):
+        cell = BeautifulSoup(f'<td colspan="{span}">x</td>', "html.parser").td
+        assert _span(cell, "colspan") == columns
+
     def test_html_output_keeps_the_original_table(self):
         html = "<main><table><tr><td>only</td></tr></table></main>"
         assert "<table>" in convert(html, [OutputFormat.MARKDOWN, OutputFormat.HTML]).html
@@ -140,11 +145,21 @@ class TestBotWall:
         )
         assert bot_wall(html, BeautifulSoup(html, "html.parser")) is None
 
-    def test_challenge_form_has_only_hidden_fields(self):
-        html = (
-            '<form>Verify you are human <input type="hidden" name="md">'
-            '<textarea name="g-recaptcha-response"></textarea></form>'
-        )
+    @pytest.mark.parametrize(
+        "field",
+        [
+            '<input type="hidden" name="md">',
+            '<textarea name="g-recaptcha-response"></textarea>',
+            '<input type="text" hidden>',
+            '<input type="text" disabled>',
+            '<textarea style="Display: none"></textarea>',
+            '<div style="visibility:hidden"><input></div>',
+            "<fieldset disabled><input></fieldset>",
+            '</form><input type="text"><form>',
+        ],
+    )
+    def test_challenge_with_fields_nobody_can_use_is_a_wall(self, field):
+        html = f"<body><form>Verify you are human {field}</form></body>"
         assert bot_wall(html, BeautifulSoup(html, "html.parser")) == "unknown"
 
     def test_short_page_that_loads_a_widget_script_is_a_page(self):

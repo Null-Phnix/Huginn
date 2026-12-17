@@ -52,6 +52,13 @@ class TestSpread:
 
 
 class TestGather:
+    @pytest.mark.parametrize(("version", "given"), [("abc", "abc"), ("", None), ("  ", None), (5, None)])
+    async def test_version_nobody_can_send_back_is_left_out(self, version, given):
+        answer = page("https://a.example/a")
+        answer.data.metadata["reading"]["page_version"] = version
+        sources, _ = await gather(urls("a", "b"), reader(a=answer), 2)
+        assert [s.page_version for s in sources] == [given, None]
+
     @pytest.mark.parametrize("reading", [{"passages": None}, ["not", "a", "mapping"], {"passages": "text"}])
     async def test_malformed_page_does_not_lose_the_others(self, reading):
         broken = page("https://a.example/a")

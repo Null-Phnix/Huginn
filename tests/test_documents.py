@@ -345,6 +345,8 @@ async def test_response_warns_about_the_missing_formats(monkeypatch):
     app = create_app(HuginnConfig())
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         body = {"url": "https://x.example/unique-missing-formats.pdf", "formats": ["markdown", "html"]}
-        answer = (await client.post("/v1/probe", json=body)).json()
-    assert answer["success"] is True
-    assert "missing: html" in answer["warnings"][0]
+        answers = [(await client.post("/v1/probe", json=body)).json() for _ in range(2)]
+    assert [answer["cached"] for answer in answers] == [False, True]
+    for answer in answers:
+        assert answer["success"] is True
+        assert "missing: html" in answer["warnings"][0]

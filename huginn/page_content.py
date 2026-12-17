@@ -36,13 +36,25 @@ _FORM_SENTENCES = {"verify you are human", "are you a robot"}
 _TYPED_INPUTS = ("text", "email", "password", "search", "tel", "url", "number")
 
 
-def _has_fields_to_fill(soup: BeautifulSoup) -> bool:
+def _can_be_used(field: Tag) -> bool:
+    """False when the field, or anything around it, is hidden or switched off."""
+    for tag in (field, *field.parents):
+        style = "".join((tag.get("style") or "").lower().split())
+        if tag.has_attr("hidden") or tag.has_attr("disabled"):
+            return False
+        if "display:none" in style or "visibility:hidden" in style:
+            return False
+    return True
+
+
+def _has_form_to_fill(soup: BeautifulSoup) -> bool:
     """True for a form a person types in. A challenge has only hidden fields."""
     return any(
-        field.name == "textarea" or (field.get("type") or "text").lower() in _TYPED_INPUTS
-        for field in soup.find_all(["input", "textarea"])
-        # Check-box widgets keep their answer in a hidden text area.
-        if not (field.get("name") or "").endswith("-response")
+        (field.name == "textarea" or (field.get("type") or "text").lower() in _TYPED_INPUTS)
+        # Check-box widgets keep their answer in a text area of this name.
+        and not (field.get("name") or "").endswith("-response")
+        and _can_be_used(field)
+        for field in soup.select("form input, form textarea")
     )
 
 
@@ -57,7 +69,7 @@ def bot_wall(html: str, soup: BeautifulSoup) -> Optional[str]:
     source = html.lower()
     for vendor, marker, sentence in _WALL_MARKERS:
         if marker in source and sentence in text:
-            if sentence in _FORM_SENTENCES and _has_fields_to_fill(soup):
+            if sentence in _FORM_SENTENCES and _has_form_to_fill(soup):
                 continue
             return vendor
     return None
@@ -128,7 +140,11 @@ def make_links_absolute(root: Tag, base_url: str) -> None:
 def _span(cell: Tag, name: str) -> int:
     """A colspan or rowspan, kept inside the limits a browser applies."""
     value = str(cell.get(name) or "").strip()
-    return min(max(int(value), 1), 1000) if value.isdecimal() else 1
+    if not value.isdecimal():
+        return 1
+    # int() refuses a number of thousands of digits.
+    digits = value.lstrip("0")
+    return int(digits or 1) if len(digits) <= 3 else 1000
 
 
 def _row_widths(rows: list[list[Tag]]) -> list[int]:

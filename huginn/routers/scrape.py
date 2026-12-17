@@ -50,7 +50,7 @@ def _read_as_asked(req: ScrapeRequest, data: ScrapeData) -> ScrapeData:
         return data
     page = data.markdown or ""
     version = page_version(page)
-    if req.page_version and req.page_version != version:
+    if req.page_version is not None and req.page_version != version:
         raise PageChangedError(
             "The page changed after the part before this one, so start_char points somewhere else. "
             "Read it again from the start."
@@ -70,7 +70,10 @@ async def _page_response(
 ) -> ScrapeResponse:
     """Answer with a page that was read, cut as asked."""
     warnings = list(warnings or [])
-    if req.start_char and not req.page_version:
+    missing = (data.metadata or {}).get("unsupported_formats")
+    if missing:
+        warnings.append(f"This address is a PDF, so these formats are missing: {', '.join(missing)}.")
+    if req.start_char and req.page_version is None:
         warnings.append(
             "start_char was sent without page_version, so a change of the page since the last part "
             "would not be noticed."
@@ -202,9 +205,6 @@ async def _do_scrape(request: Request, req: ScrapeRequest, config: HuginnConfig)
             text = (data.markdown or "").strip() or (data.html or "").strip()
             summary = await _summarize_text(text)
         warnings = []
-        missing = (data.metadata or {}).get("unsupported_formats")
-        if missing:
-            warnings.append(f"This address is a PDF, so these formats are missing: {', '.join(missing)}.")
         if req.extract:
             warnings.append("Inline extract is not executed by /v1/scrape yet; use /v1/extract.")
         if req.proxy is not None:

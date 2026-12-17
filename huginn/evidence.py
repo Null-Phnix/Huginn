@@ -55,12 +55,13 @@ def _as_source(candidate: Candidate, response: ScrapeResponse) -> EvidenceSource
     if not response.data.markdown:
         return SkippedSource(url=candidate.url, reason="No passage on the page fits the question")
     reading = metadata.get("reading") or {}
+    version = reading.get("page_version")
     return EvidenceSource(
         url=metadata.get("url") or candidate.url,
         title=metadata.get("title") or candidate.title,
         text=response.data.markdown,
         passages=reading.get("passages", []),
-        page_version=reading.get("page_version"),
+        page_version=version if isinstance(version, str) and version.strip() else None,
         cached=response.cached,
     )
 

@@ -183,6 +183,10 @@ class ScrapeOptions(BaseModel):
 Question = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1_000)]
 
 
+# An empty version would read as "none given" and switch the check off.
+PageVersion = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
+
+
 class ScrapeRequest(BaseModel):
     """POST /v1/scrape request body."""
 
@@ -267,7 +271,7 @@ class ScrapeRequest(BaseModel):
     start_char: int = Field(
         0, ge=0, strict=True, description="Start of the part to return, in characters. Not with query."
     )
-    page_version: Optional[str] = Field(
+    page_version: Optional[PageVersion] = Field(
         None,
         description=(
             "metadata.reading.page_version of the part before this one. When the page has changed "
@@ -284,16 +288,18 @@ class ScrapeRequest(BaseModel):
 
     @property
     def reads_a_part(self) -> bool:
-        options = self.query or self.max_chars or self.start_char or self.page_version
-        return bool(options) and OutputFormat.MARKDOWN in self.formats
+        return (self._asks_for_a_part or self.max_chars is not None) and OutputFormat.MARKDOWN in self.formats
+
+    @property
+    def _asks_for_a_part(self) -> bool:
+        return self.query is not None or self.page_version is not None or self.start_char > 0
 
     @model_validator(mode="after")
     def _one_way_to_read(self) -> "ScrapeRequest":
         if self.query is not None and self.start_char:
             raise ValueError("Use start_char or query, not both")
         # max_chars alone is only a limit, and clients send it with every request.
-        asks_for_a_part = self.query or self.start_char or self.page_version
-        if asks_for_a_part and OutputFormat.MARKDOWN not in self.formats:
+        if self._asks_for_a_part and OutputFormat.MARKDOWN not in self.formats:
             raise ValueError("start_char, page_version and query need the markdown format")
         return self
 

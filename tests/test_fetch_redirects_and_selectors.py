@@ -137,6 +137,13 @@ class TestStatusBelongsToTheDocument:
         )
         assert metadata["status_code_reported"] is False
 
+    async def test_page_is_kept_when_the_browser_moves_on_to_a_pdf(self, daemon):
+        moved = {"value": json.dumps({"type": "application/pdf", "url": LANDED, "status": 404})}
+        metadata = await self._metadata(
+            daemon, {"url": REQUESTED, "status": 200}, {"html": "<main>here</main>", "url": REQUESTED}, moved
+        )
+        assert (metadata["url"], metadata["status_code"]) == (REQUESTED, 200)
+
     async def test_status_past_599_is_a_status(self, daemon):
         metadata = await self._metadata(daemon, {"url": REQUESTED, "status": 999}, {"html": "<main>x</main>"}, {})
         assert metadata["status_code"] == 999
@@ -147,6 +154,11 @@ class TestMalformedDaemonReplies:
     async def test_invalid_status_is_no_success(self, daemon, status):
         daemon(_session({"url": REQUESTED, "status": status}, {"html": "<main>x</main>"}, {}))
         with pytest.raises(StarSearchProtocolError, match="invalid HTTP status"):
+            await starsearch_scrape.scrape(REQUESTED, retries=1)
+
+    async def test_invalid_address_is_no_page_address(self, daemon):
+        daemon(_session({"url": 42, "status": 200}, {"html": "<main>x</main>"}, {}))
+        with pytest.raises(StarSearchProtocolError, match="address"):
             await starsearch_scrape.scrape(REQUESTED, retries=1)
 
     def test_invalid_status_does_not_reach_the_metadata(self):
@@ -355,6 +367,7 @@ class TestSessionGetContentSelector:
             {"html": PAGE, "matches": -1},
             {"html": PAGE, "matches": "2"},
             {"html": PAGE, "matches": 0},
+            {"html": "", "matches": 1},
             {"matches": 1},
         ],
     )
