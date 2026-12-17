@@ -51,6 +51,7 @@ from .circuit_breaker import (  # noqa: F401
 )
 from .memory import ResearchMemory  # noqa: F401
 from .models import ActionType, ErrorCode, Schedule  # noqa: F401
+from .request_log import hide_queries_in_request_log
 from .research import ResearchAgent, ResearchReport, ResearchSource  # noqa: F401
 from .scheduler import Scheduler  # noqa: F401
 from .scraper import RenderMode, detect_render_mode  # noqa: F401
@@ -61,6 +62,9 @@ from .templates import (  # noqa: F401
     register_template,
 )
 from .webhook import fire_webhook_for_job, send_webhook, send_webhook_with_retry  # noqa: F401
+
+# Every entry point (server, command line, scripts) loads this file first.
+hide_queries_in_request_log()
 
 _sdk_python_path = _os.path.join(
     _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))),

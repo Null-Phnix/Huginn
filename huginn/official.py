@@ -26,20 +26,9 @@ from bs4 import BeautifulSoup
 
 from .page_content import make_links_absolute
 from .reading import content_words, fair_share
-from .web_address import has_default_port, shown
+from .web_address import has_default_port
 
 logger = logging.getLogger(__name__)
-
-
-def _shorten_addresses(record: logging.LogRecord) -> bool:
-    """httpx logs each request with its query. That is the question, or a signed address."""
-    if isinstance(record.args, tuple):
-        record.args = tuple(shown(str(arg)) if isinstance(arg, httpx.URL) else arg for arg in record.args)
-    return True
-
-
-# For every request Huginn sends with httpx, not only the ones in this file.
-logging.getLogger("httpx").addFilter(_shorten_addresses)
 
 _HEADERS = {"User-Agent": "Huginn/1.3 (+https://github.com/Null-Phnix/Huginn)"}
 _TIMEOUT = 15.0

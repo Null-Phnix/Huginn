@@ -53,26 +53,33 @@ def _print_banner():
     console.print(_banner())
 
 
+def _serialize(data, fmt: str) -> str:
+    """The data as text in the requested format."""
+    if fmt == "json":
+        return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    if fmt == "yaml":
+        return yaml.dump(data, default_flow_style=False, allow_unicode=True, sort_keys=False)
+    if fmt == "csv":
+        if not (isinstance(data, list) and data and isinstance(data[0], dict)):
+            raise click.BadParameter("CSV requires a list of flat dicts")
+        buf = StringIO()
+        w = csv.DictWriter(buf, fieldnames=data[0].keys())
+        w.writeheader()
+        w.writerows(data)
+        return buf.getvalue()
+    if fmt == "markdown":
+        return _to_markdown(data)
+    if fmt == "raw":
+        return str(data)
+    return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+
+
 def _write_output(data, path: str, fmt: str):
     """Write data to file or stdout in requested format."""
-    import json
-    text = ""
-    if fmt == "json":
-        text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
-    elif fmt == "yaml":
-        text = yaml.dump(data, default_flow_style=False, allow_unicode=True, sort_keys=False)
-    elif fmt == "csv":
-        if isinstance(data, list) and data and isinstance(data[0], dict):
-            buf = StringIO(); w = csv.DictWriter(buf, fieldnames=data[0].keys()); w.writeheader(); w.writerows(data)
-            text = buf.getvalue()
-        else:
-            raise click.BadParameter("CSV requires a list of flat dicts")
-    elif fmt == "markdown":
-        text = _to_markdown(data)
-    elif fmt == "raw":
-        text = str(data)
-    else:
-        text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    _write_text(_serialize(data, fmt), path, fmt)
+
+
+def _write_text(text: str, path: str, fmt: str):
     if path and path != "-":
         Path(path).write_text(text, encoding="utf-8")
         console.print(f"[green]Wrote {Path(path).resolve()}[/green]")
@@ -182,18 +189,18 @@ async def _i_scrape():
     out = Prompt.ask("Output file (empty for stdout)", default="", console=console)
     # Screenshot convenience: default to .png when screenshot is selected and no output given
     if fmt in ("screenshot", "all") and not out.strip():
-        from urllib.parse import urlparse
-        host = urlparse(url).netloc.replace(":", "_") or "screenshot"
-        out = f"{host}.png"
+        out = _picture_name(url)
     await _do_scrape(url, fmt, out)
 
 
-def _is_picture(path: str) -> bool:
-    return path.lower().endswith((".png", ".jpg", ".jpeg"))
+def _picture_name(url: str) -> str:
+    from urllib.parse import urlparse
+    return f"{urlparse(url).netloc.replace(':', '_') or 'screenshot'}.png"
 
 
 async def _do_scrape(url: str, fmt: str, out: str, outfmt: str = "json"):
     from .models import OutputFormat, ScrapeData
+    from .scrape_files import is_picture_name, picture_bytes, replace_file, scrape_problem
     from .scraper import Scraper
     from .web_address import own_words, without_credentials
     fmt_map = {
@@ -213,6 +220,9 @@ async def _do_scrape(url: str, fmt: str, out: str, outfmt: str = "json"):
         if unknown or not parts:
             raise click.BadParameter(f"unknown format(s): {', '.join(unknown) or fmt}", param_hint="'-f'")
         formats = [fmt_map[p] for p in parts]
+    if is_picture_name(out) and OutputFormat.SCREENSHOT not in formats:
+        err_console.print(f"[red]Error: {out} is a name for a picture. Add screenshot to -f, or use another name.[/red]")
+        return 1
 
     browser = None
     try:
@@ -228,32 +238,27 @@ async def _do_scrape(url: str, fmt: str, out: str, outfmt: str = "json"):
                 error = own_words(exc) if browser else str(exc) or type(exc).__name__
                 data = ScrapeData(metadata={"url": without_credentials(url), "error": error})
 
-        error = (data.metadata or {}).get("error")
+        # Everything is decided here, before anything is written.
         wants_picture = OutputFormat.SCREENSHOT in formats
-        if wants_picture and _is_picture(out) and not data.screenshot and not error:
-            error = "The page gave no picture"
-        if error:
-            data.screenshot = None  # A failure must not take the place of an older picture.
-        # If screenshot was requested and we have one, write it separately
-        if data.screenshot:
-            png_path = out if _is_picture(out) else None
-            if not png_path and OutputFormat.SCREENSHOT in formats:
-                from urllib.parse import urlparse
-                host = urlparse(url).netloc.replace(":", "_") or "screenshot"
-                png_path = f"{host}.png"
-            if png_path:
-                import base64
-                Path(png_path).write_bytes(base64.b64decode(data.screenshot))
-                # Standard output belongs to the result, which a program may read.
-                err_console.print(f"[green]Wrote screenshot {Path(png_path).resolve()}[/green]")
-                data.screenshot = None  # Remove from JSON output since it's on disk
+        problem = scrape_problem(data, formats, needs_picture=is_picture_name(out))
+        picture = picture_bytes(data.screenshot) if wants_picture and not problem else None
+        picture_path = out if is_picture_name(out) else _picture_name(url)
+        # The picture gets a file of its own, and that file never gets text.
+        data.screenshot = None
+        if problem:
+            data.metadata = {**(data.metadata or {}), "error": problem}
+        text = _serialize(data.model_dump(exclude_none=True), outfmt)
 
-        # A file for a picture never gets text. The result goes to standard output then.
-        keep_out = _is_picture(out) and (wants_picture or error)
-        _write_output(data.model_dump(exclude_none=True), "" if keep_out else out, outfmt)
-        if error:
-            err_console.print(f"[red]Error: {error}[/red]")
+        if picture:
+            replace_file(picture_path, picture)
+            # Standard output belongs to the result, which a program may read.
+            err_console.print(f"[green]Wrote screenshot {Path(picture_path).resolve()}[/green]")
+        _write_text(text, "" if is_picture_name(out) else out, outfmt)
+        if problem:
+            err_console.print(f"[red]Error: {problem}[/red]")
             return 1
+        if wants_picture and not picture:
+            err_console.print("[yellow]The page gave no picture.[/yellow]")
         return 0
     except Exception as e:
         err_console.print(f"[red]Error: {e}[/red]")
@@ -697,7 +702,9 @@ def scrape_cmd(url, fmt, output, outfmt):
       huginn scrape https://example.com -f markdown,screenshot,links
       huginn scrape https://example.com -f all -o result.json
 
-    Exits 1 if the scrape failed; the JSON with the error is still written.
+    Exits 1 if the scrape failed or gave nothing of what was asked for. The JSON
+    with the error is still written. A picture file is only replaced by a new
+    picture; with -o shot.png the JSON goes to standard output.
     """
     sys.exit(_run_async(_do_scrape(url, fmt, output, outfmt)) or 0)
 
@@ -717,11 +724,12 @@ def screenshot_cmd(url, output, full_page):
       huginn screenshot https://example.com -o homepage.png
       huginn screenshot https://example.com --viewport -o mobile.png
     """
-    _run_async(_do_screenshot(url, output, full_page))
+    sys.exit(_run_async(_do_screenshot(url, output, full_page)) or 0)
 
 
 async def _do_screenshot(url: str, out: str, full_page: bool = True):
     from .models import OutputFormat
+    from .scrape_files import picture_bytes, replace_file, scrape_problem
     browser = None
     try:
         with Progress(SpinnerColumn(), TextColumn("[bold cyan]Capturing..."),
@@ -732,18 +740,18 @@ async def _do_screenshot(url: str, out: str, full_page: bool = True):
             scraper = Scraper(browser)
             data = await scraper.scrape(url=url, formats=[OutputFormat.SCREENSHOT])
 
-        if not data.screenshot:
-            console.print("[red]Screenshot failed or returned empty.[/red]"); return
-
-        import base64
-        from urllib.parse import urlparse
-        if not out:
-            host = urlparse(url).netloc.replace(":", "_") or "screenshot"
-            out = f"{host}.png"
-        Path(out).write_bytes(base64.b64decode(data.screenshot))
+        problem = scrape_problem(data, [OutputFormat.SCREENSHOT], needs_picture=True)
+        picture = picture_bytes(data.screenshot)
+        if problem or not picture:
+            console.print(f"[red]Screenshot failed: {problem}[/red]")
+            return 1
+        out = out or _picture_name(url)
+        replace_file(out, picture)
         console.print(f"[green]Wrote {Path(out).resolve()}[/green]")
+        return 0
     except Exception as e:
         console.print(f"[red]Error: {e}[/red]")
+        return 1
     finally:
         if browser:
             await _stop_browser(browser)

@@ -3,7 +3,7 @@
 import base64
 import json
 import logging
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from click.testing import CliRunner
@@ -128,25 +128,126 @@ def test_failed_picture_leaves_the_old_one_alone(tmp_path, failure, name):
     assert "Secret" not in result.output + result.stderr + piped.output + piped.stderr
 
 
-@pytest.mark.parametrize("name", ["shot.png", "shot.PNG"])
-def test_picture_is_not_replaced_by_its_own_metadata(tmp_path, name):
-    data = ScrapeData(screenshot=base64.b64encode(b"new picture").decode(), metadata={"status_code": 200})
-    result, _ = _invoke(["-f", "screenshot", "-o", str(tmp_path / name)], data)
+PNG = b"\x89PNG\r\n\x1a\n" + b"pixels" + b"IEND\xaeB`\x82"
+JPEG = b"\xff\xd8\xff" + b"pixels" + b"\xff\xd9"
+
+
+def _shot(body=PNG, **metadata):
+    return ScrapeData(screenshot=base64.b64encode(body).decode(), metadata={"status_code": 200, **metadata})
+
+
+@pytest.fixture
+def old(tmp_path, monkeypatch):
+    """A folder with an older picture under the given name and under the automatic one."""
+    monkeypatch.chdir(tmp_path)
+    for name in ("shot.png", "example.com.png"):
+        (tmp_path / name).write_bytes(b"old picture")
+    return tmp_path
+
+
+def _pictures(folder):
+    return {path.name: path.read_bytes() for path in folder.iterdir()}
+
+
+OLD = {"shot.png": b"old picture", "example.com.png": b"old picture"}
+
+
+@pytest.mark.parametrize(("name", "body"), [("shot.png", PNG), ("shot.PNG", PNG), ("shot.jpg", JPEG), ("shot.png", JPEG)])
+def test_picture_is_not_replaced_by_its_own_metadata(tmp_path, name, body):
+    result, _ = _invoke(["-f", "screenshot", "-o", str(tmp_path / name)], _shot(body))
     assert result.exit_code == 0, result.output
-    assert (tmp_path / name).read_bytes() == b"new picture"
+    assert _pictures(tmp_path) == {name: body}
     assert json.loads(result.stdout)["metadata"] == {"status_code": 200}
 
 
+@pytest.mark.parametrize("out", [["-o", "shot.png"], []])
 @pytest.mark.parametrize(
     "data",
     [
-        ScrapeData(screenshot="bmV3", metadata={"status_code": 403, "error": "a bot check"}),
+        _shot(error="a bot check", status_code=403),
+        _shot(status_code=403, blocked_by="cloudflare"),
+        _shot(status_code=404),
         ScrapeData(metadata={"status_code": 200}),
+        ScrapeData(screenshot="!!!!", metadata={"status_code": 200}),
+        ScrapeData(screenshot="   ", metadata={"status_code": 200}),
+        _shot(b"<html>no picture</html>"),
+        _shot(PNG[:-4]),
     ],
 )
-def test_old_picture_stays_when_there_is_no_good_new_one(tmp_path, data):
-    picture = tmp_path / "shot.png"
-    picture.write_bytes(b"old picture")
-    result, _ = _invoke(["-f", "screenshot", "-o", str(picture)], data)
-    assert (result.exit_code, picture.read_bytes()) == (1, b"old picture")
-    assert json.loads(result.stdout)["metadata"] == data.metadata
+def test_old_picture_stays_when_there_is_no_good_new_one(old, data, out):
+    result, _ = _invoke(["-f", "screenshot", *out], data)
+    assert (result.exit_code, _pictures(old)) == (1, OLD)
+    assert json.loads(result.stdout)["metadata"]["error"]
+
+
+@pytest.mark.parametrize("fmt", ["markdown", "markdown,links", "metadata"])
+def test_text_is_never_written_into_a_picture(old, fmt):
+    result, scraper = _invoke(["-f", fmt, "-o", "shot.png"], OK)
+    assert (result.exit_code, _pictures(old)) == (1, OLD)
+    assert "Add screenshot to -f" in " ".join(result.stderr.split())
+    scraper.scrape.assert_not_called()
+
+
+def test_result_that_cannot_be_written_leaves_the_picture_alone(old):
+    result, _ = _invoke(["-f", "screenshot", "-o", "shot.png", "-F", "csv"], _shot())
+    assert (result.exit_code, _pictures(old)) == (1, OLD)
+
+
+def test_write_that_fails_halfway_leaves_the_picture_alone(old, monkeypatch):
+    monkeypatch.setattr("huginn.scrape_files.os.replace", Mock(side_effect=OSError("disk full")))
+    result, _ = _invoke(["-f", "screenshot", "-o", "shot.png"], _shot())
+    assert (result.exit_code, _pictures(old)) == (1, OLD)
+
+
+def test_replaced_picture_keeps_its_rights_and_its_link(tmp_path):
+    (tmp_path / "real.png").write_bytes(b"old picture")
+    (tmp_path / "real.png").chmod(0o640)
+    (tmp_path / "shot.png").symlink_to("real.png")
+    assert _invoke(["-f", "screenshot", "-o", str(tmp_path / "shot.png")], _shot())[0].exit_code == 0
+    assert (tmp_path / "shot.png").is_symlink()
+    assert (tmp_path / "real.png").read_bytes() == PNG
+    assert (tmp_path / "real.png").stat().st_mode & 0o777 == 0o640
+
+
+def test_new_picture_gets_the_rights_of_an_ordinary_file(tmp_path):
+    (tmp_path / "plain").touch()
+    _invoke(["-f", "screenshot", "-o", str(tmp_path / "new.png")], _shot())
+    assert (tmp_path / "new.png").stat().st_mode == (tmp_path / "plain").stat().st_mode
+
+
+def test_picture_beside_text_gets_the_automatic_name(old):
+    data = _shot().model_copy(update={"markdown": "# Hello"})
+    result, _ = _invoke(["-f", "markdown,screenshot", "-o", "result.json"], data)
+    assert result.exit_code == 0, result.output
+    assert (old / "example.com.png").read_bytes() == PNG
+    assert json.loads((old / "result.json").read_text())["markdown"] == "# Hello"
+
+
+def test_text_without_the_picture_beside_it_is_still_a_result(old):
+    result, _ = _invoke(["-f", "markdown,screenshot"], OK)
+    assert (result.exit_code, _pictures(old)) == (0, OLD)
+    assert "gave no picture" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("fmt", "data", "code"),
+    [
+        ("markdown", ScrapeData(markdown="", metadata={"status_code": 200}), 1),
+        ("markdown,html", ScrapeData(html="<p>x</p>", metadata={"status_code": 200}), 0),
+        ("links", ScrapeData(links=[], metadata={"status_code": 200}), 0),
+        ("links", ScrapeData(metadata={"status_code": 200}), 1),
+        ("metadata", ScrapeData(metadata={"status_code": 200}), 0),
+    ],
+)
+def test_result_must_hold_something_that_was_asked_for(fmt, data, code):
+    assert _invoke(["-f", fmt], data)[0].exit_code == code
+
+
+@pytest.mark.parametrize(("data", "code"), [(_shot(), 0), (_shot(status_code=403, blocked_by="cloudflare"), 1), (_shot(b"x"), 1)])
+def test_screenshot_command_decides_the_same_way(old, data, code):
+    scraper = AsyncMock()
+    scraper.scrape.return_value = data
+    with patch("huginn.cli._get_browser", AsyncMock()), patch("huginn.scraper.Scraper", return_value=scraper):
+        result = runner.invoke(cli, ["screenshot", "https://example.com"])
+    assert result.exit_code == code
+    assert _pictures(old) == ({**OLD, "example.com.png": PNG} if code == 0 else OLD)

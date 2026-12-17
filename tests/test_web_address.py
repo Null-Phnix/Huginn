@@ -1,6 +1,8 @@
 """Addresses are taken apart in one place, and an error never repeats a secret in one."""
 
 import logging
+import subprocess
+import sys
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -205,3 +207,16 @@ async def test_log_of_a_scrape_has_no_secret(monkeypatch, caplog, outcome):
         await Scraper(browser, CircuitBreaker()).scrape(SIGNED, max_retries=0, render_mode="full")
     assert "https://files.example/a//b@v2/report" in caplog.text
     assert "Secret" not in caplog.text
+
+
+@pytest.mark.parametrize("start", ["import huginn", "import huginn.cli", "import huginn.api", "import huginn.mapper"])
+def test_every_entry_point_hides_queries_from_its_first_request_on(start):
+    """In a new interpreter, because this file has loaded most of Huginn already."""
+    program = (
+        f"{start}\nimport httpx, logging\nlogging.basicConfig(level='INFO')\n"
+        "client = httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(200)))\n"
+        "client.get('https://a.example/x?token=Secret')\n"
+    )
+    done = subprocess.run([sys.executable, "-c", program], capture_output=True, text=True, timeout=60)
+    assert "GET https://a.example/x " in done.stderr, done.stderr
+    assert "Secret" not in done.stderr
