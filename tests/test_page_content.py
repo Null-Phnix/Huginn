@@ -1,6 +1,7 @@
 """What an agent reads must be followable, readable, and the page it asked for."""
 
 import json
+import threading
 
 import pytest
 from bs4 import BeautifulSoup
@@ -9,6 +10,7 @@ from huginn import starsearch_scrape
 from huginn.models import OutputFormat
 from huginn.page_content import bot_wall, shows_nothing
 from huginn.starsearch_scrape import StarSearchEmptyPageError, _html_to_scrapedata
+from huginn.utils import scrape_failure
 from tests.test_fetch_redirects_and_selectors import _session, daemon  # noqa: F401
 
 PAGE = "https://docs.example/guide/intro"
@@ -32,6 +34,11 @@ class TestLinks:
     def test_base_tag_wins(self):
         html = '<head><base href="https://cdn.example/v2/"></head><main><a href="b">B</a></main>'
         assert convert(html).links == ["https://cdn.example/v2/b"]
+
+    @pytest.mark.parametrize("base", ["http://[broken", "javascript:void(0)", "data:text/html,x", "mailto:a@b.example", ""])
+    def test_base_nobody_can_use_is_ignored(self, base):
+        data = convert(f'<head><base href="{base}"></head><main><a href="b">B</a></main>')
+        assert data.links == ["https://docs.example/guide/b"]
 
     @pytest.mark.parametrize("href", ["#part", "javascript:void(0)", "http://[broken"])
     def test_link_nothing_can_follow_keeps_its_text_only(self, href):
@@ -73,6 +80,22 @@ class TestTables:
     def test_data_table_stays_a_table(self, table):
         assert "| Ada | 36 |" in convert(f"<main>{table}</main>").markdown
 
+    @pytest.mark.parametrize(
+        ("table", "row"),
+        [
+            ('<table role="table"><tr><td>Ada</td></tr><tr><td>Bob</td></tr></table>', "| Ada |"),
+            ('<table role="grid"><tr><td>Ada</td><td>1</td></tr><tr><td>Bob</td></tr></table>', "| Ada | 1 |"),
+            ("<table><tr><td rowspan=2>Ada</td><td>1</td></tr><tr><td>2</td></tr></table>", "| Ada | 1 |"),
+            ("<table><tr><td colspan=2>Team</td></tr><tr><td>Ada</td><td>1</td></tr></table>", "| Ada | 1 |"),
+        ],
+    )
+    def test_named_or_spanned_data_table_stays_a_table(self, table, row):
+        assert row in convert(f"<main>{table}</main>").markdown
+
+    def test_bad_span_does_not_stop_the_page(self):
+        table = '<table><tr><td colspan="all">Ada</td><td rowspan="999999999">1</td></tr><tr><td>Bob</td></tr></table>'
+        assert "| Ada |" in convert(f"<main>{table}</main>").markdown
+
     def test_html_output_keeps_the_original_table(self):
         html = "<main><table><tr><td>only</td></tr></table></main>"
         assert "<table>" in convert(html, [OutputFormat.MARKDOWN, OutputFormat.HTML]).html
@@ -91,8 +114,13 @@ class TestBotWall:
     def test_wall_is_named_and_is_not_a_success(self, vendor):
         data = convert(WALLS[vendor], status_code=200)
         assert data.metadata["blocked_by"] == vendor
-        assert data.metadata["status_code"] == 403
         assert vendor in data.metadata["error"]
+        assert scrape_failure(data) == (403, data.metadata["error"])
+
+    @pytest.mark.parametrize("status", [200, 401, 403, 503])
+    def test_wall_keeps_the_status_the_site_sent(self, status):
+        metadata = convert(WALLS["akamai"], status_code=status).metadata
+        assert (metadata["status_code"], metadata["status_code_reported"]) == (status, True)
 
     def test_article_about_bot_walls_is_a_page(self):
         text = "Verify you are human, says challenges.cloudflare.com. " * 60
@@ -102,6 +130,21 @@ class TestBotWall:
     def test_login_form_with_a_widget_is_a_page(self):
         html = '<body><form>Sign in <script src="https://challenges.cloudflare.com/turnstile/v0/api.js"></script></form></body>'
         assert bot_wall(html, BeautifulSoup(html, "html.parser")) is None
+
+    @pytest.mark.parametrize("label", ["Verify you are human", "Are you a robot?"])
+    def test_form_that_asks_for_a_check_is_a_page(self, label):
+        html = (
+            f'<form>Contact us <input name="email"><textarea name="message"></textarea> {label}</form>'
+            '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js"></script>'
+        )
+        assert bot_wall(html, BeautifulSoup(html, "html.parser")) is None
+
+    def test_challenge_form_has_only_hidden_fields(self):
+        html = (
+            '<form>Verify you are human <input type="hidden" name="md">'
+            '<textarea name="g-recaptcha-response"></textarea></form>'
+        )
+        assert bot_wall(html, BeautifulSoup(html, "html.parser")) == "unknown"
 
     def test_short_page_that_loads_a_widget_script_is_a_page(self):
         html = '<body><p>Hello</p><script src="/cdn-cgi/challenge-platform/scripts/jsd/main.js"></script></body>'
@@ -136,6 +179,62 @@ class TestDocumentState:
             await starsearch_scrape.scrape(PAGE, retries=1)
         commands = [payload.get("cmd") for payload in holder["writer"].payloads]
         assert commands.count("get_content") == 1
+
+
+class TestPageWithNothingToSee:
+    """Blank to a visitor is not blank to a caller who asked for links or source."""
+
+    async def _scrape(self, daemon, html, formats, state=None):  # noqa: F811
+        read = ({"html": html}, {"value": json.dumps(state)} if state else {})
+        daemon(_session({"status": 200}, *read, *read, *read, {"data": "cG5n"}))
+        return await starsearch_scrape.scrape(PAGE, formats=formats, retries=1)
+
+    @pytest.mark.parametrize(
+        ("html", "wanted", "field"),
+        [
+            ('<body><a href="/next"></a></body>', OutputFormat.LINKS, "links"),
+            ('<body><a href="/next"></a></body>', OutputFormat.HTML, "html"),
+            ("<body><script>start()</script></body>", OutputFormat.RAW_HTML, "raw_html"),
+            ("<body></body>", OutputFormat.SCREENSHOT, "screenshot"),
+        ],
+    )
+    async def test_what_was_asked_for_is_returned(self, daemon, html, wanted, field):  # noqa: F811
+        assert getattr(await self._scrape(daemon, html, [wanted]), field)
+
+    @pytest.mark.parametrize(
+        ("html", "wanted"),
+        [
+            ('<body><a href="/next"></a></body>', OutputFormat.MARKDOWN),
+            ("<body><script>start()</script></body>", OutputFormat.LINKS),
+            ("<html><head></head><body></body></html>", OutputFormat.RAW_HTML),
+        ],
+    )
+    async def test_what_is_not_there_is_an_error(self, daemon, html, wanted):  # noqa: F811
+        with pytest.raises(StarSearchEmptyPageError):
+            await self._scrape(daemon, html, [wanted])
+
+    async def test_pdf_viewer_supplies_nothing(self, daemon):  # noqa: F811
+        viewer = '<head><link rel="stylesheet" href="pdf_embedder.css"></head><body></body>'
+        with pytest.raises(StarSearchEmptyPageError):
+            await self._scrape(
+                daemon, viewer, [OutputFormat.RAW_HTML, OutputFormat.SCREENSHOT], {"type": "application/pdf"}
+            )
+
+
+async def test_page_is_not_parsed_on_the_event_loop(daemon, monkeypatch):  # noqa: F811
+    ran_on = []
+    for name in ("_needs_another_look", "_html_to_scrapedata"):
+        real = getattr(starsearch_scrape, name)
+
+        def spy(*args, _real=real, **kwargs):
+            ran_on.append(threading.current_thread())
+            return _real(*args, **kwargs)
+
+        monkeypatch.setattr(starsearch_scrape, name, spy)
+    daemon(_session({"status": 200}, {"html": "<main>x</main>"}, {}))
+    await starsearch_scrape.scrape(PAGE, retries=1)
+    assert len(ran_on) == 2
+    assert threading.main_thread() not in ran_on
 
 
 @pytest.mark.parametrize(("html", "blank"), [("<body> </body>", True), ("<body><img src=a></body>", False)])

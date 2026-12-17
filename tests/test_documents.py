@@ -1,17 +1,36 @@
 """PDFs are read from the file itself, with the same network rules as a page."""
 
+import asyncio
+import os
+import socket
+import threading
+import time
 from unittest.mock import AsyncMock, MagicMock
 
 import fitz
 import pytest
 from aiohttp import web
+from httpx import ASGITransport, AsyncClient
 
 from huginn import documents
 from huginn import scraper as scraper_module
-from huginn.documents import DocumentError, fetch_file, fetch_pdf, read_pdf
-from huginn.models import OutputFormat, ScrapeData
-from huginn.scraper import Scraper
+from huginn.api import create_app
+from huginn.circuit_breaker import CircuitBreaker
+from huginn.config import HuginnConfig
+from huginn.documents import (
+    DocumentError,
+    DocumentFetchError,
+    FetchedFile,
+    UnsupportedDocumentFormatError,
+    fetch_file,
+    fetch_pdf,
+    read_pdf,
+)
+from huginn.models import ErrorCode, OutputFormat, ScrapeData
+from huginn.scraper import Scraper, UnsupportedStarSearchOptionError
 from huginn.starsearch_scrape import StarSearchEmptyPageError
+from huginn.state import get_state
+from huginn.utils import _map_exception_to_error_code
 
 
 def pdf_bytes(*pages, title="", password=None):
@@ -35,7 +54,15 @@ class TestReadPdf:
         assert read_pdf(pdf_bytes("A"), "https://x.example/my%20file.pdf").title == "my file.pdf"
 
     def test_page_without_text_is_reported(self):
-        assert read_pdf(pdf_bytes("Alpha", ""), "https://x.example/r.pdf").pages_without_text == [2]
+        pdf = read_pdf(pdf_bytes("Alpha", "", "Gamma"), "https://x.example/r.pdf")
+        assert pdf.pages_without_text == [2]
+        assert pdf.markdown == "## Page 1\n\nAlpha\n\n## Page 2\n\n[No text on this page]\n\n## Page 3\n\nGamma"
+
+    def test_links_are_listed_once(self):
+        document = fitz.open(stream=pdf_bytes("Alpha", "Beta"))
+        for page in document:
+            page.insert_link({"kind": fitz.LINK_URI, "from": fitz.Rect(0, 0, 9, 9), "uri": "https://a.example/"})
+        assert read_pdf(document.tobytes(), "https://x.example/r.pdf").links == ["https://a.example/"]
 
     @pytest.mark.parametrize(
         ("body", "reason"),
@@ -48,6 +75,60 @@ class TestReadPdf:
     def test_unreadable_pdf_says_why(self, body, reason):
         with pytest.raises(DocumentError, match=reason):
             read_pdf(body, "https://x.example/r.pdf")
+
+
+class TestIsPdf:
+    @pytest.mark.parametrize("prefix", [b"", b"\xef\xbb\xbf", b"\r\n\r\n", b"<b>Warning</b>: header sent\n"])
+    def test_stray_bytes_before_the_header_are_allowed(self, prefix):
+        assert FetchedFile("u", 200, prefix + pdf_bytes("Alpha")).is_pdf
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            b"<html><body>A file starts with <code>%PDF-1.7</code></body></html>",
+            b"<pre>\n%PDF-1.7\nstartxref\n9\n%%EOF\n</pre></html>",
+            b"The header is %PDF-1.7 and then the version.",
+        ],
+    )
+    def test_page_about_the_header_is_not_a_pdf(self, body):
+        assert not FetchedFile("u", 200, body).is_pdf
+
+
+def _stop_the_process(body, url):
+    os._exit(1)
+
+
+def _never_finish(body, url):
+    time.sleep(60)
+
+
+def _which_process(body, url):
+    time.sleep(0.2)
+    return os.getpid(), threading.active_count()
+
+
+class TestReaderProcess:
+    async def test_pdfs_read_together_never_share_a_process(self, monkeypatch):
+        monkeypatch.setattr(documents, "read_pdf", _which_process)
+        seen = await asyncio.gather(*(documents._read_apart(b"", "u", 60) for _ in range(6)))
+        processes = {process for process, _ in seen}
+        assert os.getpid() not in processes
+        assert 1 <= len(processes) <= documents.MAX_READERS
+        assert {threads for _, threads in seen} == {1}
+
+    async def test_real_pdfs_are_read_together(self, site):
+        results = await asyncio.gather(*(fetch_pdf(f"{site}/r.pdf", allow_private=True) for _ in range(6)))
+        assert [pdf.markdown for _, pdf in results] == ["## Page 1\n\nAlpha"] * 6
+
+    async def test_file_that_stops_the_reader_is_reported(self, monkeypatch):
+        monkeypatch.setattr(documents, "read_pdf", _stop_the_process)
+        with pytest.raises(DocumentError, match="stopped"):
+            await documents._read_apart(b"", "u", 60)
+
+    async def test_file_that_takes_too_long_is_reported(self, monkeypatch):
+        monkeypatch.setattr(documents, "read_pdf", _never_finish)
+        with pytest.raises(DocumentError, match="could not be read in"):
+            await documents._read_apart(b"", "u", 0.5)
 
 
 @pytest.fixture
@@ -85,12 +166,23 @@ class TestFetch:
         assert await fetch_pdf(f"{site}/page", allow_private=True) is None
 
     async def test_endless_redirect_stops(self, site):
-        with pytest.raises(DocumentError, match="redirects"):
+        with pytest.raises(DocumentFetchError, match="redirects"):
             await fetch_file(f"{site}/loop", allow_private=True)
 
     async def test_large_file_stops(self, site):
-        with pytest.raises(DocumentError, match="larger"):
+        with pytest.raises(DocumentError, match="larger") as large_pdf:
             await fetch_file(f"{site}/r.pdf", allow_private=True, max_bytes=10)
+        assert not isinstance(large_pdf.value, DocumentFetchError)
+        with pytest.raises(DocumentFetchError, match="larger"):
+            await fetch_file(f"{site}/page", allow_private=True, max_bytes=3)
+
+    async def test_name_without_an_address_is_a_failed_download(self, monkeypatch):
+        def no_address(*_):
+            raise socket.gaierror("unknown")
+
+        monkeypatch.setattr(socket, "getaddrinfo", no_address)
+        with pytest.raises(DocumentFetchError, match="could not be resolved"):
+            await fetch_file("https://gone.example/r.pdf")
 
     async def test_private_address_is_refused(self, site):
         with pytest.raises(ValueError, match="SSRF"):
@@ -115,9 +207,12 @@ def scrape(monkeypatch):
     browser_fetch = AsyncMock(side_effect=lambda url, **_: (_ for _ in ()).throw(StarSearchEmptyPageError(url, None, 200)))
     monkeypatch.setattr("huginn.starsearch_scrape.scrape", browser_fetch)
 
-    async def run(url, **kwargs):
-        return await Scraper(browser).scrape(url, formats=[OutputFormat.MARKDOWN], max_retries=0, **kwargs)
+    async def run(url, formats=(OutputFormat.MARKDOWN,), **kwargs):
+        # A breaker of its own, so one test cannot close the loopback host to the next.
+        scraper = Scraper(browser, circuit_breaker=CircuitBreaker())
+        return await scraper.scrape(url, formats=list(formats), max_retries=0, **kwargs)
 
+    run.browser = browser
     run.browser_fetch = browser_fetch
     return run
 
@@ -144,10 +239,81 @@ class TestScraper:
         scrape.browser_fetch.return_value = wall
         assert (await scrape(f"{site}/page")).metadata["blocked_by"] == "proof-of-work"
 
-    @pytest.mark.parametrize("option", [{"proxy": {"server": "http://p.example:1"}}, {"cookies": {"a": "b"}}])
-    async def test_proxy_and_cookies_stay_on_the_browser_route(self, scrape, site, monkeypatch, option):
+    @pytest.mark.parametrize("page", ["r.pdf", "go"])
+    @pytest.mark.parametrize(
+        ("option", "answer"),
+        [
+            ({"proxy": {"server": "http://p.example:1"}}, StarSearchEmptyPageError),
+            ({"cookies": {"a": "b"}}, StarSearchEmptyPageError),
+            ({"headers": {"X-Key": "v"}}, UnsupportedStarSearchOptionError),
+        ],
+    )
+    async def test_proxy_cookies_and_headers_stay_off_the_direct_route(
+        self, scrape, site, monkeypatch, page, option, answer
+    ):
         direct = AsyncMock()
         monkeypatch.setattr(scraper_module, "fetch_pdf", direct)
-        with pytest.raises(StarSearchEmptyPageError):
-            await scrape(f"{site}/r.pdf", **option)
+        with pytest.raises(answer):
+            await scrape(f"{site}/{page}", **option)
         direct.assert_not_called()
+
+    async def test_headers_stay_off_the_direct_route_with_a_fallback_too(self, scrape, site, monkeypatch):
+        direct = AsyncMock()
+        monkeypatch.setattr(scraper_module, "fetch_pdf", direct)
+        scrape.browser.allow_playwright_fallback = True
+        await scrape(f"{site}/r.pdf", headers={"X-Key": "v"})
+        direct.assert_not_called()
+        scrape.browser.new_context.assert_called_once()
+
+    @pytest.mark.parametrize("page", ["r.pdf", "go"])
+    async def test_format_a_pdf_cannot_give_is_an_error(self, scrape, site, page):
+        with pytest.raises(UnsupportedDocumentFormatError, match="not as screenshot, html") as info:
+            await scrape(f"{site}/{page}", [OutputFormat.SCREENSHOT, OutputFormat.HTML])
+        assert _map_exception_to_error_code(info.value) == ErrorCode.UNSUPPORTED_FORMAT
+
+    @pytest.mark.parametrize("page", ["r.pdf", "go"])
+    async def test_mixed_request_names_what_is_missing(self, scrape, site, page):
+        data = await scrape(f"{site}/{page}", [OutputFormat.MARKDOWN, OutputFormat.SCREENSHOT])
+        assert "Alpha" in data.markdown
+        assert data.metadata["unsupported_formats"] == ["screenshot"]
+        assert data.links is None
+
+    async def test_other_formats_of_a_pdf(self, scrape, site):
+        data = await scrape(f"{site}/r.pdf", [OutputFormat.PDF, OutputFormat.LINKS])
+        assert "Alpha" in data.pdf_text
+        assert (data.markdown, data.links) == (None, [])
+        assert "unsupported_formats" not in data.metadata
+
+    @pytest.mark.parametrize("page", ["r.pdf", "page"])
+    async def test_failed_direct_download_keeps_what_the_browser_saw(self, scrape, site, monkeypatch, page):
+        direct = AsyncMock(side_effect=DocumentFetchError("TLS failed"))
+        monkeypatch.setattr(scraper_module, "fetch_pdf", direct)
+        with pytest.raises(StarSearchEmptyPageError):
+            await scrape(f"{site}/{page}")
+        direct.assert_awaited_once()
+
+    async def test_failed_direct_download_still_falls_back(self, scrape, site, monkeypatch):
+        monkeypatch.setattr(scraper_module, "fetch_pdf", AsyncMock(side_effect=DocumentFetchError("timed out")))
+        scrape.browser.allow_playwright_fallback = True
+        await scrape(f"{site}/page")
+        scrape.browser.new_context.assert_called_once()
+
+    @pytest.mark.parametrize("fallback", [False, True])
+    @pytest.mark.parametrize("error", [DocumentError("no text layer"), ValueError("SSRF")])
+    async def test_unreadable_pdf_and_refused_address_are_final(self, scrape, site, monkeypatch, fallback, error):
+        monkeypatch.setattr(scraper_module, "fetch_pdf", AsyncMock(side_effect=error))
+        scrape.browser.allow_playwright_fallback = fallback
+        with pytest.raises(type(error), match=str(error)):
+            await scrape(f"{site}/page")
+
+
+async def test_response_warns_about_the_missing_formats(monkeypatch):
+    partial = ScrapeData(markdown="text", metadata={"status_code": 200, "unsupported_formats": ["html"]})
+    monkeypatch.setattr(Scraper, "scrape", AsyncMock(return_value=partial))
+    monkeypatch.setattr(get_state(), "browser", MagicMock())
+    app = create_app(HuginnConfig())
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        body = {"url": "https://x.example/unique-missing-formats.pdf", "formats": ["markdown", "html"]}
+        answer = (await client.post("/v1/probe", json=body)).json()
+    assert answer["success"] is True
+    assert "missing: html" in answer["warnings"][0]

@@ -106,6 +106,10 @@ async def validate_public_url(
         _require_global_ip(address[4][0])
 
 
+class UnresolvedHostnameError(ValueError):
+    """The name has no address right now. The network rules did not refuse it."""
+
+
 async def resolve_public_url_target(
     url: str,
     *,
@@ -133,7 +137,7 @@ async def resolve_public_url_target(
             socket.SOCK_STREAM,
         )
     except socket.gaierror as exc:
-        raise ValueError(f"Hostname could not be resolved: {hostname}") from exc
+        raise UnresolvedHostnameError(f"Hostname could not be resolved: {hostname}") from exc
 
     addresses: list[tuple[int, str]] = []
     seen: set[tuple[int, str]] = set()

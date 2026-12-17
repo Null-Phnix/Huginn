@@ -36,6 +36,7 @@ def _map_exception_to_error_code(e: Exception) -> Optional[str]:
     mapping = {
         "unsupportedrendermodeerror": ErrorCode.UNSUPPORTED_OPTION,
         "unsupportedstarsearchoptionerror": ErrorCode.UNSUPPORTED_OPTION,
+        "unsupporteddocumentformaterror": ErrorCode.UNSUPPORTED_FORMAT,
         "timeouterror": ErrorCode.TIMEOUT,
         "httpx.timeout": ErrorCode.TIMEOUT,
         "httpx.connecterror": ErrorCode.CONNECTION_ERROR,
@@ -140,6 +141,9 @@ def scrape_failure(data: Optional[ScrapeData]) -> Optional[tuple[int, str]]:
         status = int(metadata.get("status_code", 200))
     except (TypeError, ValueError):
         status = 500
+    if metadata.get("blocked_by"):
+        # A bot check often answers 200. metadata.status_code keeps what it said.
+        return max(status, 403), str(metadata.get("error") or "The site answered with a bot check")
     if status >= 400:
         return status, str(metadata.get("error") or f"Upstream returned HTTP {status}")
     return None

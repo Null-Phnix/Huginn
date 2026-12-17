@@ -11,12 +11,18 @@ Regression tests for Scriptorium blackreach#2.
   "lead" or "page-loaded" got deleted along with real content.
 """
 
+import json
+
 import pytest
 from httpx import ASGITransport, AsyncClient
 
 from huginn import starsearch_scrape
 from huginn.models import OutputFormat
-from huginn.starsearch_scrape import StarSearchEmptyPageError, is_noise_class
+from huginn.starsearch_scrape import (
+    StarSearchEmptyPageError,
+    StarSearchProtocolError,
+    is_noise_class,
+)
 from tests.test_starsearch_scrape import FakeReader, FakeWriter, egress
 
 REQUESTED = "https://shop.example/en/desktop-memory/170858/ripjaws.html"
@@ -95,12 +101,85 @@ class TestNavigationMetadata:
         assert data.metadata["url"] == LANDED
 
 
+class TestStatusBelongsToTheDocument:
+    @staticmethod
+    def _state(url, status):
+        return {"value": json.dumps({"type": "text/html", "url": url, "status": status})}
+
+    async def _metadata(self, daemon, *results):
+        daemon(_session(*results))
+        return (await starsearch_scrape.scrape(REQUESTED, retries=1)).metadata
+
+    async def test_status_of_the_page_a_script_moved_to(self, daemon):
+        metadata = await self._metadata(
+            daemon, {"url": REQUESTED, "status": 200}, {"html": "<main>gone</main>", "url": LANDED}, self._state(LANDED, 404)
+        )
+        assert (metadata["url"], metadata["status_code"], metadata["status_code_reported"]) == (LANDED, 404, True)
+
+    async def test_status_after_a_reload_at_the_same_address(self, daemon):
+        metadata = await self._metadata(
+            daemon, {"url": REQUESTED, "status": 503}, {"html": "<main>x</main>", "url": REQUESTED}, self._state(REQUESTED, 200)
+        )
+        assert metadata["status_code"] == 200
+
+    async def test_move_between_two_reads(self, daemon):
+        metadata = await self._metadata(
+            daemon, {"url": REQUESTED, "status": 200},
+            {"html": "", "url": REQUESTED}, self._state(REQUESTED, 200),
+            {"html": "<main>down</main>", "url": LANDED}, self._state(LANDED, 503),
+        )
+        assert metadata["status_code"] == 503
+
+    @pytest.mark.parametrize("state", [{}, {"value": json.dumps({"url": "https://third.example/", "status": 404})}])
+    async def test_status_of_another_page_is_not_reported(self, daemon, state):
+        metadata = await self._metadata(
+            daemon, {"url": REQUESTED, "status": 500}, {"html": "<main>x</main>", "url": LANDED}, state
+        )
+        assert metadata["status_code_reported"] is False
+
+    async def test_status_past_599_is_a_status(self, daemon):
+        metadata = await self._metadata(daemon, {"url": REQUESTED, "status": 999}, {"html": "<main>x</main>"}, {})
+        assert metadata["status_code"] == 999
+
+
+class TestMalformedDaemonReplies:
+    @pytest.mark.parametrize("status", [False, True, "503", 0, 1000, 200.0])
+    async def test_invalid_status_is_no_success(self, daemon, status):
+        daemon(_session({"url": REQUESTED, "status": status}, {"html": "<main>x</main>"}, {}))
+        with pytest.raises(StarSearchProtocolError, match="invalid HTTP status"):
+            await starsearch_scrape.scrape(REQUESTED, retries=1)
+
+    def test_invalid_status_does_not_reach_the_metadata(self):
+        with pytest.raises(StarSearchProtocolError):
+            starsearch_scrape._html_to_scrapedata("<p>x</p>", REQUESTED, [OutputFormat.MARKDOWN], True, status_code="503")
+
+    @pytest.mark.parametrize("content", [None, {}, {"html": None}, {"html": 5}, []])
+    async def test_reply_without_html_is_not_a_blank_page(self, daemon, content):
+        daemon(_session({"status": 200}, content, {}))
+        with pytest.raises(StarSearchProtocolError, match="no HTML"):
+            await starsearch_scrape.scrape(REQUESTED, retries=1)
+
+    @pytest.mark.parametrize(
+        "state",
+        ["text", None, [], {"value": "{broken"}, {"value": "null"}, {"value": "[1]"}, {"value": 7},
+         {"value": '{"type": 5}'}, {"value": '{"status": "404"}'}],
+    )
+    async def test_malformed_document_state_leaves_the_page_readable(self, daemon, state):
+        blank = {"html": "<body></body>"}
+        daemon(_session({"status": 200}, blank, state, {"html": "<main>here</main>"}, state))
+        data = await starsearch_scrape.scrape(REQUESTED, retries=1)
+        assert data.markdown == "here"
+        assert data.metadata["status_code"] == 200
+
+
 class TestEmptyPage:
     async def test_empty_page_is_read_again_before_giving_up(self, daemon):
         holder = daemon(_session(
             {"url": LANDED, "status": 200},
             {"html": ""},
             {},  # document state
+            {"html": ""},
+            {},
             {"html": "<main>settled</main>"},
         ))
 
@@ -108,7 +187,7 @@ class TestEmptyPage:
 
         assert "settled" in data.markdown
         commands = [payload.get("cmd") for payload in holder["writer"].payloads]
-        assert commands.count("get_content") == 2
+        assert commands.count("get_content") == 3
 
     async def test_empty_page_error_says_where_the_browser_ended_up(self, daemon):
         daemon(_session({"url": LANDED, "status": 200}, {"html": ""}, {}, {"html": ""}, {}, {"html": ""}))
@@ -129,6 +208,7 @@ class TestEmptyPage:
 
         commands = [payload.get("cmd") for payload in holder["writer"].payloads]
         assert commands.count("new_session") == 1
+        assert commands.count("get_content") == 3
 
     def test_maps_to_empty_content_error_code(self):
         from huginn.models import ErrorCode
@@ -260,6 +340,57 @@ class TestSessionGetContentSelector:
         assert result["filtered_by"] == "huginn"
         assert "Ripjaws" in result["html"]
         assert "xxxx" not in result["html"]
+
+    @pytest.mark.parametrize(
+        "result",
+        [
+            None,
+            "<html>all</html>",
+            {},
+            {"html": None},
+            {"html": False},
+            {"html": PAGE, "matches": None},
+            {"html": PAGE, "matches": False},
+            {"html": PAGE, "matches": True},
+            {"html": PAGE, "matches": -1},
+            {"html": PAGE, "matches": "2"},
+            {"html": PAGE, "matches": 0},
+            {"matches": 1},
+        ],
+    )
+    async def test_reply_that_may_not_be_filtered_is_an_error(self, session, result):
+        _, replies = session
+        replies.append({"ok": True, "result": result})
+
+        resp = await self._get_content({"command": "get_content", "selector": ".product"})
+
+        assert resp.status_code == 502
+        assert resp.json()["detail"]["code"] == "invalid_daemon_response"
+
+    @pytest.mark.parametrize("result", [{"html": "", "matches": 0}, {"html": ""}, {"html": "<p>other</p>"}])
+    async def test_nothing_matched_is_a_success(self, session, result):
+        _, replies = session
+        replies.append({"ok": True, "result": result})
+
+        resp = await self._get_content({"command": "get_content", "selector": ".product"})
+
+        assert resp.status_code == 200
+        assert (resp.json()["result"]["matches"], resp.json()["result"]["html"]) == (0, "")
+
+    async def test_whole_page_is_not_parsed_on_the_event_loop(self, session, monkeypatch):
+        import threading
+
+        from huginn.routers import browser_sessions
+
+        _, replies = session
+        replies.append({"ok": True, "result": {"html": self.PAGE}})
+        ran_on = []
+        real = browser_sessions._select_content
+        monkeypatch.setattr(
+            browser_sessions, "_select_content", lambda *args: ran_on.append(threading.current_thread()) or real(*args)
+        )
+        await self._get_content({"command": "get_content", "selector": ".product"})
+        assert ran_on and ran_on[0] is not threading.main_thread()
 
     async def test_no_selector_returns_whole_page(self, session):
         sent, replies = session

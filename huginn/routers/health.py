@@ -2,11 +2,31 @@
 
 from typing import Optional
 
-from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .. import __version__
 from ..metrics import get_per_endpoint_stats
 from ..state import get_state
+
+
+class CircuitResetRequest(BaseModel):
+    """An unknown or empty field is refused: read as "no domain", it would reset every host."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    domain: Optional[str] = Field(
+        None, description="Host to reset, e.g. www.example.com. Omit to reset every domain."
+    )
+
+    @field_validator("domain")
+    @classmethod
+    def _named_domain(cls, value: Optional[str]) -> str:
+        # Runs only when the field was sent, so null here was sent as null.
+        domain = (value or "").strip().lower()
+        if not domain:
+            raise ValueError("domain must not be empty; send {} to reset every domain")
+        return domain
 
 
 def create_health_router(verify_api_key) -> APIRouter:
@@ -112,7 +132,8 @@ def create_health_router(verify_api_key) -> APIRouter:
         """Per-domain circuit breaker state.
 
         ``open`` lists the domains currently refusing requests, each with
-        ``retry_after_seconds`` until the next probe is allowed.
+        ``retry_after_seconds`` until the next probe is allowed. A half-open
+        domain is in it only while its probe is in flight.
         """
         from ..circuit_breaker import get_circuit_breaker
 
@@ -120,23 +141,20 @@ def create_health_router(verify_api_key) -> APIRouter:
         blocked = [
             {"domain": domain, "state": entry["state"], "retry_after_seconds": entry["retry_after_seconds"]}
             for domain, entry in sorted(stats.items())
-            if entry["state"] != "closed"
+            if entry["refusing_requests"]
         ]
         return {"success": True, "open": blocked, "domains": stats}
 
     @router.post("/v1/circuit-breakers/reset", tags=["Health"])
     async def reset_circuit_breakers(
-        domain: Optional[str] = Body(None, embed=True, description="Host to reset, e.g. www.example.com. Omit to reset every domain."),
+        req: CircuitResetRequest,
         auth=Depends(verify_api_key),
     ):
         """Close the circuit for one domain (or all), clearing its failure count."""
         from ..circuit_breaker import get_circuit_breaker
 
         cb = get_circuit_breaker()
-        if domain is not None:
-            domain = domain.strip().lower()
-            if not domain:
-                raise HTTPException(status_code=422, detail="domain must not be empty")
+        domain = req.domain
         before = await cb.get_stats()
         await cb.reset(domain)
         cleared = [domain] if domain is not None and domain in before else (sorted(before) if domain is None else [])

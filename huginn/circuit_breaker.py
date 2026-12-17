@@ -14,6 +14,7 @@ Per-domain circuit breakers so one bad site doesn't affect others.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
 import time
 from enum import Enum
@@ -65,51 +66,53 @@ class CircuitBreaker:
         # Per-domain state: domain -> CircuitInfo
         self._domains: dict[str, _CircuitInfo] = {}
         self._lock = asyncio.Lock()
+        # Never repeats, so a call from before reset() cannot match a new window.
+        self._window_ids = itertools.count(1)
 
     # ── public API ─────────────────────────────────────────────────────────────
 
-    async def call(self, domain: str, fn, *args, failure_if=None, host_ok_errors=(), **kwargs):
+    async def call(self, domain: str, fn, *args, failure_if=None, host_ok_if=None, **kwargs):
         """
         Execute ``fn(*args, **kwargs)`` through the circuit breaker for *domain*.
 
         Returns the result of fn() on success. An exception counts as a
         failure. When *failure_if* is given, a returned result for which
         ``failure_if(result)`` is true also counts as a failure (scrapers
-        return structured error results instead of raising). Exceptions that
-        are instances of *host_ok_errors* mean the host answered but the
-        page was unusable (empty page, unsupported option); they count as a
-        success for the host and are re-raised.
+        return structured error results instead of raising). An exception for
+        which ``host_ok_if(exc)`` is true means the host answered but the page
+        was unusable (empty page, unsupported option); it counts as a success
+        for the host and is re-raised.
 
         Raises CircuitOpenError when the circuit is open, or when it is
         half-open and its probe slots are already taken.
         """
-        probe_epoch: Optional[int] = None
         async with self._lock:
-            info = self._domains.get(domain)
-            if info is not None:
-                state = self._advance(domain, info, time.monotonic())
-                if state == CircuitState.OPEN:
-                    raise CircuitOpenError(f"Circuit open for {domain}, site may be down")
-                if state == CircuitState.HALF_OPEN:
-                    if info.half_open_calls >= self.half_open_max_calls:
-                        raise CircuitOpenError(f"Circuit half-open, probe already in flight for {domain}")
-                    info.half_open_calls += 1
-                    # Only this probe may decide the half-open window.
-                    probe_epoch = info.probe_epoch
+            info = self._info(domain)
+            now = time.monotonic()
+            state = self._advance(domain, info, now)
+            if state == CircuitState.OPEN:
+                raise CircuitOpenError(f"Circuit open for {domain}, site may be down")
+            if state == CircuitState.HALF_OPEN:
+                if info.half_open_calls >= self.half_open_max_calls:
+                    raise CircuitOpenError(f"Circuit half-open, probe already in flight for {domain}")
+                info.half_open_calls += 1
+                info.last_probe_at = now
+            # The result counts only while this window lasts.
+            window = info.window
 
         # Allow the call
         try:
             result = await fn(*args, **kwargs)
         except Exception as exc:
-            if host_ok_errors and isinstance(exc, host_ok_errors):
-                await self._record_success(domain, probe_epoch)
+            if host_ok_if is not None and host_ok_if(exc):
+                await self._record_success(domain, window)
             else:
-                await self._record_failure(domain, probe_epoch)
+                await self._record_failure(domain, window)
             raise
         if failure_if is not None and failure_if(result):
-            await self._record_failure(domain, probe_epoch)
+            await self._record_failure(domain, window)
         else:
-            await self._record_success(domain, probe_epoch)
+            await self._record_success(domain, window)
         return result
 
     def is_open(self, domain: str) -> bool:
@@ -141,11 +144,15 @@ class CircuitBreaker:
         return not self.is_open(domain)
 
     def retry_after(self, domain: str) -> float:
-        """Seconds until an open circuit for *domain* lets a probe through (0 if not open)."""
-        info = self._domains.get(domain)
-        if info is None or info.state != CircuitState.OPEN:
+        """Seconds until *domain* lets a probe through at the latest (0 when it does now).
+
+        While a probe is in flight this is the rest of that probe's time.
+        """
+        if not self.is_open(domain):
             return 0.0
-        return max(0.0, self.recovery_timeout - (time.monotonic() - info.state_since))
+        info = self._domains[domain]
+        since = info.state_since if info.state == CircuitState.OPEN else info.last_probe_at
+        return max(0.0, self.recovery_timeout - (time.monotonic() - since))
 
     def get_state(self, domain: str) -> CircuitState:
         """Return the current circuit state for domain."""
@@ -175,6 +182,7 @@ class CircuitBreaker:
             return {
                 domain: {
                     "state": info.state.value,
+                    "refusing_requests": self.is_open(domain),
                     "consecutive_failures": info.consecutive_failures,
                     "total_failures": info.total_failures,
                     "total_successes": info.total_successes,
@@ -199,72 +207,75 @@ class CircuitBreaker:
 
     # ── internal ─────────────────────────────────────────────────────────────
 
+    def _info(self, domain: str) -> _CircuitInfo:
+        if domain not in self._domains:
+            self._domains[domain] = _CircuitInfo(next(self._window_ids))
+        return self._domains[domain]
+
+    def _enter(self, info: _CircuitInfo, state: CircuitState) -> None:
+        """Start a new window. Results of calls let through before it no longer count."""
+        info.state = state
+        info.state_since = time.monotonic()
+        info.half_open_calls = 0
+        info.window = next(self._window_ids)
+
     def _advance(self, domain: str, info: _CircuitInfo, now: float) -> CircuitState:
         """Apply time-based transitions to *info* and return its state.
 
         - OPEN for at least ``recovery_timeout`` -> HALF_OPEN (probe slots reset).
         - HALF_OPEN whose probes never reported back (cancelled task, crashed
-          caller) for another ``recovery_timeout`` -> probe slots reset, so the
-          circuit can't wedge half-open either.
+          caller) within ``recovery_timeout`` of the last one -> probe slots
+          reset, so the circuit can't wedge half-open either.
         """
         if info.state == CircuitState.OPEN and now - info.state_since >= self.recovery_timeout:
-            info.state = CircuitState.HALF_OPEN
-            info.state_since = now
-            info.half_open_calls = 0
-            info.probe_epoch += 1
+            self._enter(info, CircuitState.HALF_OPEN)
             logger.info(f"Circuit breaker HALF_OPEN for {domain}")
         elif (
             info.state == CircuitState.HALF_OPEN
             and info.half_open_calls >= self.half_open_max_calls
-            and now - info.state_since >= self.recovery_timeout
+            and now - info.last_probe_at >= self.recovery_timeout
         ):
-            info.state_since = now
-            info.half_open_calls = 0
-            # The abandoned probe's eventual result is stale from here on.
-            info.probe_epoch += 1
+            self._enter(info, CircuitState.HALF_OPEN)
             logger.info(f"Circuit breaker HALF_OPEN probe timed out for {domain}, allowing a new probe")
         return info.state
 
-    async def _record_success(self, domain: str, probe_epoch: Optional[int] = None):
+    @staticmethod
+    def _still_counts(info: _CircuitInfo, window: Optional[int]) -> bool:
+        """Does a result belong to the window the circuit is in now?
+
+        A late result (a request from before the circuit opened, or a probe
+        that was given up on) would erase or add to a streak it has no part in.
+        A result recorded without a window never decides a half-open circuit.
+        """
+        if window is None:
+            return info.state == CircuitState.CLOSED
+        return window == info.window
+
+    async def _record_success(self, domain: str, window: Optional[int] = None):
         async with self._lock:
-            info = self._domains.setdefault(domain, _CircuitInfo())
+            info = self._info(domain)
             info.total_successes += 1
             info.last_success_time = time.monotonic()
+            if not self._still_counts(info, window):
+                return
             info.consecutive_failures = 0
-
-            # The current probe succeeding -> CLOSED. Outcomes from calls that
-            # started before this half-open window don't decide it.
-            if info.state == CircuitState.HALF_OPEN and probe_epoch == info.probe_epoch:
-                info.state = CircuitState.CLOSED
-                info.state_since = time.monotonic()
+            if info.state == CircuitState.HALF_OPEN:
+                self._enter(info, CircuitState.CLOSED)
                 logger.info(f"Circuit breaker CLOSED (recovered) for {domain}")
 
-    async def _record_failure(self, domain: str, probe_epoch: Optional[int] = None):
+    async def _record_failure(self, domain: str, window: Optional[int] = None):
         async with self._lock:
-            info = self._domains.setdefault(domain, _CircuitInfo())
+            info = self._info(domain)
             info.total_failures += 1
             info.last_failure_time = time.monotonic()
+            if not self._still_counts(info, window):
+                return
             info.consecutive_failures += 1
-
             if info.state == CircuitState.HALF_OPEN:
-                if probe_epoch != info.probe_epoch:
-                    # A straggler that started before this half-open window
-                    # (or an abandoned probe reporting late). Reopening here
-                    # would push recovery out again without ever probing.
-                    return
-                # The current probe failed: reopen immediately
-                info.state = CircuitState.OPEN
-                info.state_since = time.monotonic()
+                self._enter(info, CircuitState.OPEN)
                 logger.warning(f"Circuit breaker re-OPEN for {domain} (half-open probe failed)")
-            elif (
-                info.state == CircuitState.CLOSED
-                and info.consecutive_failures >= self.failure_threshold
-            ):
-                # Only a CLOSED circuit opens here. Late failures from calls
-                # that started before the circuit opened must not push an
-                # OPEN circuit's recovery window further out.
-                info.state = CircuitState.OPEN
-                info.state_since = time.monotonic()
+            elif info.consecutive_failures >= self.failure_threshold:
+                self._enter(info, CircuitState.OPEN)
                 logger.warning(
                     f"Circuit breaker OPEN for {domain} "
                     f"({info.consecutive_failures} consecutive failures)"
@@ -283,11 +294,12 @@ class _CircuitInfo:
         "last_failure_time",
         "last_success_time",
         "half_open_calls",
-        "probe_epoch",
+        "last_probe_at",
+        "window",
         "_failure_timestamps",
     )
 
-    def __init__(self):
+    def __init__(self, window: int):
         self.state = CircuitState.CLOSED
         self.state_since = time.monotonic()
         self.consecutive_failures = 0
@@ -296,9 +308,9 @@ class _CircuitInfo:
         self.last_failure_time: float = 0.0
         self.last_success_time: float = 0.0
         self.half_open_calls = 0
-        # Bumped each time a half-open window starts; a call only gets to
-        # close or reopen the circuit if it took a probe slot in this window.
-        self.probe_epoch = 0
+        self.last_probe_at = 0.0
+        # Changes with each change of state, and when a probe is given up on.
+        self.window = window
         self._failure_timestamps: list[float] = []
 
     def recent_failure_rate(self) -> float:

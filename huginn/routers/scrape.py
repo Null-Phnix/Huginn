@@ -172,6 +172,9 @@ async def _do_scrape(request: Request, req: ScrapeRequest, config: HuginnConfig)
             text = (data.markdown or "").strip() or (data.html or "").strip()
             summary = await _summarize_text(text)
         warnings = []
+        missing = (data.metadata or {}).get("unsupported_formats")
+        if missing:
+            warnings.append(f"This address is a PDF, so these formats are missing: {', '.join(missing)}.")
         if req.extract:
             warnings.append("Inline extract is not executed by /v1/scrape yet; use /v1/extract.")
         if req.proxy is not None:

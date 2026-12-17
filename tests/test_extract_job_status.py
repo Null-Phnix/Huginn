@@ -63,6 +63,19 @@ class TestExtractorSurfacesErrors:
         assert result["sources"] == [{"url": "https://shop.example/w", "error": "HTTP 403 bot wall"}]
 
 
+    @pytest.mark.parametrize("markdown", [None, "Verify you are human"])
+    async def test_returned_failure_is_kept_per_url(self, markdown):
+        """The scraper returns some failures. What such a page says is not data."""
+        extractor = Extractor(browser=None, llm_provider="openai")
+        failed = ScrapeData(markdown=markdown, metadata={"status_code": 403, "error": "HTTP 403"})
+        extractor.scraper = AsyncMock()
+        extractor.scraper.scrape = AsyncMock(return_value=failed)
+
+        result = await extractor.extract(urls=["https://shop.example/w"], prompt="title")
+
+        assert result["sources"] == [{"url": "https://shop.example/w", "error": "HTTP 403"}]
+
+
 @pytest.fixture
 async def job_state(tmp_path, monkeypatch):
     reset_state()

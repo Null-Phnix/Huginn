@@ -26,8 +26,9 @@ import httpx
 from pydantic import BaseModel, ValidationError
 
 from .browser import BrowserManager
-from .models import OutputFormat, ScrapeData
+from .models import OutputFormat
 from .scraper import Scraper
+from .utils import scrape_failure
 
 logger = logging.getLogger(__name__)
 
@@ -122,7 +123,11 @@ class Extractor:
                 logger.error("Failed to scrape %s: %s", urls[i], result)
                 scrape_errors[urls[i]] = str(result) or type(result).__name__
                 continue
-            if isinstance(result, ScrapeData) and result.markdown:
+            failure = scrape_failure(result)
+            if failure:
+                scrape_errors[urls[i]] = failure[1]
+                continue
+            if result.markdown:
                 all_texts.append(result.markdown)
                 page_metadata.append({
                     "url": urls[i],

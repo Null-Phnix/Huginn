@@ -30,6 +30,21 @@ _WALL_MARKERS = (
 )
 
 
+# A form with a check box in it can say these too, beside its own fields.
+_FORM_SENTENCES = {"verify you are human", "are you a robot"}
+_TYPED_INPUTS = ("text", "email", "password", "search", "tel", "url", "number")
+
+
+def _has_fields_to_fill(soup: BeautifulSoup) -> bool:
+    """True for a form a person types in. A challenge has only hidden fields."""
+    return any(
+        field.name == "textarea" or (field.get("type") or "text").lower() in _TYPED_INPUTS
+        for field in soup.find_all(["input", "textarea"])
+        # Check-box widgets keep their answer in a hidden text area.
+        if not (field.get("name") or "").endswith("-response")
+    )
+
+
 def bot_wall(html: str, soup: BeautifulSoup) -> Optional[str]:
     """Name the service whose challenge page this is, or None for a real page."""
     # get_text leaves out script and style. It keeps noscript, where a challenge
@@ -41,14 +56,22 @@ def bot_wall(html: str, soup: BeautifulSoup) -> Optional[str]:
     source = html.lower()
     for vendor, marker, sentence in _WALL_MARKERS:
         if marker in source and sentence in text:
+            if sentence in _FORM_SENTENCES and _has_fields_to_fill(soup):
+                continue
             return vendor
     return None
 
 
-def shows_nothing(soup: BeautifulSoup) -> bool:
+def shows_nothing(soup: Tag) -> bool:
     """True when a visitor would see a blank page: no text and no picture."""
     body = soup.body or soup
     return not body.get_text(strip=True) and not body.find(["img", "svg", "canvas", "video", "iframe"])
+
+
+def has_elements(html: str) -> bool:
+    """True when the document holds anything inside its html, head and body tags."""
+    frame = {"html", "head", "body"}
+    return BeautifulSoup(html, "html.parser").find(lambda tag: tag.name not in frame) is not None
 
 
 # What documentation sites put beside a heading to link to it.
@@ -58,7 +81,9 @@ _PERMALINK_MARKS = {"¶", "#", "§", "🔗", "\u200b"}
 def page_base_url(soup: BeautifulSoup, landed_url: str) -> str:
     """The address relative links start from: <base href>, or the page itself."""
     base = soup.find("base", href=True)
-    return urljoin(landed_url, base["href"].strip()) if base else landed_url
+    link = absolute_link(base["href"], landed_url) if base else None
+    # A browser ignores a base it cannot build web addresses from.
+    return link if link and link.startswith(("http://", "https://")) else landed_url
 
 
 def absolute_link(href: str, base_url: str) -> Optional[str]:
@@ -99,14 +124,37 @@ def make_links_absolute(root: Tag, base_url: str) -> None:
                 del image["src"]
 
 
+def _span(cell: Tag, name: str) -> int:
+    """A colspan or rowspan, kept inside the limits a browser applies."""
+    value = str(cell.get(name) or "").strip()
+    return min(max(int(value), 1), 1000) if value.isdecimal() else 1
+
+
+def _row_widths(rows: list[list[Tag]]) -> list[int]:
+    """Columns each row covers, with cells that reach down from a row above."""
+    widths = [0] * len(rows)
+    for index, cells in enumerate(rows):
+        for cell in cells:
+            for covered in range(index, min(index + _span(cell, "rowspan"), len(rows))):
+                widths[covered] += _span(cell, "colspan")
+    return widths
+
+
 def _is_layout_table(table: Tag) -> bool:
     """True for a table that places things on the page and holds no data grid."""
-    if table.get("role") in ("presentation", "none") or table.find("table"):
+    role = table.get("role")
+    if role in ("table", "grid", "treegrid"):
+        return False
+    if role in ("presentation", "none") or table.find("table"):
         return True
     if table.find(["th", "thead", "caption"]):
         return False
-    # A grid with no header row has the same number of cells in every row.
-    widths = [len(row.find_all("td")) for row in table.find_all("tr") if row.find("td")]
+    rows = [cells for row in table.find_all("tr") if (cells := row.find_all("td"))]
+    # An empty cell over several columns is an indent. Hacker News has one per story.
+    if any(_span(td, "colspan") > 1 and shows_nothing(td) for cells in rows for td in cells):
+        return True
+    # A grid with no header row covers the same number of columns in every row.
+    widths = _row_widths(rows)
     return len(widths) < 2 or len(set(widths)) > 1 or widths[0] == 1
 
 

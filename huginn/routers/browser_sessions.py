@@ -419,18 +419,36 @@ def _command_payload(session_id: str, req: BrowserSessionCommandRequest) -> dict
     return payload
 
 
-def _select_content(result: Any, selector: str) -> Any:
+def _malformed_content(problem: str) -> HTTPException:
+    return HTTPException(
+        status_code=502,
+        detail={
+            "code": "invalid_daemon_response",
+            "message": f"StarSearch get_content {problem}",
+            "layer": "starsearch",
+            "retryable": True,
+        },
+    )
+
+
+def _select_content(result: Any, selector: str) -> dict[str, Any]:
     """Narrow a get_content result to *selector* when the daemon didn't.
 
     Newer StarSearch daemons filter in the page and report ``matches``.
     Older ones ignore the selector and send the whole document, so filter
-    that here, so callers get the same shape from either.
+    that here, so callers get the same shape from either. A reply that fits
+    neither shape is a 502: it may hold the whole page, or no page at all.
     """
-    if not isinstance(result, dict) or "matches" in result:
+    if not isinstance(result, dict) or not isinstance(result.get("html"), str):
+        raise _malformed_content("returned no HTML")
+    if "matches" in result:
+        matches = result["matches"]
+        if type(matches) is not int or matches < 0 or (matches == 0 and result["html"]):
+            raise _malformed_content("returned an invalid match count")
         return result
     from bs4 import BeautifulSoup
 
-    soup = BeautifulSoup(result.get("html") or "", "html.parser")
+    soup = BeautifulSoup(result["html"], "html.parser")
     try:
         elements = soup.select(selector)
     except Exception as exc:
@@ -776,7 +794,8 @@ def create_browser_sessions_router(config: HuginnConfig, verify_api_key) -> APIR
                 lease.report_success()
             result = response.get("result")
             if req.command == BrowserCommand.GET_CONTENT and req.selector is not None:
-                result = _select_content(result, req.selector)
+                # An older daemon sends the whole page, and parsing that can take seconds.
+                result = await asyncio.to_thread(_select_content, result, req.selector)
             return {
                 "success": True,
                 "id": session_id,

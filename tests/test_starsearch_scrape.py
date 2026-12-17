@@ -116,6 +116,7 @@ async def test_fetch_page_honors_session_options_cookies_actions_and_screenshot(
         {"ok": True, "sid": "sid-1", "result": {}},  # type
         {"ok": True, "sid": "sid-1", "result": {"data": "cG5n"}},
         {"ok": True, "sid": "sid-1", "result": {"html": "<main>ok</main>"}},
+        {"ok": True, "sid": "sid-1", "result": {}},  # document state
         {"ok": True, "sid": "sid-1", "result": {}},  # close
     ])
     writer = FakeWriter()
@@ -153,6 +154,7 @@ async def test_fetch_page_honors_session_options_cookies_actions_and_screenshot(
         "type",
         "screenshot",
         "get_content",
+        "evaluate",
         "close_session",
     ]
     opts = writer.payloads[1]["opts"]

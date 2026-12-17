@@ -203,6 +203,86 @@ class TestIsOpenRecovers:
         assert cb.get_state(D) == CircuitState.HALF_OPEN
         assert not cb.is_open(D)
 
+    async def test_idle_half_open_circuit_gives_its_probe_the_full_time(self):
+        """The probe's time starts when it is let through, not when the window opened."""
+        cb = CircuitBreaker(failure_threshold=1, recovery_timeout=0.05)
+        await _open(cb)
+        await asyncio.sleep(0.08)
+        await cb.get_stats()  # a reader moves it to half-open, then nobody calls
+        await asyncio.sleep(0.08)
+
+        release = asyncio.Event()
+        probe = asyncio.create_task(cb.call(D, release.wait))
+        await asyncio.sleep(0)
+        assert cb.is_open(D)
+        with pytest.raises(CircuitOpenError):
+            await cb.call(D, release.wait)
+        release.set()
+        await probe
+        assert cb.get_state(D) == CircuitState.CLOSED
+
+    @staticmethod
+    async def _recovered_with_an_old_probe(cb, outcome):
+        """Give up on one probe, recover through another, and return the first, still running."""
+        await _open(cb)
+        await asyncio.sleep(0.08)
+        release = asyncio.Event()
+
+        async def old_probe():
+            await release.wait()
+            return outcome()
+
+        task = asyncio.create_task(cb.call(D, old_probe))
+        await asyncio.sleep(0.08)
+        await cb.call(D, AsyncMock())
+        assert cb.get_state(D) == CircuitState.CLOSED
+        return task, release
+
+    async def test_old_probe_failure_does_not_open_a_recovered_circuit(self):
+        cb = CircuitBreaker(failure_threshold=1, recovery_timeout=0.05)
+        task, release = await self._recovered_with_an_old_probe(cb, lambda: 1 / 0)
+        release.set()
+        with pytest.raises(ZeroDivisionError):
+            await task
+        assert cb.get_state(D) == CircuitState.CLOSED
+
+    async def test_old_probe_success_does_not_erase_new_failures(self):
+        cb = CircuitBreaker(failure_threshold=2, recovery_timeout=0.05)
+        task, release = await self._recovered_with_an_old_probe(cb, lambda: "page")
+        await cb.record_failure(D)
+        release.set()
+        await task
+        await cb.record_failure(D)
+        assert cb.get_state(D) == CircuitState.OPEN
+
+    async def test_call_from_before_a_reset_does_not_count_after_it(self):
+        cb = CircuitBreaker(failure_threshold=1)
+        release = asyncio.Event()
+
+        async def fails():
+            await release.wait()
+            raise RuntimeError("old")
+
+        task = asyncio.create_task(cb.call(D, fails))
+        await asyncio.sleep(0)
+        await cb.reset(D)
+        release.set()
+        with pytest.raises(RuntimeError):
+            await task
+        assert cb.get_state(D) == CircuitState.CLOSED
+
+    async def test_retry_after_gives_the_rest_of_a_running_probe(self):
+        cb = CircuitBreaker(failure_threshold=1, recovery_timeout=30)
+        await _open(cb)
+        cb._domains[D].state_since -= 30  # the wait is over
+        assert cb.retry_after(D) == 0.0  # a probe may go now
+        release = asyncio.Event()
+        probe = asyncio.create_task(cb.call(D, release.wait))
+        await asyncio.sleep(0)
+        assert 25 < cb.retry_after(D) <= 30
+        release.set()
+        await probe
+
     async def test_retry_after_counts_down(self):
         cb = CircuitBreaker(failure_threshold=2, recovery_timeout=30)
         assert cb.retry_after(D) == 0.0
@@ -309,6 +389,46 @@ class TestScraperCountsOnce:
         assert cb.get_state(D) == CircuitState.OPEN
 
 
+class TestEmptyPageStatus:
+    """An empty page carries its status, so 429 and 5xx count like any other answer."""
+
+    @pytest.fixture
+    def scrape(self, monkeypatch):
+        from huginn.scraper import Scraper
+        from huginn.starsearch_scrape import StarSearchEmptyPageError
+
+        async def run(cb, status):
+            scraper = Scraper(AsyncMock(), circuit_breaker=cb, rate_limiter=_rate_limiter())
+            error = StarSearchEmptyPageError("https://www.example.com/p", None, status)
+            monkeypatch.setattr(scraper, "_scrape_impl", AsyncMock(side_effect=error))
+            with pytest.raises(StarSearchEmptyPageError):
+                await scraper.scrape("https://www.example.com/p")
+
+        return run
+
+    @pytest.mark.parametrize(("status", "failures"), [(429, 1), (503, 1), (200, 0), (404, 0), (None, 0)])
+    async def test_closed_circuit_counts_it_once(self, scrape, status, failures):
+        cb = CircuitBreaker(failure_threshold=5)
+        await scrape(cb, status)
+        assert (await cb.get_stats())[D]["consecutive_failures"] == failures
+
+    @pytest.mark.parametrize(("status", "state"), [(503, CircuitState.OPEN), (200, CircuitState.CLOSED)])
+    async def test_half_open_probe_is_judged_by_it(self, scrape, status, state):
+        cb = CircuitBreaker(failure_threshold=1, recovery_timeout=0.05)
+        await _open(cb)
+        await asyncio.sleep(0.08)
+        await scrape(cb, status)
+        assert cb.get_state(D) == state
+
+
+def test_pdf_nobody_can_read_is_not_the_host_failing():
+    from huginn.documents import DocumentError, DocumentFetchError
+    from huginn.scraper import _host_answered
+
+    assert _host_answered(DocumentError("a scan"))
+    assert not _host_answered(DocumentFetchError("timed out"))
+
+
 def test_extract_domain_is_case_insensitive():
     assert extract_domain("https://WWW.Example.COM/a") == "www.example.com"
 
@@ -369,3 +489,34 @@ class TestCircuitEndpoints:
 
     async def test_reset_requires_auth(self, client):
         assert (await client.post("/v1/circuit-breakers/reset", json={})).status_code in (401, 403)
+
+    async def test_list_holds_a_half_open_host_only_while_its_probe_runs(self, client):
+        from huginn.circuit_breaker import get_circuit_breaker
+
+        cb = get_circuit_breaker(failure_threshold=1, recovery_timeout=30)
+        await _open(cb)
+        cb._domains[D].state_since -= 30  # the wait is over
+
+        async def listed():
+            return (await client.get("/v1/circuit-breakers", headers=self.AUTH)).json()
+
+        body = await listed()
+        assert body["open"] == []
+        assert body["domains"][D]["state"] == "half_open"
+        release = asyncio.Event()
+        probe = asyncio.create_task(cb.call(D, release.wait))
+        await asyncio.sleep(0)
+        assert [entry["domain"] for entry in (await listed())["open"]] == [D]
+        release.set()
+        await probe
+
+    @pytest.mark.parametrize("body", [{"domains": [D]}, {"domain": None}, {"domain": " "}, {"domain": 5}, None])
+    async def test_malformed_reset_clears_nothing(self, client, body):
+        from huginn.circuit_breaker import get_circuit_breaker
+
+        cb = get_circuit_breaker()
+        await _open(cb, D)
+        await _open(cb, "other.example")
+        resp = await client.post("/v1/circuit-breakers/reset", json=body, headers=self.AUTH)
+        assert resp.status_code == 422
+        assert cb.is_open(D) and cb.is_open("other.example")
