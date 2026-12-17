@@ -8,7 +8,14 @@ from bs4 import BeautifulSoup
 
 from huginn import starsearch_scrape
 from huginn.models import OutputFormat
-from huginn.page_content import _span, bot_wall, shows_nothing
+from huginn.page_content import (
+    _span,
+    absolute_link,
+    bot_wall,
+    make_links_absolute,
+    page_base_url,
+    shows_nothing,
+)
 from huginn.starsearch_scrape import StarSearchEmptyPageError, _html_to_scrapedata
 from huginn.utils import scrape_failure
 from tests.test_fetch_redirects_and_selectors import _session, daemon  # noqa: F401
@@ -212,6 +219,7 @@ class TestPageWithNothingToSee:
             ('<body><a href="/next"></a></body>', OutputFormat.HTML, "html"),
             ("<body><script>start()</script></body>", OutputFormat.RAW_HTML, "raw_html"),
             ("<body></body>", OutputFormat.SCREENSHOT, "screenshot"),
+            ("", OutputFormat.SCREENSHOT, "screenshot"),
         ],
     )
     async def test_what_was_asked_for_is_returned(self, daemon, html, wanted, field):  # noqa: F811
@@ -256,3 +264,55 @@ async def test_page_is_not_parsed_on_the_event_loop(daemon, monkeypatch):  # noq
 @pytest.mark.parametrize(("html", "blank"), [("<body> </body>", True), ("<body><img src=a></body>", False)])
 def test_picture_counts_as_something_to_see(html, blank):
     assert shows_nothing(BeautifulSoup(html, "html.parser")) is blank
+
+
+@pytest.mark.parametrize(
+    ("html", "blank"),
+    [
+        ("<html><head><title>Loading</title></head></html>", True),
+        ("<title>Loading</title>", True),
+        ('<head><noscript><img src="/pixel.gif"></noscript></head>', True),
+        ("<title>Cats</title><p>They purr.</p>", False),
+        ('<title>Cats</title><img src="/cat.png">', False),
+    ],
+)
+def test_title_without_a_body_is_a_blank_page(html, blank):
+    assert shows_nothing(BeautifulSoup(html, "html.parser")) is blank
+
+
+@pytest.mark.parametrize("href", ["https://example.org:bad/", "https://example.org:99999/", "https://:80/x"])
+def test_address_without_a_usable_host_is_ignored(href):
+    landed = "https://landed.example/a/"
+    assert absolute_link(href, landed) is None
+    assert page_base_url(BeautifulSoup(f'<base href="{href}">', "html.parser"), landed) == landed
+
+
+def test_link_inside_a_permalink_does_not_stop_the_page():
+    soup = BeautifulSoup('<a href="#outer"><a href="#inner">#</a></a><a href="/b">B</a>', "html.parser")
+    make_links_absolute(soup, "https://a.example/")
+    assert str(soup) == '<a href="https://a.example/b">B</a>'
+
+
+class TestPictureBelongsToThePage:
+    NEXT = "https://next.example/"
+
+    def _read(self, url, picture=None):
+        read = [{"html": f"<main>{url}</main>", "url": url}, {"value": json.dumps({"url": url})}]
+        return [*read, {"data": picture}] if picture else read
+
+    async def test_picture_of_the_next_page_is_taken_again_with_its_text(self, daemon):  # noqa: F811
+        moved = {"value": json.dumps({"url": self.NEXT})}
+        daemon(_session(
+            {"status": 200}, *self._read(PAGE, "first"), moved, *self._read(self.NEXT, "second"), moved
+        ))
+        formats = [OutputFormat.MARKDOWN, OutputFormat.SCREENSHOT]
+        data = await starsearch_scrape.scrape(PAGE, formats=formats, retries=1)
+        assert (data.markdown, data.screenshot, data.metadata["url"]) == (self.NEXT, "second", self.NEXT)
+
+    async def test_page_that_never_rests_is_an_error(self, daemon):  # noqa: F811
+        moved = {"value": json.dumps({"url": "https://third.example/"})}
+        daemon(_session(
+            {"status": 200}, *self._read(PAGE, "a"), moved, *self._read(self.NEXT, "b"), moved, *self._read(self.NEXT)
+        ))
+        with pytest.raises(RuntimeError, match="kept moving"):
+            await starsearch_scrape.scrape(PAGE, formats=[OutputFormat.SCREENSHOT], retries=1)

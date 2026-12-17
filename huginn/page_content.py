@@ -77,8 +77,12 @@ def bot_wall(html: str, soup: BeautifulSoup) -> Optional[str]:
 
 def shows_nothing(soup: Tag) -> bool:
     """True when a visitor would see a blank page: no text and no picture."""
-    body = soup.body or soup
-    return not body.get_text(strip=True) and not body.find(["img", "svg", "canvas", "video", "iframe"])
+    pictures = ["img", "svg", "canvas", "video", "iframe"]
+    if soup.body:
+        return not soup.body.get_text(strip=True) and not soup.body.find(pictures)
+    # With no body, the title and the rest of the head are still not on the page.
+    seen = (*(text for text in soup.strings if text.strip()), *soup.find_all(pictures))
+    return all(any(tag.name in ("head", "title") for tag in node.parents) for node in seen)
 
 
 def has_elements(html: str) -> bool:
@@ -106,10 +110,12 @@ def absolute_link(href: str, base_url: str) -> Optional[str]:
         return None
     try:
         link = urljoin(base_url, href)
-        scheme = urlsplit(link).scheme
+        parts = urlsplit(link)
+        reachable = parts.scheme == "mailto" or (parts.scheme in ("http", "https") and parts.hostname)
+        parts.port  # Raises for a port that is no number.
     except ValueError:
         return None
-    return link if scheme in ("http", "https", "mailto") else None
+    return link if reachable else None
 
 
 def absolute_links(root: Tag, base_url: str) -> list[str]:
@@ -121,6 +127,8 @@ def absolute_links(root: Tag, base_url: str) -> list[str]:
 def make_links_absolute(root: Tag, base_url: str) -> None:
     """Rewrite links and image sources in place. A link nothing can follow keeps its text."""
     for anchor in root.find_all("a", href=True):
+        if anchor.decomposed:  # It stood inside a permalink that is gone.
+            continue
         link = absolute_link(anchor["href"], base_url)
         if link:
             anchor["href"] = link

@@ -221,7 +221,7 @@ huginn config                   # Show current config
 | `/health/detailed`, `/v1/metrics` | GET | Authenticated egress, pool, and operation detail |
 | `/v1/search` | POST | Browser-rendered keyless search. `search_options` takes `country`, `language` and `tbs` (a time range). An engine that can keep to them goes first, and `metadata.ignored_filters` names each one the results do not keep to |
 | `/v1/search/engines` | GET | Live Bing/Brave health scores and circuit state |
-| `/v1/scrape` | POST | Scrape one URL with formats/actions/screenshot. `max_chars` and `start_char` read a long page in parts, and `page_version` from the last part makes sure the page is still the same; `query` returns only the passages that fit a question. PDFs are read as text. When Stack Exchange, PubMed or PMC refuses the browser, the text comes from the site's own free API and `metadata.official_source` names it |
+| `/v1/scrape` | POST | Scrape one URL with formats/actions/screenshot. `max_chars` and `start_char` read a long page in parts, and `page_version` from the last part makes sure the page is still the same; `query` returns only the passages that fit a question. PDFs are read as text. When Stack Exchange, PubMed or PMC refuses the browser, markdown comes from the site's own free API and `metadata.official_source` names it. A request with a proxy, cookies, headers, actions, element selectors or change tracking gets the refusal |
 | `/v1/crawl` | POST | Start a durable crawl job |
 | `/v1/crawl/{id}` | GET/DELETE | Poll or delete a crawl job |
 | `/v1/extract` | POST | Start structured extraction |

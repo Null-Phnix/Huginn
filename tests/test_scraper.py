@@ -430,3 +430,22 @@ class TestStarSearchFailClosed:
             )
 
         browser.new_context.assert_not_called()
+
+
+@pytest.mark.parametrize("landed", ["https://example.com/a", "https://example.com/b"])
+async def test_http_error_belongs_to_the_page_that_gave_it(landed):
+    from huginn.browser import BrowserManager
+    from huginn.scraper import Scraper
+
+    browser = BrowserManager()
+    page = AsyncMock()
+    page.goto.return_value = MagicMock(status=404, ok=False, url=landed)
+    page.set_default_timeout = MagicMock()
+    browser.new_context = AsyncMock()
+    browser.new_page = AsyncMock(return_value=page)
+    browser._is_challenge_page = AsyncMock(return_value=False)
+    with patch("huginn.security.validate_public_url", AsyncMock()):
+        data = await Scraper(browser).scrape("https://example.com/a", max_retries=0, render_mode="full")
+    assert (data.metadata["status_code"], data.metadata["url"]) == (404, landed)
+    assert data.metadata["source_url"] == "https://example.com/a"
+    assert data.metadata["redirected"] is (landed != "https://example.com/a")

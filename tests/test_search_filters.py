@@ -127,6 +127,20 @@ class TestSearcher:
         metadata = await search(fallback_chain=False, **options)
         assert metadata.selected_engine == first
 
+    async def test_named_engine_that_finds_nothing_still_says_what_it_left_out(self, search):
+        search.down = {"brave"}
+        metadata = await search(engine="brave", tbs="week")
+        assert metadata.selected_engine is None
+        assert [i.name for i in metadata.ignored_filters] == ["time_range"]
+
+    async def test_each_attempt_lists_what_its_engine_left_out(self, search):
+        search.down = {"duckduckgo", "bing", "brave"}
+        metadata = await search(country="de", tbs="day")
+        assert {a.engine: [i.name for i in a.ignored_filters] for a in metadata.attempts} == {
+            "duckduckgo": [], "bing": ["country"], "brave": ["country", "time_range"],
+        }
+        assert (metadata.applied_filters, metadata.ignored_filters) == ([], [])
+
     async def test_search_without_filters_says_nothing_of_them(self, search):
         metadata = await search()
         assert (metadata.applied_filters, metadata.ignored_filters) == ([], [])
@@ -150,7 +164,7 @@ async def test_options_are_added_to_the_address(monkeypatch):
 
     async def fetch(addr, url, **_):
         seen.append(url)
-        return "<body></body>", None, {}
+        return '<li class="b_algo"><h2><a href="https://a.example/">A</a></h2></li>', None, {}
 
     monkeypatch.setenv("HUGINN_STARSEARCH_TCP", "127.0.0.1:1")
     monkeypatch.setattr(starsearch_scrape, "_fetch_page", fetch)

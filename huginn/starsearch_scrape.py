@@ -67,6 +67,8 @@ def is_noise_class(css_class: Optional[str]) -> bool:
 # Wait before re-reading a page that came back with nothing to see.
 EMPTY_CONTENT_RETRY_DELAY_S = 1.0
 EMPTY_CONTENT_RETRIES = 2
+# How often to take the picture again when the page changed under it.
+PICTURE_ATTEMPTS = 2
 
 # What the browser knows about the document it shows. A daemon older than the
 # one that reports a status from navigate can still answer this.
@@ -81,7 +83,7 @@ class StarSearchProtocolError(RuntimeError):
 
 
 class SearchBlockedError(RuntimeError):
-    """A search engine answered with a bot check. It is reported, and not asked again."""
+    """A search engine refused: a bot check, or too many requests. It is not asked again."""
 
 
 def _http_status(value: Any) -> Optional[int]:
@@ -144,6 +146,13 @@ def _document_state(response: dict) -> _DocumentState:
     except (TypeError, ValueError, AttributeError, StarSearchProtocolError) as exc:
         logger.warning("StarSearch gave a malformed document state: %s", exc)
         return _DocumentState()
+
+
+def _same_page(one: Optional[str], other: Optional[str]) -> bool:
+    """False only when both addresses are known and name two pages."""
+    if not one or not other:
+        return True
+    return urllib.parse.urldefrag(one).url == urllib.parse.urldefrag(other).url
 
 
 def _needs_another_look(html: str) -> bool:
@@ -529,30 +538,53 @@ async def _fetch_page(
                 await command("scroll", direction="down", amount=900)
                 await asyncio.sleep(0.35)
 
-        async def read_document() -> tuple[str, Optional[str], _DocumentState]:
-            html, content_url = _page_content(await command("get_content"))
-            state = _document_state(
+        async def read_state() -> _DocumentState:
+            return _document_state(
                 await send({"v": 1, "cmd": "evaluate", "sid": sid, "script": _DOCUMENT_STATE_SCRIPT})
             )
+
+        async def read_document() -> tuple[str, Optional[str], _DocumentState]:
+            html, content_url = _page_content(await command("get_content"))
+            state = await read_state()
+            if not content_url and state.url not in (None, navigated_url or url):
+                # This daemon does not say which page the HTML is from, and the
+                # browser is on another one. Read again until both reads agree.
+                html, content_url = _page_content(await command("get_content"))
+                before, state = state, await read_state()
+                if state.url != before.url:
+                    state = _DocumentState()
             if content_url and state.url not in (None, content_url):
                 # The page moved on between the two reads. This is about the next one.
                 state = _DocumentState()
             return html, content_url, state
 
-        html, content_url, state = await read_document()
-        for _ in range(EMPTY_CONTENT_RETRIES):
-            # A redirect (server or client side) can leave the page between
-            # documents for a moment (Scriptorium blackreach#2). A document in
-            # Chromium's viewer stays blank, so do not wait for one.
-            if state.content_type == PDF_CONTENT_TYPE or not await asyncio.to_thread(
-                _needs_another_look, html
-            ):
-                blank = False
-                break
-            await asyncio.sleep(EMPTY_CONTENT_RETRY_DELAY_S)
+        async def read_settled_document() -> tuple[str, Optional[str], _DocumentState, bool]:
+            """The document, and whether a visitor still sees nothing after a few looks."""
             html, content_url, state = await read_document()
-        else:
-            blank = await asyncio.to_thread(_needs_another_look, html)
+            for _ in range(EMPTY_CONTENT_RETRIES):
+                # A redirect (server or client side) can leave the page between
+                # documents for a moment (Scriptorium blackreach#2). A document in
+                # Chromium's viewer stays blank, so do not wait for one.
+                if state.content_type == PDF_CONTENT_TYPE or not await asyncio.to_thread(
+                    _needs_another_look, html
+                ):
+                    return html, content_url, state, False
+                await asyncio.sleep(EMPTY_CONTENT_RETRY_DELAY_S)
+                html, content_url, state = await read_document()
+            return html, content_url, state, await asyncio.to_thread(_needs_another_look, html)
+
+        html, content_url, state, blank = await read_settled_document()
+        if screenshot and not captured:
+            for _ in range(PICTURE_ATTEMPTS):
+                shot = await command("screenshot")
+                captured = (shot.get("result") or {}).get("data")
+                shown = (await read_state()).url
+                if _same_page(content_url or state.url, shown):
+                    break
+                # The browser moved on, so this is a picture of another page.
+                html, content_url, state, blank = await read_settled_document()
+            else:
+                raise RuntimeError(f"{url} kept moving to another page, so no picture fits its text")
         if navigation is not None:
             final_url = content_url or state.url or navigated_url
             # A page can move on after navigate answered. A status goes only
@@ -566,9 +598,6 @@ async def _fetch_page(
                 is_pdf=state.content_type == PDF_CONTENT_TYPE,
                 blank=blank,
             )
-        if screenshot and not captured:
-            shot = await command("screenshot")
-            captured = (shot.get("result") or {}).get("data")
         return html, captured, egress
     finally:
         try:
@@ -743,7 +772,8 @@ async def scrape(
                 navigation=navigation,
             )
             empty = StarSearchEmptyPageError(url, navigation.get("final_url"), navigation.get("status"))
-            if not html or navigation.get("is_pdf"):
+            has_picture = OutputFormat.SCREENSHOT in formats and screenshot_data
+            if navigation.get("is_pdf") or not (html or has_picture):
                 raise empty
             # Parsing a large page takes seconds, so other requests get the loop meanwhile.
             result = await asyncio.to_thread(
@@ -986,7 +1016,8 @@ async def search_web(
     The engine URL is explicit and never substituted. Transport/navigation
     failures are raised after bounded retries so Huginn can distinguish an
     unhealthy engine from a valid empty result set and update its circuit.
-    A bot check is raised at once as SearchBlockedError. *params* are more
+    An HTTP error and a blank page are failures too. A bot check or a 429 is
+    raised at once as SearchBlockedError. *params* are more
     options for the engine's address, such as its time range.
     """
     config = STARSEARCH_SEARCH_ENGINES.get(engine)
@@ -1001,12 +1032,20 @@ async def search_web(
     last_error: Optional[Exception] = None
     for attempt in range(retries):
         try:
-            html, _, egress = await _fetch_page(addr, url, proxy=proxy)
-            if not html:
-                raise RuntimeError(f"{engine} returned an empty rendered document")
+            navigation: dict[str, Any] = {}
+            html, _, egress = await _fetch_page(addr, url, proxy=proxy, navigation=navigation)
+            status = navigation.get("status") or 200
+            if status == 429:
+                raise SearchBlockedError(f"{engine} answered HTTP 429, too many requests")
             results = config["parser"](html, limit)
-            if not results and (wall := bot_wall(html, BeautifulSoup(html, "html.parser"))):
-                raise SearchBlockedError(f"{engine} answered with a bot check ({wall} captcha), not results")
+            if not results:
+                page = BeautifulSoup(html, "html.parser")
+                if wall := bot_wall(html, page):
+                    raise SearchBlockedError(f"{engine} answered with a bot check ({wall} captcha), not results")
+                if status < 400 and shows_nothing(page):
+                    raise RuntimeError(f"{engine} returned an empty rendered document")
+            if status >= 400:
+                raise RuntimeError(f"{engine} answered HTTP {status}")
             return [{**result, "_egress": egress} for result in results]
         except SearchBlockedError:
             raise

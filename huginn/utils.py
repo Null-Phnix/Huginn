@@ -36,6 +36,7 @@ def _map_exception_to_error_code(e: Exception) -> Optional[str]:
     mapping = {
         "unsupportedrendermodeerror": ErrorCode.UNSUPPORTED_OPTION,
         "unsupportedstarsearchoptionerror": ErrorCode.UNSUPPORTED_OPTION,
+        "unsupporteddocumentoptionerror": ErrorCode.UNSUPPORTED_OPTION,
         "unsupporteddocumentformaterror": ErrorCode.UNSUPPORTED_FORMAT,
         "timeouterror": ErrorCode.TIMEOUT,
         "httpx.timeout": ErrorCode.TIMEOUT,

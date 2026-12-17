@@ -17,7 +17,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from html import unescape
 from typing import Any, Optional
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import httpx
 import markdownify
@@ -34,6 +34,7 @@ _STACK_API = "https://api.stackexchange.com/2.3"
 _NCBI_API = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
 _PMC_API = "https://www.ncbi.nlm.nih.gov/research/bionlp/RESTful/pmcoa.cgi/BioC_json"
 _WIKIPEDIA_API = "https://en.wikipedia.org/w/rest.php/v1/search/page"
+_PATH_MARKS = "/:,;@!$&()*+='"  # These may stand in a path as they are.
 _MAX_ANSWERS = 5
 _NCBI_PAUSE = 0.35
 _ncbi_next_start = 0.0
@@ -54,16 +55,25 @@ _STACK_SITES = {
 
 
 class OfficialSourceError(RuntimeError):
-    """The API answered, and it does not have this text."""
+    """The API gave no text, or no search results that can be used."""
+
+
+class NothingToSearchError(OfficialSourceError):
+    """The question holds only small words, so no source was asked."""
 
 
 @dataclass(frozen=True)
 class OfficialPage:
-    """The text of one page, and which API gave it."""
+    """The text of one page, and which API gave it.
+
+    *notes* say what is missing. They stand apart, because a word in the text
+    can be quoted as evidence.
+    """
 
     markdown: str
     title: str
     source: str
+    notes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -71,6 +81,11 @@ class Hit:
     url: str
     title: str
     snippet: str
+
+    def __post_init__(self) -> None:
+        # Raised inside the search of one source, so the other sources are kept.
+        if not all(isinstance(value, str) for value in (self.url, self.title, self.snippet)):
+            raise TypeError("A search result holds something that is not text")
 
 
 async def _get(url: str, params: Optional[dict[str, Any]] = None) -> httpx.Response:
@@ -102,8 +117,15 @@ def _stack_question(url: str) -> Optional[tuple[str, str]]:
     site = _STACK_SITES.get(host)
     if not site and host.endswith(".stackexchange.com"):
         site = host.removesuffix(".stackexchange.com")
-    match = re.match(r"/(?:questions|q)/(\d+)(?:/|$)", parts.path)
+    # The title and the number of an answer or a user may follow.
+    match = re.fullmatch(r"/(?:questions|q)/(\d+)(?:/[^/]*){0,2}/?", parts.path)
     return (site, match[1]) if site and match else None
+
+
+def _leave_stack_alone(seconds: float) -> None:
+    """Send nothing for this long. Never shortens a pause that another answer asked for."""
+    global _stack_quiet_until
+    _stack_quiet_until = max(_stack_quiet_until, time.monotonic() + seconds)
 
 
 async def _get_stack(path: str, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -111,17 +133,18 @@ async def _get_stack(path: str, params: dict[str, Any]) -> list[dict[str, Any]]:
 
     It blocks an address that goes on asking, so nothing is sent meanwhile.
     """
-    global _stack_quiet_until
     if time.monotonic() < _stack_quiet_until:
         raise OfficialSourceError("Stack Exchange asked for a pause")
     try:
         answer = (await _get(f"{_STACK_API}/{path}", params)).json()
     except httpx.HTTPStatusError as exc:
         if "throttle_violation" in exc.response.text or exc.response.status_code == 429:
-            _stack_quiet_until = time.monotonic() + _STACK_REFUSED_PAUSE
+            asked = exc.response.headers.get("Retry-After", "")
+            _leave_stack_alone(max(_STACK_REFUSED_PAUSE, int(asked) if asked.isdecimal() else 0))
         raise
-    pause = answer.get("backoff") or (_STACK_REFUSED_PAUSE if answer.get("quota_remaining") == 0 else 0)
-    _stack_quiet_until = max(_stack_quiet_until, time.monotonic() + pause)
+    _leave_stack_alone(answer.get("backoff") or 0)
+    if answer.get("quota_remaining") == 0:
+        _leave_stack_alone(_STACK_REFUSED_PAUSE)
     return answer["items"]
 
 
@@ -138,19 +161,25 @@ async def _read_stack_question(site: str, question_id: str, url: str) -> Officia
         raise OfficialSourceError("Stack Exchange has no such question")
     asked = question[0]
     title = unescape(asked["title"])
-    parts = [f"# {title}", _post_markdown(asked, url)]
-    for answer in answers:
+    texts = [_post_markdown(post, url) for post in (asked, *answers)]
+    if not any(texts):
+        raise OfficialSourceError("Stack Exchange gave no text for this question")
+    parts = [f"# {title}", texts[0]]
+    for answer, text in zip(answers, texts[1:]):
         accepted = ", accepted" if answer["is_accepted"] else ""
-        parts += [f"## Answer ({answer['score']} votes{accepted})", _post_markdown(answer, url)]
-    if asked["answer_count"] > _MAX_ANSWERS:
-        parts.append(f"({asked['answer_count'] - _MAX_ANSWERS} more answers are not shown.)")
-    return OfficialPage("\n\n".join(parts), title, "stackexchange")
+        if text:
+            parts += [f"## Answer ({answer['score']} votes{accepted})", text]
+    notes = []
+    if not texts[0]:  # Seen on 2026-12-16 for one much-read question.
+        notes.append("Stack Exchange gave the question without its text.")
+    hidden = asked["answer_count"] - sum(1 for text in texts[1:] if text)
+    if hidden > 0:
+        notes.append(f"{hidden} more answers are not shown.")
+    return OfficialPage("\n\n".join(part for part in parts if part), title, "stackexchange", tuple(notes))
 
 
 def _post_markdown(post: dict[str, Any], url: str) -> str:
-    if not post.get("body"):  # Seen on 2026-12-16 for one much-read question.
-        return "(Stack Exchange gave this post without its text.)"
-    soup = BeautifulSoup(post["body"], "html.parser")
+    soup = BeautifulSoup(post.get("body") or "", "html.parser")
     make_links_absolute(soup, url)
     return markdownify.markdownify(str(soup), heading_style="ATX", bullets="-").strip()
 
@@ -160,37 +189,37 @@ async def _search_stack(site: str, host: str, query: str, limit: int) -> list[Hi
         "search/excerpts",
         {"site": site, "q": _search_words(query), "sort": "relevance", "order": "desc", "pagesize": limit},
     )
-    # A question and its answers are separate results with one address.
-    hits = {
-        item["question_id"]: Hit(
-            f"https://{host}/q/{item['question_id']}", unescape(item["title"]), _plain(item["body"])
-        )
+    return [
+        Hit(f"https://{host}/q/{item['question_id']}", unescape(item["title"]), _plain(item["body"]))
         for item in found
-    }
-    return list(hits.values())
+    ]
 
 
 # ── National Library of Medicine ─────────────────────────────────────────────
 
 
-def _pubmed_id(url: str) -> Optional[str]:
-    match = re.match(r"https?://pubmed\.ncbi\.nlm\.nih\.gov/(\d+)(?:[/?#]|$)", url)
+def _library_id(url: str, page: str) -> Optional[str]:
+    """The number in an address that is *page* itself, and not a figure or a file below it."""
+    parts = urlsplit(url)
+    match = re.fullmatch(page + "/?", f"{parts.hostname}{parts.path}")
     return match[1] if match else None
+
+
+def _pubmed_id(url: str) -> Optional[str]:
+    return _library_id(url, r"pubmed\.ncbi\.nlm\.nih\.gov/(\d+)")
 
 
 def _pmc_id(url: str) -> Optional[str]:
-    match = re.match(
-        r"https?://(?:pmc\.ncbi\.nlm\.nih\.gov|www\.ncbi\.nlm\.nih\.gov/pmc)/articles/(PMC\d+)(?:[/?#]|$)", url
-    )
-    return match[1] if match else None
+    return _library_id(url, r"(?:pmc\.ncbi\.nlm\.nih\.gov|www\.ncbi\.nlm\.nih\.gov/pmc)/articles/(PMC\d+)")
 
 
 async def _get_ncbi(url: str, params: Optional[dict[str, Any]] = None) -> httpx.Response:
     """Spaced out, because NCBI allows three requests a second without a key."""
     global _ncbi_next_start
-    start = max(time.monotonic(), _ncbi_next_start)
-    _ncbi_next_start = start + _NCBI_PAUSE
-    await asyncio.sleep(start - time.monotonic())
+    # Looked at again after each sleep, because several callers can wake together.
+    while (wait := _ncbi_next_start - time.monotonic()) > 0:
+        await asyncio.sleep(wait)
+    _ncbi_next_start = time.monotonic() + _NCBI_PAUSE
     return await _get(url, params)
 
 
@@ -215,7 +244,7 @@ async def _read_pmc(pmc_id: str) -> OfficialPage:
         raise OfficialSourceError("PMC does not offer this article's text to programs") from exc
     if isinstance(collection, list):
         collection = collection[0]
-    title, parts = "", []
+    title, parts, has_text = "", [], False
     for passage in collection["documents"][0]["passages"]:
         kind, text = passage["infons"].get("type", ""), passage["text"].strip()
         if passage["infons"].get("section_type") == "REF" or not text:
@@ -227,6 +256,9 @@ async def _read_pmc(pmc_id: str) -> OfficialPage:
             parts.append(f"## {text}")
         else:
             parts.append(text)
+            has_text = True
+    if not has_text:
+        raise OfficialSourceError("PMC gave only headings")
     return OfficialPage("\n\n".join(parts), title, "pmc")
 
 
@@ -235,7 +267,10 @@ async def _search_pubmed(query: str, limit: int) -> list[Hit]:
         f"{_NCBI_API}/esearch.fcgi",
         {"db": "pubmed", "term": _search_words(query), "retmax": limit, "sort": "relevance", "retmode": "json", "tool": "huginn"},
     )
-    ids = found.json()["esearchresult"].get("idlist", [])
+    answer = found.json()["esearchresult"]
+    if "ERROR" in answer:
+        raise OfficialSourceError(f"PubMed could not search: {answer['ERROR']}")
+    ids = answer["idlist"]
     if not ids:
         return []
     summary = await _get_ncbi(
@@ -243,11 +278,14 @@ async def _search_pubmed(query: str, limit: int) -> list[Hit]:
         {"db": "pubmed", "id": ",".join(ids), "retmode": "json", "tool": "huginn"},
     )
     records = summary.json()["result"]
-    return [
+    hits = [
         Hit(f"https://pubmed.ncbi.nlm.nih.gov/{i}/", _plain(records[i]["title"]), records[i].get("source", ""))
         for i in ids
-        if i in records
+        if "title" in records.get(i, {})
     ]
+    if not hits:
+        raise OfficialSourceError("PubMed found records and gave none of them")
+    return hits
 
 
 # ── Wikipedia ────────────────────────────────────────────────────────────────
@@ -257,7 +295,8 @@ async def _search_wikipedia(query: str, limit: int) -> list[Hit]:
     found = await _get(_WIKIPEDIA_API, {"q": _search_words(query), "limit": limit})
     return [
         Hit(
-            f"https://en.wikipedia.org/wiki/{page['key']}",
+            # A title may hold a question mark or a percent sign.
+            f"https://en.wikipedia.org/wiki/{quote(page['key'], safe=_PATH_MARKS)}",
             page["title"],
             f"{_plain(page['excerpt'])} {page.get('description') or ''}".strip(),
         )
@@ -296,19 +335,23 @@ def reader_for(url: str) -> Optional[Callable[[], Awaitable[OfficialPage]]]:
 async def search(query: str, limit: int = 5) -> list[Hit]:
     """Search the official sources side by side, best fit first.
 
-    A source that fails is left out. Only results that hold a fair part of the
-    question's words are returned, because each source knows one field and
-    answers any question with something.
+    A source that fails is left out, and when all of them fail this raises
+    OfficialSourceError. A question of small words raises NothingToSearchError. Only results that hold a fair part of the question's
+    words are returned, because each source knows one field and answers any
+    question with something.
     """
     words = content_words(query)
     if not words:
-        return []
+        raise NothingToSearchError("The question has no word to search the official sources for")
     answers = await asyncio.gather(
         _search_wikipedia(query, limit),
         _search_pubmed(query, limit),
         *(_search_stack(site, host, query, limit) for site, host in _STACK_SEARCH_SITES.items()),
         return_exceptions=True,
     )
+    if all(isinstance(answer, BaseException) for answer in answers):
+        reasons = ", ".join(type(answer).__name__ for answer in answers)
+        raise OfficialSourceError(f"Every official source failed ({reasons})")
     hits = []
     for answer in answers:
         if isinstance(answer, BaseException):
@@ -317,5 +360,9 @@ async def search(query: str, limit: int = 5) -> list[Hit]:
             hits.extend(answer)
     needed = fair_share(words)
     shared = {hit: len(words & content_words(f"{hit.title} {hit.snippet}")) for hit in hits}
-    fitting = [hit for hit in hits if shared[hit] >= needed]
-    return sorted(fitting, key=lambda hit: -shared[hit])[:limit]
+    fitting = sorted((hit for hit in hits if shared[hit] >= needed), key=lambda hit: -shared[hit])
+    # A question and its answers are separate results with one address. The best is kept.
+    best: dict[str, Hit] = {}
+    for hit in fitting:
+        best.setdefault(hit.url, hit)
+    return list(best.values())[:limit]

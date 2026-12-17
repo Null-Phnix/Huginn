@@ -11,8 +11,8 @@ import asyncio
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any
-from urllib.parse import urlsplit
+from typing import Any, Optional
+from urllib.parse import urldefrag, urlsplit
 
 from .models import EvidenceSource, ScrapeResponse, SkippedSource
 
@@ -52,7 +52,7 @@ def _as_source(candidate: Candidate, response: ScrapeResponse) -> EvidenceSource
     if not response.success or response.data is None:
         return SkippedSource(url=candidate.url, reason=response.error or "The page gave no content")
     metadata: dict[str, Any] = response.data.metadata or {}
-    if not response.data.markdown:
+    if not (response.data.markdown or "").strip():
         return SkippedSource(url=candidate.url, reason="No passage on the page fits the question")
     reading = metadata.get("reading") or {}
     version = reading.get("page_version")
@@ -73,13 +73,24 @@ async def _read(candidate: Candidate, fetch: Fetch) -> EvidenceSource | SkippedS
         return SkippedSource(url=candidate.url, reason=f"{type(exc).__name__}: {exc}")
 
 
+def _repeats(source: EvidenceSource, kept: list[EvidenceSource]) -> Optional[str]:
+    """Why a page adds nothing to the ones already kept. Two addresses can lead to one page."""
+    page = urldefrag(source.url).url
+    if any(page == urldefrag(other.url).url for other in kept):
+        return f"It leads to {source.url}, which is already a source"
+    if sum(_site(other.url) == _site(source.url) for other in kept) >= MAX_PER_SITE:
+        return f"There are already {MAX_PER_SITE} sources from this site"
+    return None
+
+
 async def gather(
-    candidates: list[Candidate], fetch: Fetch, wanted: int
+    candidates: list[Candidate], fetch: Fetch, wanted: int, *, distinct: bool = False
 ) -> tuple[list[EvidenceSource], list[SkippedSource]]:
     """Read candidates in order until *wanted* of them gave evidence.
 
     Pages are read in groups, so a later one is opened only to replace one that
-    failed. The sources keep the order of the candidates.
+    failed. The sources keep the order of the candidates. With *distinct*, a page
+    that was reached before, or one more page of a site, is replaced too.
     """
     sources: list[EvidenceSource] = []
     skipped: list[SkippedSource] = []
@@ -87,9 +98,12 @@ async def gather(
     while waiting and len(sources) < wanted:
         size = min(CONCURRENCY, wanted - len(sources))
         group, waiting = waiting[:size], waiting[size:]
-        for result in await asyncio.gather(*(_read(candidate, fetch) for candidate in group)):
-            if isinstance(result, EvidenceSource):
-                sources.append(result)
-            else:
+        results = await asyncio.gather(*(_read(candidate, fetch) for candidate in group))
+        for candidate, result in zip(group, results):
+            if isinstance(result, SkippedSource):
                 skipped.append(result)
+            elif distinct and (reason := _repeats(result, sources)):
+                skipped.append(SkippedSource(url=candidate.url, reason=reason))
+            else:
+                sources.append(result)
     return sources, skipped

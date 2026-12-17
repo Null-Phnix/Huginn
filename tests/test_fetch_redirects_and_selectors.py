@@ -137,6 +137,24 @@ class TestStatusBelongsToTheDocument:
         )
         assert metadata["status_code_reported"] is False
 
+    @pytest.mark.parametrize("shape", [lambda html: {"html": html}, lambda html: html])
+    async def test_reply_without_an_address_is_read_again_after_a_move(self, daemon, shape):
+        """The HTML of one page must not get the address and status of the next."""
+        metadata = await self._metadata(
+            daemon, {"url": REQUESTED, "status": 200},
+            shape("<main><h1>old</h1></main>"), self._state(LANDED, 404),
+            shape("<title>new</title><main>gone</main>"), self._state(LANDED, 404),
+        )
+        assert (metadata["title"], metadata["url"], metadata["status_code"]) == ("new", LANDED, 404)
+
+    async def test_page_that_keeps_moving_has_no_known_status(self, daemon):
+        metadata = await self._metadata(
+            daemon, {"url": REQUESTED},
+            {"html": "<main>a</main>"}, self._state(LANDED, 200),
+            {"html": "<main>b</main>"}, self._state("https://third.example/", 404),
+        )
+        assert metadata["status_code_reported"] is False
+
     async def test_page_is_kept_when_the_browser_moves_on_to_a_pdf(self, daemon):
         moved = {"value": json.dumps({"type": "application/pdf", "url": LANDED, "status": 404})}
         metadata = await self._metadata(
@@ -357,7 +375,9 @@ class TestSessionGetContentSelector:
         "result",
         [
             None,
-            "<html>all</html>",
+            "  ",
+            {"html": ""},
+            {"html": " \n"},
             {},
             {"html": None},
             {"html": False},
@@ -380,7 +400,7 @@ class TestSessionGetContentSelector:
         assert resp.status_code == 502
         assert resp.json()["detail"]["code"] == "invalid_daemon_response"
 
-    @pytest.mark.parametrize("result", [{"html": "", "matches": 0}, {"html": ""}, {"html": "<p>other</p>"}])
+    @pytest.mark.parametrize("result", [{"html": "", "matches": 0}, "<p>other</p>", {"html": "<p>other</p>"}])
     async def test_nothing_matched_is_a_success(self, session, result):
         _, replies = session
         replies.append({"ok": True, "result": result})

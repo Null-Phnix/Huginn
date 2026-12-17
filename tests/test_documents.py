@@ -24,6 +24,7 @@ from huginn.documents import (
     DocumentFetchError,
     FetchedFile,
     UnsupportedDocumentFormatError,
+    UnsupportedDocumentOptionError,
     fetch_file,
     fetch_pdf,
     read_pdf,
@@ -109,14 +110,25 @@ def reader(monkeypatch, tmp_path):
 
 class TestReaderProcess:
     async def test_only_so_many_run_at_once(self, reader, tmp_path):
-        log = tmp_path / "log"
+        log, go = tmp_path / "log", tmp_path / "go"
+        log.touch()
         reader(
-            "import json, sys, time\n"
+            "import json, os, sys, time\n"
             f"log = open({str(log)!r}, 'a', buffering=1)\n"
-            "print('start', file=log); time.sleep(0.2); print('end', file=log)\n"
+            "print('start', file=log)\n"
+            f"while not os.path.exists({str(go)!r}): time.sleep(0.01)\n"
+            "print('end', file=log)\n"
             "json.dump({'title': '', 'pages': ['x'], 'links': []}, sys.stdout)\n"
         )
-        await asyncio.gather(*(read_pdf(b"", "u") for _ in range(6)))
+
+        async def first_ones_started():
+            while len(log.read_text().split()) < documents.MAX_READERS:
+                await asyncio.sleep(0.01)
+
+        reads = asyncio.gather(*(read_pdf(b"", "u") for _ in range(6)))
+        await asyncio.wait_for(first_ones_started(), 30)
+        go.touch()  # The first readers wait for this, so they did run together.
+        await reads
         running = peak = 0
         for line in log.read_text().split():
             running += 1 if line == "start" else -1
@@ -140,6 +152,20 @@ class TestReaderProcess:
         assert time.monotonic() - began < 20
         with pytest.raises(ProcessLookupError):
             os.kill(int((tmp_path / "pid").read_text()), 0)
+
+    @pytest.mark.parametrize("stopped_by", ["its time limit", "the caller"])
+    async def test_reader_stopped_while_it_writes_frees_its_place(self, reader, monkeypatch, stopped_by):
+        """Nobody reads the pipe any more, and a killed process ends only when its pipe does."""
+        monkeypatch.setattr(documents, "MAX_READERS", 1)
+        reader("import sys, time\nwhile True: sys.stdout.write('x' * 1_000_000); time.sleep(0.02)")
+        reading = asyncio.create_task(read_pdf(b"", "u", timeout=1 if stopped_by == "its time limit" else 60))
+        await asyncio.sleep(1)
+        if stopped_by == "the caller":
+            reading.cancel()
+        with pytest.raises((DocumentError, asyncio.CancelledError)):
+            await asyncio.wait_for(asyncio.shield(reading), 10)
+        reader("import json, sys; json.dump({'title': '', 'pages': ['x'], 'links': []}, sys.stdout)")
+        assert (await asyncio.wait_for(read_pdf(b"", "u"), 10)).page_count == 1
 
     def test_using_huginn_loads_no_pdf_library_and_runs_the_script_once(self, tmp_path):
         """A worker that loads the caller's script again would do its work twice."""
@@ -177,8 +203,12 @@ async def site():
     async def page(_):
         return web.Response(text="<p>hello</p>", content_type="text/html")
 
+    async def down(_):
+        return web.Response(status=503, text="busy")
+
     app = web.Application()
     app.add_routes([web.get("/r.pdf", pdf), web.get("/go", redirect), web.get("/loop", loop), web.get("/page", page)])
+    app.add_routes([web.get("/down", down)])
     runner = web.AppRunner(app)
     await runner.setup()
     server = web.TCPSite(runner, "127.0.0.1", 0)
@@ -195,6 +225,11 @@ class TestFetch:
 
     async def test_other_content_is_not_a_pdf(self, site):
         assert await fetch_pdf(f"{site}/page", allow_private=True) is None
+
+    async def test_http_error_is_a_failed_download_and_keeps_its_status(self, site):
+        with pytest.raises(DocumentFetchError, match="HTTP 503") as info:
+            await fetch_pdf(f"{site}/down", allow_private=True)
+        assert info.value.status == 503
 
     async def test_endless_redirect_stops(self, site):
         with pytest.raises(DocumentFetchError, match="redirects"):
@@ -316,12 +351,38 @@ class TestScraper:
         assert "unsupported_formats" not in data.metadata
 
     @pytest.mark.parametrize("page", ["r.pdf", "page"])
-    async def test_failed_direct_download_keeps_what_the_browser_saw(self, scrape, site, monkeypatch, page):
-        direct = AsyncMock(side_effect=DocumentFetchError("TLS failed"))
+    async def test_failed_download_and_blank_page_are_both_told(self, scrape, site, monkeypatch, page):
+        direct = AsyncMock(side_effect=DocumentFetchError("TLS failed", 503))
         monkeypatch.setattr(scraper_module, "fetch_pdf", direct)
-        with pytest.raises(StarSearchEmptyPageError):
+        with pytest.raises(DocumentFetchError, match="no content to read. TLS failed") as info:
             await scrape(f"{site}/{page}")
+        assert info.value.status == 503
         direct.assert_awaited_once()
+
+    async def test_failed_download_does_not_hide_a_page_the_browser_read(self, scrape, site, monkeypatch):
+        monkeypatch.setattr(scraper_module, "fetch_pdf", AsyncMock(side_effect=DocumentFetchError("TLS failed")))
+        scrape.browser_fetch.side_effect = None
+        scrape.browser_fetch.return_value = ScrapeData(markdown="page", metadata={"status_code": 200})
+        assert (await scrape(f"{site}/r.pdf")).markdown == "page"
+
+    @pytest.mark.parametrize("status", [404, 429, 503])
+    async def test_empty_error_page_is_not_asked_for_again(self, scrape, site, monkeypatch, status):
+        direct = AsyncMock()
+        monkeypatch.setattr(scraper_module, "fetch_pdf", direct)
+        scrape.browser_fetch.side_effect = StarSearchEmptyPageError(f"{site}/page", None, status)
+        with pytest.raises(StarSearchEmptyPageError):
+            await scrape(f"{site}/page")
+        direct.assert_not_called()
+
+    @pytest.mark.parametrize("page", ["r.pdf", "go"])
+    @pytest.mark.parametrize("option", [{"actions": [{"type": "click", "selector": "a"}]}, {"include_tags": ["main"]}])
+    async def test_pdf_has_nothing_to_click_or_select(self, scrape, site, page, option):
+        with pytest.raises(UnsupportedDocumentOptionError, match="need a web page") as info:
+            await scrape(f"{site}/{page}", **option)
+        assert _map_exception_to_error_code(info.value) == ErrorCode.UNSUPPORTED_OPTION
+
+    async def test_pdf_is_read_when_elements_are_only_left_out(self, scrape, site):
+        assert "Alpha" in (await scrape(f"{site}/r.pdf", exclude_tags=["nav"])).markdown
 
     async def test_failed_direct_download_still_falls_back(self, scrape, site, monkeypatch):
         monkeypatch.setattr(scraper_module, "fetch_pdf", AsyncMock(side_effect=DocumentFetchError("timed out")))

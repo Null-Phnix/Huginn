@@ -439,6 +439,8 @@ def _select_content(result: Any, selector: str) -> dict[str, Any]:
     that here, so callers get the same shape from either. A reply that fits
     neither shape is a 502: it may hold the whole page, or no page at all.
     """
+    if isinstance(result, str):
+        result = {"html": result}
     if not isinstance(result, dict) or not isinstance(result.get("html"), str):
         raise _malformed_content("returned no HTML")
     if "matches" in result:
@@ -447,6 +449,8 @@ def _select_content(result: Any, selector: str) -> dict[str, Any]:
         if type(matches) is not int or matches < 0 or (matches == 0) != (result["html"] == ""):
             raise _malformed_content("returned an invalid match count")
         return result
+    if not result["html"].strip():
+        raise _malformed_content("returned an empty page, so nothing can be said about the selector")
     from bs4 import BeautifulSoup
 
     soup = BeautifulSoup(result["html"], "html.parser")

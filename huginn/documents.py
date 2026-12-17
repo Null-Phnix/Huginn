@@ -44,11 +44,22 @@ class DocumentError(RuntimeError):
 
 
 class DocumentFetchError(DocumentError):
-    """The file did not arrive, so nothing is known about what the address holds."""
+    """The file did not arrive, so nothing is known about what the address holds.
+
+    *status* is the HTTP status when the host answered with an error.
+    """
+
+    def __init__(self, message: str, status: Optional[int] = None):
+        super().__init__(message)
+        self.status = status
 
 
 class UnsupportedDocumentFormatError(DocumentError):
     """The address is a document, and no format asked for can be made from one."""
+
+
+class UnsupportedDocumentOptionError(DocumentError):
+    """The address is a document, and the request wants to click or select in it."""
 
 
 @dataclass(frozen=True)
@@ -145,7 +156,8 @@ async def _run_reader(body: bytes, timeout: float) -> dict[str, Any]:
         finally:
             if process.returncode is None:
                 process.kill()
-                await process.wait()
+                # wait() alone can hang: it needs the pipe to end, and nobody reads it now.
+                await process.communicate()
     if process.returncode:
         raise DocumentError("The PDF reader stopped while it read this file")
     return json.loads(answer)
@@ -172,8 +184,13 @@ async def read_pdf(body: bytes, url: str, *, timeout: float = 30.0) -> PdfText:
 async def fetch_pdf(
     url: str, *, timeout: float = 30.0, allow_private: bool = False
 ) -> Optional[tuple[FetchedFile, PdfText]]:
-    """Fetch and read *url* when it is a PDF. None when it answers with anything else."""
+    """Fetch and read *url* when it is a PDF. None when it answers with anything else.
+
+    An HTTP error is a DocumentFetchError. It does not say what the file is.
+    """
     fetched = await fetch_file(url, timeout=timeout, allow_private=allow_private)
-    if fetched.status >= 400 or not fetched.is_pdf:
+    if fetched.status >= 400:
+        raise DocumentFetchError(f"Could not download {url}: HTTP {fetched.status}", fetched.status)
+    if not fetched.is_pdf:
         return None
     return fetched, await read_pdf(fetched.body, fetched.url, timeout=timeout)

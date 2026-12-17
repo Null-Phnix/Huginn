@@ -56,21 +56,29 @@ def create_evidence_router(config: HuginnConfig, verify_api_key) -> APIRouter:
             )
             results = [item.metadata or {} for item in found.data or []]
             candidates = [Candidate(r["url"], r.get("title", "")) for r in results if r.get("url")]
+            error, code = "No search engine gave results that fit the question", "no_fitting_results"
+            if not found.success:
+                error, code = found.error or "The search failed", found.error_code
             # Passages from pages about something else would read like evidence.
             if not found.success or (found.metadata and found.metadata.low_relevance):
-                hits = await official.search(req.query) if _may_go_around_the_browser(config) else []
-                searched = "official_sources"
-                candidates = [Candidate(hit.url, hit.title) for hit in hits]
-            if not candidates and not found.success:
-                return EvidenceResponse(
-                    success=False, query=req.query, error=found.error, error_code=found.error_code
-                )
+                candidates = []
+                if _may_go_around_the_browser(config):
+                    try:
+                        searched = "official_sources"
+                        hits = await official.search(req.query)
+                        candidates = [Candidate(hit.url, hit.title) for hit in hits]
+                        error += ". The official sources have none either"
+                    except official.NothingToSearchError as exc:
+                        searched = "web"
+                        error += f". {exc}"
+                    except official.OfficialSourceError as exc:
+                        error += f". {exc}"
+                        code = code if not found.success else "official_sources_unavailable"
+                else:
+                    error += ". The official sources are not searched when a proxy is set"
             if not candidates:
                 return EvidenceResponse(
-                    success=False,
-                    query=req.query,
-                    error="No search engine or official source gave results that fit the question",
-                    error_code="no_fitting_results",
+                    success=False, query=req.query, error=error, error_code=code, searched=searched
                 )
             candidates = spread_over_sites(candidates)
 
@@ -84,7 +92,7 @@ def create_evidence_router(config: HuginnConfig, verify_api_key) -> APIRouter:
             )
             return await _do_scrape(request, page, config)
 
-        sources, skipped = await gather(candidates, fetch, wanted)
+        sources, skipped = await gather(candidates, fetch, wanted, distinct=req.urls is None)
         if not sources:
             return EvidenceResponse(
                 success=False,

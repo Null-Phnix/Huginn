@@ -5271,7 +5271,7 @@
               }
             ],
             "title": "Searched",
-            "description": "Where the pages were found. Empty when the caller named them."
+            "description": "Where was searched last. Empty when the caller named the pages."
           },
           "error": {
             "anyOf": [
@@ -6994,6 +6994,14 @@
             "title": "Result Count",
             "default": 0
           },
+          "ignored_filters": {
+            "items": {
+              "$ref": "#/components/schemas/IgnoredSearchFilter"
+            },
+            "type": "array",
+            "title": "Ignored Filters",
+            "description": "Filters this engine was asked without, because it cannot keep to them."
+          },
           "error": {
             "anyOf": [
               {
@@ -7174,7 +7182,7 @@
             },
             "type": "array",
             "title": "Applied Filters",
-            "description": "Filters the selected engine was given."
+            "description": "Filters the selected engine was given, or the named one when it found nothing."
           },
           "ignored_filters": {
             "items": {
@@ -7182,7 +7190,7 @@
             },
             "type": "array",
             "title": "Ignored Filters",
-            "description": "Filters the selected engine cannot keep to."
+            "description": "Filters that engine cannot keep to. Empty when an automatic search found nothing: each attempt then lists its own."
           },
           "attempts": {
             "items": {

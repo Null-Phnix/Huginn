@@ -587,6 +587,14 @@ class SearchEngineError(BaseModel):
     retryable: bool = True
 
 
+class IgnoredSearchFilter(BaseModel):
+    """A filter the caller asked for that the results do not keep to, and why."""
+
+    name: Literal["country", "language", "time_range"]
+    value: str
+    reason: str
+
+
 class SearchEngineAttempt(BaseModel):
     """One engine decision or execution in the search fallback chain."""
 
@@ -594,6 +602,9 @@ class SearchEngineAttempt(BaseModel):
     status: Literal["success", "empty", "error", "circuit_open"]
     latency_ms: int = Field(0, ge=0)
     result_count: int = Field(0, ge=0)
+    ignored_filters: List[IgnoredSearchFilter] = Field(
+        default_factory=list, description="Filters this engine was asked without, because it cannot keep to them."
+    )
     error: Optional[SearchEngineError] = None
 
 
@@ -610,14 +621,6 @@ class SearchEngineHealth(BaseModel):
     last_error_code: Optional[str] = None
 
 
-class IgnoredSearchFilter(BaseModel):
-    """A filter the caller asked for that the results do not keep to, and why."""
-
-    name: Literal["country", "language", "time_range"]
-    value: str
-    reason: str
-
-
 class SearchMetadata(BaseModel):
     """Selection and health evidence for a StarSearch-rendered search."""
 
@@ -628,10 +631,15 @@ class SearchMetadata(BaseModel):
         False, description="No engine gave results that fit the question. These are the best there were."
     )
     applied_filters: List[Literal["country", "language", "time_range"]] = Field(
-        default_factory=list, description="Filters the selected engine was given."
+        default_factory=list,
+        description="Filters the selected engine was given, or the named one when it found nothing.",
     )
     ignored_filters: List[IgnoredSearchFilter] = Field(
-        default_factory=list, description="Filters the selected engine cannot keep to."
+        default_factory=list,
+        description=(
+            "Filters that engine cannot keep to. Empty when an automatic search found nothing: "
+            "each attempt then lists its own."
+        ),
     )
     attempts: List[SearchEngineAttempt] = Field(default_factory=list)
     engines: Dict[str, SearchEngineHealth] = Field(default_factory=dict)
@@ -826,7 +834,7 @@ class EvidenceResponse(BaseModel):
     sources: List[EvidenceSource] = Field(default_factory=list)
     skipped: List[SkippedSource] = Field(default_factory=list)
     searched: Optional[Literal["web", "official_sources"]] = Field(
-        None, description="Where the pages were found. Empty when the caller named them."
+        None, description="Where was searched last. Empty when the caller named the pages."
     )
     error: Optional[str] = None
     error_code: Optional[str] = None

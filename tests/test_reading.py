@@ -39,6 +39,7 @@ class TestParts:
             text, info = read_part(GUIDE, start, size)
             assert len(text) <= size
             parts.append(text)
+            assert info["next_start_char"] is None or start < info["next_start_char"] < len(GUIDE)
             start = info["next_start_char"]
         assert "".join(parts) == GUIDE
 
@@ -296,8 +297,9 @@ class TestContinuation:
     async def test_parts_of_one_page_join(self, read):
         answer = await read()
         text = answer["data"]["markdown"]
-        while self._next(answer)["start_char"]:
+        while start := self._next(answer)["start_char"]:
             answer = await read(**self._next(answer))
+            assert self._next(answer)["start_char"] is None or self._next(answer)["start_char"] > start
             assert answer["warnings"] == []
             text += answer["data"]["markdown"]
         assert text == GUIDE * 20

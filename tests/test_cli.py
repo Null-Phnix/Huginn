@@ -183,3 +183,25 @@ class TestCLIScreenshot:
         assert "raw_html" in result.output
         assert "metadata" in result.output
         assert "all" in result.output
+
+
+def test_batch_reports_a_failure_that_came_back_as_a_result(monkeypatch, tmp_path):
+    import json
+    from unittest.mock import AsyncMock
+
+    from huginn import cli as cli_module
+    from huginn.models import ScrapeData
+    from huginn.scraper import Scraper
+
+    answers = {
+        "https://a.example/": ScrapeData(markdown="Cats", metadata={"status_code": 200, "title": "A"}),
+        "https://b.example/": ScrapeData(metadata={"status_code": 503, "error": "HTTP 503"}),
+    }
+    monkeypatch.setattr(cli_module, "_get_browser", AsyncMock(return_value=AsyncMock()))
+    monkeypatch.setattr(Scraper, "scrape", AsyncMock(side_effect=lambda url, formats: answers[url]))
+    pages, out = tmp_path / "pages.txt", tmp_path / "out.json"
+    pages.write_text("\n".join(answers))
+    assert runner.invoke(cli, ["batch", str(pages), "-o", str(out)]).exit_code == 0
+    good, bad = json.loads(out.read_text())
+    assert (good["status"], good["markdown"]) == ("ok", "Cats")
+    assert (bad["status"], bad["error"]) == ("error", "HTTP 503")

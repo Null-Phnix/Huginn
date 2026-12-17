@@ -69,7 +69,7 @@ async def _page_response(
     req: ScrapeRequest, data: ScrapeData, warnings: Optional[list[str]] = None, **fields: Any
 ) -> ScrapeResponse:
     """Answer with a page that was read, cut as asked."""
-    warnings = list(warnings or [])
+    warnings = [*(warnings or []), *((data.metadata or {}).get("notes") or [])]
     missing = (data.metadata or {}).get("unsupported_formats")
     if missing:
         source = (

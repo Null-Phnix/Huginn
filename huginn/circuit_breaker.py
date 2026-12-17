@@ -71,7 +71,7 @@ class CircuitBreaker:
 
     # ── public API ─────────────────────────────────────────────────────────────
 
-    async def call(self, domain: str, fn, *args, failure_if=None, host_ok_if=None, **kwargs):
+    async def call(self, domain: str, fn, *args, failure_if=None, host_ok_if=None, not_asked_if=None, **kwargs):
         """
         Execute ``fn(*args, **kwargs)`` through the circuit breaker for *domain*.
 
@@ -80,8 +80,10 @@ class CircuitBreaker:
         ``failure_if(result)`` is true also counts as a failure (scrapers
         return structured error results instead of raising). An exception for
         which ``host_ok_if(exc)`` is true means the host answered but the page
-        was unusable (empty page, unsupported option); it counts as a success
-        for the host and is re-raised.
+        was unusable (an empty page); it counts as a success for the host and
+        is re-raised. One for which ``not_asked_if(exc)`` is true was raised
+        before the host was asked. It counts as nothing, and a probe slot it
+        took is free again.
 
         Raises CircuitOpenError when the circuit is open, or when it is
         half-open and its probe slots are already taken.
@@ -104,7 +106,9 @@ class CircuitBreaker:
         try:
             result = await fn(*args, **kwargs)
         except Exception as exc:
-            if host_ok_if is not None and host_ok_if(exc):
+            if not_asked_if is not None and not_asked_if(exc):
+                await self._release(domain, window)
+            elif host_ok_if is not None and host_ok_if(exc):
                 await self._record_success(domain, window)
             else:
                 await self._record_failure(domain, window)
@@ -251,11 +255,19 @@ class CircuitBreaker:
             return info.state == CircuitState.CLOSED
         return window == info.window
 
+    async def _release(self, domain: str, window: int):
+        """Give back the probe slot of a call that never asked the host."""
+        async with self._lock:
+            info = self._info(domain)
+            if info.state == CircuitState.HALF_OPEN and window == info.window:
+                info.half_open_calls -= 1
+
     async def _record_success(self, domain: str, window: Optional[int] = None):
         async with self._lock:
             info = self._info(domain)
             info.total_successes += 1
-            info.last_success_time = time.monotonic()
+            info.last_success_time = now = time.monotonic()
+            self._advance(domain, info, now)  # A probe past its time is given up, seen or not.
             if not self._still_counts(info, window):
                 return
             info.consecutive_failures = 0
@@ -267,7 +279,8 @@ class CircuitBreaker:
         async with self._lock:
             info = self._info(domain)
             info.total_failures += 1
-            info.last_failure_time = time.monotonic()
+            info.last_failure_time = now = time.monotonic()
+            self._advance(domain, info, now)
             if not self._still_counts(info, window):
                 return
             info.consecutive_failures += 1

@@ -217,6 +217,8 @@ class Searcher:
             code = "connection_error"
         elif "capacityexceeded" in lowered or "capacity" in lowered:
             code = "service_unavailable"
+        elif "http 429" in lowered:
+            code = "rate_limited"
         elif "captcha" in lowered or "challenge" in lowered:
             code = "captcha_detected"
         elif "navigate" in lowered:
@@ -300,6 +302,7 @@ class Searcher:
                 attempts.append(
                     SearchEngineAttempt(
                         engine=name,
+                        ignored_filters=filters[name].ignored,
                         status="error",
                         latency_ms=latency_ms,
                         error=error,
@@ -319,6 +322,7 @@ class Searcher:
                 attempts.append(
                     SearchEngineAttempt(
                         engine=name,
+                        ignored_filters=filters[name].ignored,
                         status="empty",
                         latency_ms=latency_ms,
                         error=error,
@@ -337,6 +341,7 @@ class Searcher:
             attempts.append(
                 SearchEngineAttempt(
                     engine=name,
+                    ignored_filters=filters[name].ignored,
                     status="success" if fits else "error",
                     latency_ms=latency_ms,
                     result_count=len(results),
@@ -357,10 +362,12 @@ class Searcher:
             break
 
         selected = (found or weak or (None,))[0]
+        # An engine that was named and found nothing still says what it left out.
+        asked = selected or (engine if engine in ordered else None)
         self.last_metadata = SearchMetadata(
             selected_engine=selected,
-            applied_filters=filters[selected].applied if selected else [],
-            ignored_filters=filters[selected].ignored if selected else [],
+            applied_filters=filters[asked].applied if asked else [],
+            ignored_filters=filters[asked].ignored if asked else [],
             fallback_used=executed > 1 or bool(opened),
             low_relevance=found is None and weak is not None,
             attempts=attempts,

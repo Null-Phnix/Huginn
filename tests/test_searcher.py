@@ -2,6 +2,8 @@
 Tests for Huginn Searcher — Search engine configuration, result parsing.
 """
 
+from unittest.mock import AsyncMock
+
 import pytest
 
 from huginn import starsearch_scrape
@@ -603,3 +605,30 @@ def test_brave_result_hidden_behind_its_redirect_is_dropped():
     card = '<div class="snippet" data-type="web"><a class="l1" href="{}"><div class="title">T</div></a></div>'
     html = card.format("/go/v1#token") + card.format("https://example.com/a")
     assert [r["link"] for r in starsearch_scrape._parse_brave_serp(html, 5)] == ["https://example.com/a"]
+
+
+@pytest.mark.parametrize(
+    ("html", "status", "code", "asked"),
+    [
+        ("<body>Service unavailable</body>", 503, "upstream_error", 3),
+        ("<body>Slow down</body>", 429, "rate_limited", 1),
+        ("<body></body>", 200, "upstream_error", 3),
+        ("", 200, "upstream_error", 3),
+        (GOOD_PAGE, 500, "upstream_error", 3),
+    ],
+)
+async def test_failed_page_of_an_engine_is_no_empty_search(monkeypatch, html, status, code, asked):
+    calls = []
+
+    async def fetch(addr, url, *, navigation, **_):
+        calls.append(url)
+        navigation["status"] = status
+        return html, None, {}
+
+    monkeypatch.setenv("HUGINN_STARSEARCH_TCP", "127.0.0.1:1")
+    monkeypatch.setattr(starsearch_scrape, "_fetch_page", fetch)
+    monkeypatch.setattr(starsearch_scrape.asyncio, "sleep", AsyncMock())
+    searcher = Searcher(browser=None, health_registry=SearchEngineHealthRegistry())
+    await searcher.search(QUESTION, engine="bing", scrape_results=False)
+    assert searcher.last_metadata.attempts[0].error.code == code
+    assert len(calls) == asked

@@ -2,7 +2,7 @@
 
 import asyncio
 import time
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import httpx
 import pytest
@@ -10,7 +10,7 @@ import pytest
 from huginn import official
 from huginn.models import OutputFormat, ScrapeData, ScrapeRequest
 from huginn.routers.scrape import _page_response
-from huginn.scraper import Scraper
+from huginn.scraper import Scraper, UnsupportedStarSearchOptionError
 
 QUESTION = "https://stackoverflow.com/questions/42/how-to-purr"
 
@@ -43,11 +43,19 @@ def api(monkeypatch):
     return answers
 
 
-def stack(answer_count=1):
+def stack(answer_count=1, given=1):
+    answer = {"score": 7, "is_accepted": True, "body": '<p>Call <a href="/a/1">purr</a>.</p>'}
     return {
-        "/answers": {"items": [{"score": 7, "is_accepted": True, "body": '<p>Call <a href="/a/1">purr</a>.</p>'}]},
+        "/answers": {"items": [answer] * given},
         "/questions/42": {"items": [{"title": "How to &quot;purr&quot;?", "body": "<p>I try.</p>", "answer_count": answer_count}]},
     }
+
+
+NOTHING_FOUND = {
+    "wikipedia": {"pages": []},
+    "esearch": {"esearchresult": {"idlist": []}},
+    "search/excerpts": {"items": []},
+}
 
 
 class TestAddresses:
@@ -56,6 +64,7 @@ class TestAddresses:
         [
             (QUESTION, ("stackoverflow", "42")),
             ("https://unix.stackexchange.com/q/7", ("unix", "7")),
+            ("https://stackoverflow.com/questions/42/how-to-purr/43#43", ("stackoverflow", "42")),
             ("https://stackoverflow.com/questions/tagged/python", None),
             ("https://stackoverflow.com.evil.example/questions/42", None),
             ("https://evil.example/stackoverflow.com/questions/42", None),
@@ -72,7 +81,17 @@ class TestAddresses:
     def test_library_of_medicine_pages_have_a_reader(self, url):
         assert official.reader_for(url)
 
-    @pytest.mark.parametrize("url", ["https://pubmed.ncbi.nlm.nih.gov/?term=cat", "https://example.com/123/"])
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://pubmed.ncbi.nlm.nih.gov/?term=cat",
+            "https://example.com/123/",
+            "https://pubmed.ncbi.nlm.nih.gov/123/citations/",
+            "https://pmc.ncbi.nlm.nih.gov/articles/PMC12/figure/F1/",
+            "https://pmc.ncbi.nlm.nih.gov/articles/PMC12/pdf/main.pdf",
+            "https://evil.example/pmc.ncbi.nlm.nih.gov/articles/PMC12/",
+        ],
+    )
     def test_other_pages_have_none(self, url):
         assert official.reader_for(url) is None
 
@@ -84,22 +103,32 @@ class TestStackExchange:
         assert page.title == 'How to "purr"?'
         assert "## Answer (7 votes, accepted)" in page.markdown
         assert "[purr](https://stackoverflow.com/a/1)" in page.markdown
-        assert "more answers" not in page.markdown
+        assert page.notes == ()
 
-    async def test_left_out_answers_are_counted(self, api):
-        api.update(stack(answer_count=9))
-        assert "(4 more answers are not shown.)" in (await official.reader_for(QUESTION)()).markdown
+    @pytest.mark.parametrize(("given", "hidden"), [(1, 8), (5, 4)])
+    async def test_left_out_answers_are_counted(self, api, given, hidden):
+        api.update(stack(answer_count=9, given=given))
+        page = await official.reader_for(QUESTION)()
+        assert page.notes == (f"{hidden} more answers are not shown.",)
+        assert "not shown" not in page.markdown  # it could be quoted
 
     async def test_links_point_at_the_site_that_was_asked(self, api):
         api.update(stack())
         page = await official.reader_for("https://unix.stackexchange.com/questions/42")()
         assert "https://unix.stackexchange.com/a/1" in page.markdown
 
+    async def test_headings_alone_are_no_page(self, api):
+        api.update(stack())
+        api["/questions/42"]["items"][0]["body"] = "<p> </p>"
+        api["/answers"]["items"][0]["body"] = ""
+        with pytest.raises(official.OfficialSourceError, match="no text"):
+            await official.reader_for(QUESTION)()
+
     async def test_answers_are_kept_when_the_question_has_no_text(self, api):
         api.update(stack())
         del api["/questions/42"]["items"][0]["body"]
         page = await official.reader_for(QUESTION)()
-        assert "gave this post without its text" in page.markdown
+        assert page.notes == ("Stack Exchange gave the question without its text.",)
         assert "Call [purr]" in page.markdown
 
     async def test_unknown_question_is_an_error(self, api):
@@ -125,9 +154,30 @@ class TestStackExchange:
             await official._get_stack("questions/42", {})
 
 
+    @pytest.mark.parametrize("waits", [["1200", "5"], ["5", "1200"], ["1200", None]])
+    async def test_longest_pause_asked_for_is_kept(self, api, waits):
+        began = time.monotonic()
+        for wait in waits:
+            request = httpx.Request("GET", "https://a")
+            headers = {"Retry-After": wait} if wait else {}
+            refused = httpx.Response(429, text="", headers=headers, request=request)
+            api["/questions/42"] = httpx.HTTPStatusError("429", request=request, response=refused)
+            official_until, official._stack_quiet_until = official._stack_quiet_until, 0.0
+            in_flight = asyncio.create_task(official._get_stack("questions/42", {}))
+            await asyncio.sleep(0)  # It was sent before the other answer came.
+            official._stack_quiet_until = max(official_until, official._stack_quiet_until)
+            with pytest.raises(httpx.HTTPStatusError):
+                await in_flight
+        assert 1190 < official._stack_quiet_until - began < 1210
+
+
 class TestLibraryOfMedicine:
     @pytest.mark.parametrize(
-        "answer", [[], [{"documents": []}], [{"documents": [{"passages": []}]}], {"documents": None}]
+        "answer",
+        [
+            [], [{"documents": []}], [{"documents": [{"passages": []}]}], {"documents": None},
+            [{"documents": [{"passages": [{"infons": {"type": "front"}, "text": "Only a title"}]}]}],
+        ],
     )
     async def test_answer_without_an_article_is_an_error(self, api, answer):
         api["PMC12"] = answer
@@ -164,8 +214,34 @@ class TestLibraryOfMedicine:
 
         monkeypatch.setattr(official, "_get", get)
         monkeypatch.setattr(official, "_NCBI_PAUSE", 0.05)
-        await asyncio.gather(*(official._get_ncbi("u") for _ in range(3)))
-        assert starts[2] - starts[0] >= 0.09
+        waiting = [asyncio.create_task(official._get_ncbi("u")) for _ in range(5)]
+        await asyncio.sleep(0)
+        waiting.pop().cancel()
+        time.sleep(0.2)  # The loop was busy, so every waiting caller wakes at once.
+        await asyncio.gather(*waiting)
+        assert len(starts) == 4
+        assert all(later - earlier >= 0.049 for earlier, later in zip(starts, starts[1:]))
+
+    @pytest.mark.parametrize(
+        "broken",
+        [
+            {"esearch": {"esearchresult": {"ERROR": "Search Backend failed"}}},
+            {"esearch": {"esearchresult": {"ERROR": "Search Backend failed", "idlist": []}}},
+            {"esearch": {"esearchresult": {}}},
+            {"esearch": {"error": "API rate limit exceeded"}},
+            {"esearch": {"esearchresult": {"idlist": ["1"]}}, "esummary": {"result": {}}},
+            {"esearch": {"esearchresult": {"idlist": ["1"]}}, "esummary": {"result": {"1": {"error": "gone"}}}},
+        ],
+    )
+    async def test_failed_search_is_not_an_empty_one(self, api, broken):
+        api.update(broken)
+        with pytest.raises((official.OfficialSourceError, KeyError)):
+            await official._search_pubmed("cats purr", 5)
+
+    async def test_records_that_are_missing_do_not_lose_the_others(self, api):
+        api["esearch"] = {"esearchresult": {"idlist": ["1", "2"]}}
+        api["esummary"] = {"result": {"2": {"title": "Cats purr"}}}
+        assert [hit.title for hit in await official._search_pubmed("cats purr", 5)] == ["Cats purr"]
 
 
 class TestSearch:
@@ -178,6 +254,33 @@ class TestSearch:
         hits = await official.search("Why do cats purr at night?")
         assert [hit.title for hit in hits] == ["Purr", "Cat"]
 
+    async def test_every_source_failing_is_an_error_and_finding_nothing_is_not(self, api):
+        with pytest.raises(official.OfficialSourceError, match="Every official source failed"):
+            await official.search("cats purr")
+        api.update(NOTHING_FOUND)
+        assert await official.search("cats purr") == []
+
+    async def test_best_excerpt_of_a_question_counts(self, api):
+        api.update(NOTHING_FOUND)
+        api["search/excerpts"] = {"items": [
+            {"question_id": 1, "title": "Noise", "body": body} for body in ("cats purr", "cats purr loudly", "cats purr", "x")
+        ]}
+        assert [hit.snippet for hit in await official.search("cats purr loudly")] == ["cats purr loudly"] * 2
+
+    async def test_malformed_result_of_one_source_does_not_lose_the_others(self, api):
+        api.update(NOTHING_FOUND)
+        api["wikipedia"] = {"pages": [{"key": "Cat", "title": ["Cat"], "excerpt": "cats purr"}]}
+        api["search/excerpts"] = {"items": [{"question_id": 1, "title": "cats purr", "body": ""}]}
+        assert len(await official.search("cats purr")) == 2
+
+    @pytest.mark.parametrize(
+        ("key", "path"), [("Why?_(band)", "Why%3F_(band)"), ("100%_cat", "100%25_cat"), ("AC/DC", "AC/DC")]
+    )
+    async def test_title_marks_stay_in_the_address(self, api, key, path):
+        api.update(NOTHING_FOUND)
+        api["wikipedia"] = {"pages": [{"key": key, "title": "cats purr", "excerpt": "", "description": None}]}
+        assert [hit.url for hit in await official.search("cats purr")] == [f"https://en.wikipedia.org/wiki/{path}"]
+
     async def test_failed_sources_do_not_lose_the_others(self, api):
         api["search/excerpts"] = {"items": [
             {"question_id": 1, "title": "cats purr", "body": "x"}, {"question_id": 1, "title": "cats purr", "body": "y"},
@@ -186,12 +289,14 @@ class TestSearch:
         assert sorted(hit.url for hit in hits) == ["https://stackoverflow.com/q/1", "https://unix.stackexchange.com/q/1"]
 
     async def test_small_words_are_not_sent(self, api):
+        api.update(NOTHING_FOUND)
         await official.search("How do I limit a service's memory with MemoryMax?")
         assert {params.get("q") or params.get("term") for _, params in api["asked"]} == {"limit service memory MemoryMax"}
 
 
     async def test_question_of_small_words_is_not_sent(self, api):
-        assert await official.search("what is it") == []
+        with pytest.raises(official.NothingToSearchError):
+            await official.search("what is it")
         assert api["asked"] == []
 
 
@@ -199,13 +304,18 @@ class TestSearch:
 def blocked(monkeypatch):
     """A scraper whose browser meets a bot check on every page."""
     monkeypatch.setenv("HUGINN_STARSEARCH_TCP", "127.0.0.1:1")
-    wall = ScrapeData(markdown="", metadata={"blocked_by": "cloudflare", "status_code": 403, "url": QUESTION})
-    monkeypatch.setattr("huginn.starsearch_scrape.scrape", AsyncMock(return_value=wall))
+
+    async def wall(url, **_):
+        metadata = {"blocked_by": "cloudflare", "status_code": 403, "url": run.lands_on or url}
+        return ScrapeData(markdown="", metadata=metadata)
+
+    monkeypatch.setattr("huginn.starsearch_scrape.scrape", wall)
     browser = MagicMock(backend="starsearch", allow_playwright_fallback=False, allow_private_network=False)
 
     async def run(url=QUESTION, formats=(OutputFormat.MARKDOWN,), **kwargs):
         return await Scraper(browser).scrape(url, formats=list(formats), max_retries=0, **kwargs)
 
+    run.lands_on = None
     return run
 
 
@@ -217,6 +327,26 @@ class TestScraper:
         assert data.metadata["render_mode"] == "official_api"
         assert data.metadata["official_source"] == "stackexchange"
         assert data.metadata["browser_blocked_by"] == "cloudflare"
+        assert data.metadata["browser_status_code"] == 403
+
+    async def test_text_is_of_the_page_that_refused(self, blocked, api):
+        """An address can lead to another question. Its text would be a wrong answer."""
+        api.update(stack())
+        blocked.lands_on = QUESTION
+        data = await blocked("https://stackoverflow.com/questions/7/moved")
+        assert all("questions/42" in url for url, _ in api["asked"])
+        assert (data.metadata["url"], data.metadata["redirected"]) == (QUESTION, True)
+        assert data.metadata["source_url"] == "https://stackoverflow.com/questions/7/moved"
+
+    async def test_refusal_stands_when_the_page_led_somewhere_unknown(self, blocked, api):
+        blocked.lands_on = "https://stackoverflow.com/nocaptcha"
+        assert (await blocked()).metadata["blocked_by"] == "cloudflare"
+        assert api["asked"] == []
+
+    async def test_what_is_missing_is_a_warning(self, blocked, api):
+        api.update(stack(answer_count=9))
+        response = await _page_response(ScrapeRequest(url=QUESTION), await blocked())
+        assert response.warnings == ["8 more answers are not shown."]
 
     async def test_refusal_stands_when_the_api_fails(self, blocked, api):
         assert (await blocked()).metadata["blocked_by"] == "cloudflare"
@@ -230,6 +360,7 @@ class TestScraper:
         [
             {"proxy": {"server": "http://p.example:1"}},
             {"cookies": {"a": "b"}},
+            {"headers": {"X-Key": "v"}},
             {"actions": [{"type": "click", "selector": "a"}]},
             {"include_tags": ["main"]},
             {"exclude_tags": ["aside"]},
@@ -239,6 +370,11 @@ class TestScraper:
     )
     async def test_request_the_api_cannot_serve_stays_refused(self, blocked, api, options):
         api.update(stack())
+        if "headers" in options:
+            with pytest.raises(UnsupportedStarSearchOptionError):
+                await blocked(**options)
+            assert api["asked"] == []
+            return
         data = await blocked(**options)
         assert data.metadata["blocked_by"] == "cloudflare"
         assert api["asked"] == []

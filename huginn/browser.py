@@ -316,6 +316,7 @@ class BrowserManager:
         self._browser: Optional[Browser] = None
         self._contexts: List[BrowserContext] = []
         self.last_status_code: int = 0
+        self.last_url: str = ""
         # Firecrawl parity: per-request TLS verification toggle.
         # Set this before calling scrape() to override the default.
         # The scraper reads it via getattr() so a bare mock (no attr)
@@ -477,6 +478,7 @@ class BrowserManager:
 
         # Playwright path
         self.last_status_code = 0
+        self.last_url = url
         try:
             response = await page.goto(url, wait_until=wait_until)
             if not response:
@@ -484,6 +486,7 @@ class BrowserManager:
                 return False
 
             self.last_status_code = response.status
+            self.last_url = response.url  # Where redirects ended.
 
             # Handle challenge pages (Cloudflare, etc.)
             if await self._is_challenge_page(page):

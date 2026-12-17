@@ -75,11 +75,12 @@ class TestIsOpenRecovers:
         await asyncio.sleep(0)  # let the probe take its slot
 
         # Everyone else is held back while the probe is in flight.
-        assert cb.is_open(D)
-        with pytest.raises(CircuitOpenError):
-            await cb.call(D, slow_probe)
-
-        release.set()
+        try:
+            assert cb.is_open(D)
+            with pytest.raises(CircuitOpenError):
+                await cb.call(D, AsyncMock())  # returns at once, so a second probe cannot hang this
+        finally:
+            release.set()
         assert await probe == "ok"
         assert cb.get_state(D) == CircuitState.CLOSED
 
@@ -202,6 +203,30 @@ class TestIsOpenRecovers:
             await old_probe
         assert cb.get_state(D) == CircuitState.HALF_OPEN
         assert not cb.is_open(D)
+
+    @pytest.mark.parametrize("looked_at", [False, True])
+    @pytest.mark.parametrize("outcome", [lambda: "page", lambda: 1 / 0])
+    async def test_probe_past_its_time_decides_nothing(self, looked_at, outcome):
+        """Whether somebody looked at the circuit meanwhile makes no difference."""
+        cb = CircuitBreaker(failure_threshold=1, recovery_timeout=30)
+        await _open(cb)
+        cb._domains[D].state_since -= 30
+        release = asyncio.Event()
+
+        async def probe():
+            await release.wait()
+            return outcome()
+
+        task = asyncio.create_task(cb.call(D, probe))
+        await asyncio.sleep(0)
+        info = cb._domains[D]
+        info.state_since -= 31
+        info.last_probe_at -= 31
+        if looked_at:
+            await cb.get_stats()
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+        assert cb.get_state(D) == CircuitState.HALF_OPEN
 
     async def test_idle_half_open_circuit_gives_its_probe_the_full_time(self):
         """The probe's time starts when it is let through, not when the window opened."""
@@ -428,6 +453,32 @@ def test_pdf_nobody_can_read_is_not_the_host_failing():
 
     assert _host_answered(DocumentError("a scan"))
     assert not _host_answered(DocumentFetchError("timed out"))
+    assert not _host_answered(DocumentFetchError("HTTP 503", 503))
+    assert _host_answered(DocumentFetchError("HTTP 403", 403))
+
+
+@pytest.mark.parametrize("options", [{"headers": {"X-Key": "v"}, "render_mode": "starsearch"}, {"render_mode": "odd"}])
+async def test_request_refused_here_says_nothing_about_the_host(options):
+    """It was never sent, so it can neither close the circuit nor use up its probe."""
+    from huginn.scraper import Scraper
+
+    cb = CircuitBreaker(failure_threshold=1, recovery_timeout=0.05)
+    await _open(cb)
+    await asyncio.sleep(0.08)
+    limits = _rate_limiter()
+    with pytest.raises(ValueError):
+        await Scraper(AsyncMock(), circuit_breaker=cb, rate_limiter=limits).scrape("https://www.example.com/p", **options)
+    assert cb.get_state(D) == CircuitState.HALF_OPEN
+    assert not cb.is_open(D)
+    limits.record_outcome.assert_not_called()
+
+
+def test_api_text_does_not_excuse_the_host_that_refused():
+    from huginn.scraper import _counts_against_domain
+
+    read = {"status_code": 200, "browser_status_code": 429}
+    assert _counts_against_domain(ScrapeData(markdown="text", metadata=read))
+    assert not _counts_against_domain(ScrapeData(markdown="text", metadata={**read, "browser_status_code": 403}))
 
 
 def test_extract_domain_is_case_insensitive():

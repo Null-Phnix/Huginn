@@ -16,7 +16,7 @@ from huginn.models import (
     SearchResponse,
     SearchResultItem,
 )
-from huginn.official import Hit
+from huginn.official import Hit, NothingToSearchError, OfficialSourceError
 from huginn.routers import evidence as evidence_router
 
 
@@ -86,10 +86,30 @@ class TestGather:
         await gather(urls("a", "b", "c", "d"), fetch, 2)
         assert len(fetch.opened) == 2
 
-    async def test_page_without_a_fitting_passage_is_no_source(self):
-        sources, skipped = await gather(urls("a"), reader(a=page("https://a.example/a", "")), 1)
-        assert sources == []
+    @pytest.mark.parametrize("text", ["", "  \n", None])
+    async def test_page_without_a_fitting_passage_is_replaced(self, text):
+        sources, skipped = await gather(urls("a", "b"), reader(a=page("https://a.example/a", text)), 1)
+        assert [s.url[8] for s in sources] == ["b"]
         assert "No passage" in skipped[0].reason
+
+    async def test_two_addresses_of_one_page_are_one_source(self):
+        same = "https://real.example/page"
+        fetch = reader(a=page(same), b=page(f"{same}#part"))
+        sources, skipped = await gather(urls("a", "b", "c"), fetch, 2, distinct=True)
+        assert [s.url for s in sources] == [same, "https://c.example/c"]
+        assert skipped[0].url == "https://b.example/b"
+        assert "already a source" in skipped[0].reason
+
+    async def test_redirects_do_not_get_around_the_limit_for_a_site(self):
+        fetch = reader(**{name: page(f"https://www.one.example/{name}") for name in "abc"})
+        sources, skipped = await gather(urls("a", "b", "c", "d"), fetch, 3, distinct=True)
+        assert [s.url[-1] for s in sources] == ["a", "b", "d"]
+        assert "from this site" in skipped[0].reason
+
+    async def test_pages_the_caller_named_are_all_kept(self):
+        same = page("https://real.example/page")
+        sources, _ = await gather(urls("a", "b"), reader(a=same, b=same), 2)
+        assert len(sources) == 2
 
     async def test_pages_are_read_side_by_side_within_the_limit(self):
         running = peak = 0
@@ -121,7 +141,7 @@ async def ask(monkeypatch):
         asked["pages"].append(req)
         if req.url == asked.get("broken"):
             return ScrapeResponse(success=False, error="Invalid URL")
-        return page(req.url)
+        return page(asked.get("lands_on") or req.url)
 
     monkeypatch.setattr(evidence_router, "_do_search", search)
     monkeypatch.setattr(evidence_router, "_do_scrape", scrape)
@@ -209,7 +229,18 @@ class TestRoute:
         hits.return_value = []
         answer = await ask()
         assert (answer["success"], answer["error_code"]) == (False, found.error_code or "no_fitting_results")
+        assert answer["searched"] == "official_sources"
+        assert "official sources have none" in answer["error"]
         assert ask.asked["pages"][-1].url == "https://wiki.example/Cat"
+
+        hits.side_effect = NothingToSearchError("no word to search")
+        answer = await ask()
+        assert (answer["searched"], answer["error_code"]) == ("web", found.error_code or "no_fitting_results")
+
+        hits.side_effect = OfficialSourceError("Every official source failed")
+        answer = await ask()
+        assert answer["error_code"] == (found.error_code or "official_sources_unavailable")
+        assert "Every official source failed" in answer["error"]
 
     async def test_unread_pages_still_say_where_they_were_found(self, ask):
         ask.asked["found"] = SearchResponse(
@@ -219,10 +250,29 @@ class TestRoute:
         answer = await ask()
         assert (answer["error_code"], answer["searched"]) == ("no_evidence", "web")
 
-    async def test_proxy_rules_out_the_official_sources(self, ask, monkeypatch):
-        ask.asked["found"] = SearchResponse(success=False, error="all down")
+    @pytest.mark.parametrize(
+        "found",
+        [
+            SearchResponse(success=False, error="all down"),
+            SearchResponse(
+                success=True,
+                data=[SearchResultItem(metadata={"url": "https://junk.example/"})],
+                metadata=SearchMetadata(low_relevance=True),
+            ),
+        ],
+    )
+    async def test_proxy_rules_out_the_official_sources(self, ask, monkeypatch, found):
+        ask.asked["found"] = found
         hits = AsyncMock(return_value=[Hit("https://wiki.example/Cat", "Cat", "")])
         monkeypatch.setattr(evidence_router.official, "search", hits)
         monkeypatch.setattr(evidence_router, "get_proxy_provider", lambda config: MagicMock(mode="static"))
-        assert (await ask())["success"] is False
+        answer = await ask()
+        assert (answer["success"], answer["searched"]) == (False, "web")
+        assert "not searched when a proxy is set" in answer["error"]
+        assert answer["sources"] == []
         hits.assert_not_called()
+
+    async def test_one_page_found_twice_is_one_source(self, ask):
+        ask.asked["lands_on"] = "https://real.example/page"
+        assert len((await ask())["sources"]) == 1
+        assert len((await ask(urls=["https://a.example/a", "https://b.example/b"]))["sources"]) == 2

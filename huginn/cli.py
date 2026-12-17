@@ -515,11 +515,16 @@ async def _do_batch(source: str, operation: str, tpl_name, out: str, output_form
                     if operation == "scrape":
                         from .models import OutputFormat
                         from .scraper import Scraper
+                        from .utils import scrape_failure
                         scraper = Scraper(browser)
                         data = await scraper.scrape(url=url, formats=[OutputFormat.MARKDOWN])
+                        # Some failures come back as a result, not as an exception.
+                        failure = scrape_failure(data)
+                        if failure:
+                            raise RuntimeError(failure[1])
                         all_results.append({"url": url, "status": "ok",
                                             "title": data.metadata.get("title","") if data.metadata else "",
-                                            "markdown": data.markdown[:2000]})
+                                            "markdown": (data.markdown or "")[:2000]})
                     elif operation == "extract":
                         from .extractor import Extractor
                         ext = Extractor(browser, max_retries=2, mental_model=False)
