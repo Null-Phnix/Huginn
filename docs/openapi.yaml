@@ -2050,6 +2050,92 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /v1/browser/sessions/{session_id}/downloads:
+    get:
+      tags:
+      - Browser Sessions
+      summary: List Downloads
+      operationId: list_downloads_v1_browser_sessions__session_id__downloads_get
+      parameters:
+      - name: session_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Session Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BrowserDownloadListResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/browser/sessions/{session_id}/downloads/file:
+    get:
+      tags:
+      - Browser Sessions
+      summary: Get Download
+      description: 'Stream one finished file, read from StarSearch one checked piece
+        at a time.
+
+
+        Errors found before the first byte are JSON errors. A piece that fails
+
+        later ends the connection early, so the body is shorter than its
+
+        Content-Length and the caller can tell.'
+      operationId: get_download_v1_browser_sessions__session_id__downloads_file_get
+      parameters:
+      - name: session_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Session Id
+      - name: name
+        in: query
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 1024
+          title: Name
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      responses:
+        '200':
+          description: The file's bytes
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /v1/browser/contexts:
     get:
       tags:
@@ -2517,6 +2603,45 @@ components:
       - last_opened_at
       - locale
       title: BrowserContextResponse
+    BrowserDownloadFile:
+      properties:
+        name:
+          type: string
+          title: Name
+        size:
+          type: integer
+          minimum: 0.0
+          title: Size
+        complete:
+          type: boolean
+          title: Complete
+          description: False while the browser is still writing the file
+      type: object
+      required:
+      - name
+      - size
+      - complete
+      title: BrowserDownloadFile
+      description: 'One file a session downloaded. The name comes from the page: treat
+        it as data.'
+    BrowserDownloadListResponse:
+      properties:
+        success:
+          type: boolean
+          title: Success
+          default: true
+        id:
+          type: string
+          title: Id
+        files:
+          items:
+            $ref: '#/components/schemas/BrowserDownloadFile'
+          type: array
+          title: Files
+      type: object
+      required:
+      - id
+      title: BrowserDownloadListResponse
     BrowserEgressDescriptor:
       properties:
         gateway_enforced:
@@ -2751,6 +2876,12 @@ components:
           type: boolean
           title: Allow Cookie Access
           default: false
+        allow_downloads:
+          type: boolean
+          title: Allow Downloads
+          description: Let the browser keep files a page downloads, for the downloads
+            routes. Needs Huginn API authentication to be configured.
+          default: false
         proxy:
           anyOf:
           - type: string
@@ -2840,6 +2971,10 @@ components:
         allow_cookie_access:
           type: boolean
           title: Allow Cookie Access
+          default: false
+        allow_downloads:
+          type: boolean
+          title: Allow Downloads
           default: false
         proxy_configured:
           type: boolean
