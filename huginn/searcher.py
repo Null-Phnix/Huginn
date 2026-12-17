@@ -157,24 +157,39 @@ _NO_SPACES = re.compile(r"[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\
 _FITTING_SHARE = 0.3
 
 
+def _result_text(result: Any) -> str:
+    """Title, snippet and link of a result. Raises TypeError for a malformed one."""
+    if not isinstance(result, dict):
+        raise TypeError("A search result is no record")
+    # A field may be missing or null. join() refuses anything else that is not text.
+    return " ".join("" if result.get(k) is None else result[k] for k in ("title", "snippet", "link"))
+
+
+def _pairs(word: str) -> set[str]:
+    """Each two neighbouring characters of a word, or the word when it is that short."""
+    return {word[i : i + 2] for i in range(max(1, len(word) - 1))}
+
+
 def fitting_share(query: str, results: List[Dict[str, Any]]) -> float:
     """Share of the results that hold a fair part of the question's words, 0 to 1.
 
     An engine that distrusts a visitor can return a full page of results for
     one word of the question, and they look like a success. A question with no
-    such word cannot be judged, so everything fits it. Neither can one word in a
-    script that is often written without spaces.
+    such word cannot be judged, so everything fits it. Where words are written
+    without spaces, pairs of characters are compared in place of words.
     """
     words = content_words(query)
-    if not words or not results or (len(words) == 1 and _NO_SPACES.search("".join(words))):
+    if not words or not results:
         return 1.0
-    needed = fair_share(words)
-    fitting = sum(
-        1
-        for result in results
-        if len(words & content_words(" ".join(result.get(k) or "" for k in ("title", "snippet", "link"))))
-        >= needed
-    )
+    unspaced = {word for word in words if _NO_SPACES.search(word)}
+    pairs = {pair for word in unspaced for pair in _pairs(word)}
+    spaced = words - unspaced
+    needed = fair_share(spaced | pairs)
+    fitting = 0
+    for result in results:
+        text = _result_text(result)
+        shared = len(spaced & content_words(text)) + sum(1 for pair in pairs if pair in text.lower())
+        fitting += shared >= needed
     return fitting / len(results)
 
 
@@ -299,6 +314,8 @@ class Searcher:
                     proxy=self.proxy,
                     params=filters[name].params,
                 )
+                # In here, so that a malformed result is a failure of this engine alone.
+                share = fitting_share(query, results)
             except Exception as exc:
                 self._report_proxy_failure(exc)
                 latency_ms = max(0, round((time.monotonic() - started) * 1000))
@@ -337,7 +354,6 @@ class Searcher:
                 continue
 
             self._report_proxy_success()
-            share = fitting_share(query, results)
             fits = share >= _FITTING_SHARE
             if fits:
                 self.health_registry.record_success(name, latency_ms)

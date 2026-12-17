@@ -1,6 +1,5 @@
 """Health, readiness, and metrics endpoints."""
 
-from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -15,15 +14,18 @@ class CircuitResetRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    domain: Optional[str] = Field(
-        None, description="Host to reset, e.g. www.example.com. Omit to reset every domain."
+    # None is the default and cannot be sent, so the schema says neither.
+    domain: str = Field(
+        None,
+        min_length=1,
+        description="Host to reset, e.g. www.example.com. Omit to reset every domain.",
+        json_schema_extra=lambda schema: schema.pop("default", None),
     )
 
     @field_validator("domain")
     @classmethod
-    def _named_domain(cls, value: Optional[str]) -> str:
-        # Runs only when the field was sent, so null here was sent as null.
-        domain = (value or "").strip().lower()
+    def _named_domain(cls, value: str) -> str:
+        domain = value.strip().lower()
         if not domain:
             raise ValueError("domain must not be empty; send {} to reset every domain")
         return domain

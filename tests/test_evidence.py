@@ -79,14 +79,14 @@ class TestGather:
         fetch = reader(b=ScrapeResponse(success=False, error="HTTP 403"), c=RuntimeError("boom"))
         sources, skipped = await gather(urls("a", "b", "c", "d", "e"), fetch, 3)
         assert [s.url[8] for s in sources] == ["a", "d", "e"]
-        assert [(s.url[8], s.reason) for s in skipped] == [("b", "HTTP 403"), ("c", "RuntimeError: boom")]
+        assert [(s.url[8], s.reason) for s in skipped] == [("b", "HTTP 403"), ("c", "RuntimeError")]
 
     async def test_password_in_an_address_is_not_repeated(self):
         async def fetch(url):
             raise RuntimeError(f"no {url}")
 
         _, skipped = await gather([Candidate("https://alice:Secret@a.example/")], fetch, 1)
-        assert (skipped[0].url, skipped[0].reason) == ("https://a.example/", "RuntimeError: no https://a.example/")
+        assert (skipped[0].url, skipped[0].reason) == ("https://a.example/", "RuntimeError")
 
     async def test_spare_pages_are_not_opened(self):
         fetch = reader()
@@ -309,3 +309,24 @@ async def test_text_that_was_not_chosen_for_the_question_is_no_evidence(reading)
     unfiltered.data.metadata["reading"] = reading
     sources, skipped = await gather(urls("a", "b"), reader(a=unfiltered), 1)
     assert [s.url[8] for s in sources] == ["b"]
+
+
+@pytest.mark.parametrize("address", [None, {}, ["https://a.example/"], 7, "https://bad host.example/"])
+async def test_search_without_a_usable_address_is_no_empty_search(ask, monkeypatch, address):
+    monkeypatch.setattr(evidence_router, "_may_go_around_the_browser", lambda config: False)
+    broken, good = SearchResultItem(metadata={"url": address}), SearchResultItem(metadata={"url": "https://a.example/a"})
+    ask.asked["found"] = SearchResponse(success=True, data=[broken])
+    answer = await ask()
+    assert (answer["error_code"], ask.asked["pages"]) == ("search_failed", [])
+    ask.asked["found"] = SearchResponse(success=True, data=[broken, good])
+    answer = await ask()
+    assert [source["url"] for source in answer["sources"]] == ["https://a.example/a"]
+    assert [skipped["url"] for skipped in answer["skipped"]] == ([address] if isinstance(address, str) else [])
+
+
+async def test_text_of_a_library_is_not_in_the_reason():
+    async def fetch(url):
+        raise OSError("https://a.example/?token=Secret")
+
+    _, skipped = await gather([Candidate("https://a.example/")], fetch, 1)
+    assert skipped[0].reason == "OSError"

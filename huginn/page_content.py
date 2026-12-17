@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import re
 from typing import Optional
-from urllib.parse import urljoin, urlsplit
 
 from bs4 import BeautifulSoup, Tag
+
+from .web_address import resolve, web_parts
 
 # A wall shows a sentence or two. An article about bot walls is longer than this.
 _WALL_MAX_TEXT = 1500
@@ -116,7 +117,7 @@ def page_base_url(soup: BeautifulSoup, landed_url: str) -> str:
     base = soup.find("base", href=True)
     link = absolute_link(base["href"], landed_url) if base else None
     # A browser ignores a base it cannot build web addresses from.
-    return link if link and link.startswith(("http://", "https://")) else landed_url
+    return link if web_parts(link) else landed_url
 
 
 def absolute_link(href: str, base_url: str) -> Optional[str]:
@@ -125,15 +126,14 @@ def absolute_link(href: str, base_url: str) -> Optional[str]:
     if not href or href.startswith("#"):
         return None
     try:
-        link = urljoin(base_url, href)
-        parts = urlsplit(link)
-        # A password in an address would end up in results and be inherited by links.
-        web = parts.scheme in ("http", "https") and parts.hostname and "@" not in parts.netloc
-        reachable = (parts.scheme == "mailto" and not parts.netloc) or web
-        parts.port  # Raises for a port that is no number.
+        link = resolve(href, base_url)
     except ValueError:
         return None
-    return link if reachable else None
+    if link.lower().startswith("mailto:") and not link[len("mailto:") :].startswith("//"):
+        return link
+    parts = web_parts(link)
+    # A password in an address would end up in results and be inherited by links.
+    return link if parts and "@" not in parts.netloc else None
 
 
 def absolute_links(root: Tag, base_url: str) -> list[str]:

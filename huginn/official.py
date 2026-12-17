@@ -26,6 +26,7 @@ from bs4 import BeautifulSoup
 
 from .page_content import make_links_absolute
 from .reading import content_words, fair_share
+from .web_address import has_default_port
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +60,15 @@ class OfficialSourceError(RuntimeError):
     """The API gave no text, or no search results that can be used."""
 
 
+class _RefusedError(OfficialSourceError):
+    """The API answered with an HTTP status that is no success."""
+
+    def __init__(self, response: httpx.Response):
+        # The status alone: the address of a redirect can hold a token.
+        super().__init__(f"The API answered HTTP {response.status_code}, not with a whole answer")
+        self.response = response
+
+
 class NothingToSearchError(OfficialSourceError):
     """The question holds only small words, so no source was asked."""
 
@@ -83,19 +93,44 @@ class Hit:
     title: str
     snippet: str
 
-    def __post_init__(self) -> None:
-        # Raised inside the search of one source, so the other sources are kept.
-        if not all(isinstance(value, str) for value in (self.url, self.title, self.snippet)):
-            raise TypeError("A search result holds something that is not text")
-
 
 async def _get(url: str, params: Optional[dict[str, Any]] = None) -> httpx.Response:
-    async with httpx.AsyncClient(headers=_HEADERS, timeout=_TIMEOUT, trust_env=False) as client:
-        response = await client.get(url, params=params)
-    response.raise_for_status()
+    try:
+        async with httpx.AsyncClient(headers=_HEADERS, timeout=_TIMEOUT, trust_env=False) as client:
+            response = await client.get(url, params=params)
+    except httpx.HTTPError as exc:
+        raise OfficialSourceError(f"The API could not be reached: {type(exc).__name__}") from exc
     if response.status_code != 200:
-        raise OfficialSourceError(f"The API answered HTTP {response.status_code}, not with a whole answer")
+        raise _RefusedError(response)
     return response
+
+
+_REQUIRED: Any = object()
+
+
+def _field(record: Any, name: str, kind: type, default: Any = _REQUIRED) -> Any:
+    """One field of an API's answer, when it is what the API promises.
+
+    Every field goes through here, so a wrong shape is a failure of that source.
+    It is never an empty result, or text made from a number. A field with a
+    *default* may be missing or null.
+    """
+    if not isinstance(record, dict):
+        raise OfficialSourceError("The API gave something else where a record belongs")
+    value = record.get(name)
+    if value is None and default is not _REQUIRED:
+        return default
+    if type(value) is not kind:
+        raise OfficialSourceError(f"The API gave no usable {name}")
+    return value
+
+
+def _id(record: Any, name: str) -> int:
+    """A number that stands in an address, so it must be one."""
+    value = _field(record, name, int)
+    if value < 1:
+        raise OfficialSourceError(f"The API gave no usable {name}")
+    return value
 
 
 def _search_words(query: str) -> str:
@@ -105,18 +140,23 @@ def _search_words(query: str) -> str:
     return " ".join(word for word in re.findall(r"[\w.+#-]+", query) if word not in small)
 
 
+# Tags that can stand inside a word. Every other tag ends one.
+_INSIDE_A_WORD = frozenset(
+    "a abbr b bdi bdo big cite code data del dfn em font i ins kbd mark q s samp small span "
+    "strike strong sub sup time tt u var wbr".split()
+)
+
+
 def _plain(html: str) -> str:
     """Text of a title or snippet that arrives as HTML."""
-    # A block or a line break ends a word. Bold inside a word does not.
-    html = re.sub(r"</?(?:p|br|div|li|ul|ol|pre|blockquote|h[1-6]|tr|td|th|hr)\b[^>]*>", " ", html, flags=re.I)
-    return " ".join(unescape(re.sub(r"<[^>]+>", "", html)).split())
-
-
-def _list(value: Any) -> list[Any]:
-    """The list an API promised. An empty text or object is no empty list of results."""
-    if not isinstance(value, list):
-        raise OfficialSourceError("The API gave something else where a list belongs")
-    return value
+    html = re.sub(r"<!--.*?-->", "", html, flags=re.S)
+    html = re.sub(
+        r"</?([a-z][a-z0-9-]*)\b[^>]*>",
+        lambda tag: "" if tag[1].lower() in _INSIDE_A_WORD else " ",
+        html,
+        flags=re.I,
+    )
+    return " ".join(unescape(html).split())
 
 
 # ── Stack Exchange ───────────────────────────────────────────────────────────
@@ -168,15 +208,15 @@ async def _get_stack(path: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         raise OfficialSourceError("Stack Exchange asked for a pause")
     try:
         answer = (await _get(f"{_STACK_API}/{path}", params)).json()
-    except httpx.HTTPStatusError as exc:
+    except _RefusedError as exc:
         if _refused_for_too_many(exc.response):
             asked = _seconds(exc.response.headers.get("Retry-After", ""))
             _leave_stack_alone(max(_STACK_REFUSED_PAUSE, asked))
         raise
-    _leave_stack_alone(answer.get("backoff") or 0)
+    _leave_stack_alone(_field(answer, "backoff", int, 0))
     if answer.get("quota_remaining") == 0:
         _leave_stack_alone(_STACK_REFUSED_PAUSE)
-    return _list(answer["items"])
+    return _field(answer, "items", list)
 
 
 async def _read_stack_question(site: str, question_id: str, url: str) -> OfficialPage:
@@ -191,29 +231,28 @@ async def _read_stack_question(site: str, question_id: str, url: str) -> Officia
     if not question:
         raise OfficialSourceError("Stack Exchange has no such question")
     asked = question[0]
-    numbers = [post.get("question_id") for post in (asked, *answers)]
-    if any(type(number) is not int or number != int(question_id) for number in numbers):
+    if any(_id(post, "question_id") != int(question_id) for post in (asked, *answers)):
         raise OfficialSourceError("Stack Exchange gave another question")
-    title = unescape(asked["title"])
+    title = unescape(_field(asked, "title", str))
     texts = [_post_markdown(post, url) for post in (asked, *answers)]
     if not any(texts):
         raise OfficialSourceError("Stack Exchange gave no text for this question")
     parts = [f"# {title}", texts[0]]
     for answer, text in zip(answers, texts[1:]):
-        accepted = ", accepted" if answer["is_accepted"] is True else ""
+        accepted = ", accepted" if _field(answer, "is_accepted", bool) else ""
         if text:
-            parts += [f"## Answer ({answer['score']} votes{accepted})", text]
+            parts += [f"## Answer ({_field(answer, 'score', int)} votes{accepted})", text]
     notes = []
     if not texts[0]:  # Seen on 2026-12-16 for one much-read question.
         notes.append("Stack Exchange gave the question without its text.")
-    hidden = asked["answer_count"] - sum(1 for text in texts[1:] if text)
+    hidden = _field(asked, "answer_count", int) - sum(1 for text in texts[1:] if text)
     if hidden > 0:
         notes.append(f"{hidden} more answers are not shown.")
     return OfficialPage("\n\n".join(part for part in parts if part), title, "stackexchange", tuple(notes))
 
 
 def _post_markdown(post: dict[str, Any], url: str) -> str:
-    soup = BeautifulSoup(post.get("body") or "", "html.parser")
+    soup = BeautifulSoup(_field(post, "body", str, ""), "html.parser")
     make_links_absolute(soup, url)
     return markdownify.markdownify(str(soup), heading_style="ATX", bullets="-").strip()
 
@@ -223,10 +262,12 @@ async def _search_stack(site: str, host: str, query: str, limit: int) -> list[Hi
         "search/excerpts",
         {"site": site, "q": _search_words(query), "sort": "relevance", "order": "desc", "pagesize": limit},
     )
-    if not all(type(item["question_id"]) is int and item["question_id"] > 0 for item in found):
-        raise OfficialSourceError("Stack Exchange gave a question without a number")
     return [
-        Hit(f"https://{host}/q/{item['question_id']}", unescape(item["title"]), _plain(item["body"]))
+        Hit(
+            f"https://{host}/q/{_id(item, 'question_id')}",
+            unescape(_field(item, "title", str)),
+            _plain(_field(item, "body", str)),
+        )
         for item in found
     ]
 
@@ -287,9 +328,10 @@ async def _read_pmc(pmc_id: str) -> OfficialPage:
     document = collection["documents"][0]
     if str(document["id"]).removeprefix("PMC") != pmc_id.removeprefix("PMC"):
         raise OfficialSourceError("PMC gave another article")
-    for passage in document["passages"]:
-        kind, text = passage["infons"].get("type", ""), passage["text"].strip()
-        if passage["infons"].get("section_type") == "REF" or not text:
+    for passage in _field(document, "passages", list):
+        about = _field(passage, "infons", dict)
+        kind, text = _field(about, "type", str, ""), _field(passage, "text", str).strip()
+        if about.get("section_type") == "REF" or not text:
             continue
         if kind == "front":
             title = text
@@ -309,23 +351,31 @@ async def _search_pubmed(query: str, limit: int) -> list[Hit]:
         f"{_NCBI_API}/esearch.fcgi",
         {"db": "pubmed", "term": _search_words(query), "retmax": limit, "sort": "relevance", "retmode": "json", "tool": "huginn"},
     )
-    answer = found.json()["esearchresult"]
+    answer = _field(found.json(), "esearchresult", dict)
     if "ERROR" in answer:
-        raise OfficialSourceError(f"PubMed could not search: {answer['ERROR']}")
-    ids = _list(answer["idlist"])
+        raise OfficialSourceError("PubMed could not search for this")
+    ids, count = _field(answer, "idlist", list), _field(answer, "count", str)
     if not all(isinstance(i, str) and i.isdecimal() for i in ids):
         raise OfficialSourceError("PubMed gave a record without a number")
+    if not count.isdecimal() or (int(count) > 0 and not ids):
+        raise OfficialSourceError("PubMed counted records and gave none of them")
     if not ids:
         return []
     summary = await _get_ncbi(
         f"{_NCBI_API}/esummary.fcgi",
         {"db": "pubmed", "id": ",".join(ids), "retmode": "json", "tool": "huginn"},
     )
-    records = summary.json()["result"]
+    records = _field(summary.json(), "result", dict)
+    given = {i: _field(records, i, dict, {}) for i in ids}
+    # A withdrawn record has an error in place of its title.
     hits = [
-        Hit(f"https://pubmed.ncbi.nlm.nih.gov/{i}/", _plain(records[i]["title"]), records[i].get("source", ""))
-        for i in ids
-        if "title" in records.get(i, {}) and records[i].get("uid", i) == i
+        Hit(
+            f"https://pubmed.ncbi.nlm.nih.gov/{i}/",
+            _plain(_field(record, "title", str)),
+            _field(record, "source", str, ""),
+        )
+        for i, record in given.items()
+        if "title" in record and record.get("uid", i) == i
     ]
     if not hits:
         raise OfficialSourceError("PubMed found records and gave none of them")
@@ -340,13 +390,19 @@ async def _search_wikipedia(query: str, limit: int) -> list[Hit]:
     return [
         Hit(
             # A title may hold a question mark or a percent sign.
-            f"https://en.wikipedia.org/wiki/{quote(page['key'], safe=_PATH_MARKS)}",
-            page["title"],
-            f"{_plain(page['excerpt'])} {page.get('description') or ''}".strip(),
+            f"https://en.wikipedia.org/wiki/{quote(_page_key(page), safe=_PATH_MARKS)}",
+            _field(page, "title", str),
+            f"{_plain(_field(page, 'excerpt', str, ''))} {_field(page, 'description', str, '')}".strip(),
         )
-        for page in _list(found.json()["pages"])
-        if page["key"]
+        for page in _field(found.json(), "pages", list)
     ]
+
+
+def _page_key(page: Any) -> str:
+    key = _field(page, "key", str)
+    if not key.strip():
+        raise OfficialSourceError("Wikipedia gave a page without a name")
+    return key
 
 
 # ── Public functions ─────────────────────────────────────────────────────────
@@ -357,7 +413,7 @@ async def _checked(reading: Awaitable[OfficialPage]) -> OfficialPage:
     try:
         page = await reading
     except (LookupError, TypeError, ValueError, AttributeError) as exc:
-        raise OfficialSourceError(f"The API gave an answer of another shape: {exc!r}") from exc
+        raise OfficialSourceError(f"The API gave an answer of another shape ({type(exc).__name__})") from exc
     if not page.markdown.strip():
         raise OfficialSourceError("The API gave no text")
     return page
@@ -366,11 +422,10 @@ async def _checked(reading: Awaitable[OfficialPage]) -> OfficialPage:
 def reader_for(url: str) -> Optional[Callable[[], Awaitable[OfficialPage]]]:
     """A function that reads *url* through its site's API, or None when there is none.
 
-    It raises OfficialSourceError or httpx.HTTPError when the API has no text.
+    It raises OfficialSourceError when the API has no text.
     """
-    parts = urlsplit(url)
-    if "@" in parts.netloc or parts.port not in (None, 80, 443):
-        return None  # Another port is another site.
+    if not has_default_port(url) or "@" in urlsplit(url).netloc:
+        return None
     if question := _stack_question(url):
         return lambda: _checked(_read_stack_question(*question, url))
     if pubmed_id := _pubmed_id(url):
@@ -384,9 +439,9 @@ async def search(query: str, limit: int = 5) -> list[Hit]:
     """Search the official sources side by side, best fit first.
 
     A source that fails is left out, and when all of them fail this raises
-    OfficialSourceError. A question of small words raises NothingToSearchError. Only results that hold a fair part of the question's
-    words are returned, because each source knows one field and answers any
-    question with something.
+    OfficialSourceError. A question of small words raises NothingToSearchError.
+    Only results that hold a fair part of the question's words are returned,
+    because each source knows one field and answers any question with something.
     """
     words = content_words(query)
     if not words:

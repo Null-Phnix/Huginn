@@ -21,10 +21,10 @@ from huginn.page_content import (
     shows_nothing,
 )
 from huginn.scraper import Scraper
-from huginn.security import hide_credentials
 from huginn.starsearch_scrape import StarSearchEmptyPageError, _html_to_scrapedata
 from huginn.state import get_state
 from huginn.utils import failure_code, scrape_failure
+from huginn.web_address import without_credentials
 from tests.test_fetch_redirects_and_selectors import _session, daemon  # noqa: F401
 
 PAGE = "https://docs.example/guide/intro"
@@ -321,7 +321,7 @@ class TestPictureBelongsToThePage:
         daemon(_session(
             {"status": 200}, *self._read(PAGE, "a"), moved, *self._read(self.NEXT, "b"), moved, *self._read(self.NEXT)
         ))
-        with pytest.raises(RuntimeError, match="kept moving"):
+        with pytest.raises(RuntimeError, match="kept changing"):
             await starsearch_scrape.scrape(PAGE, formats=[OutputFormat.SCREENSHOT], retries=1)
 
     async def test_move_seen_before_the_picture_is_not_forgotten(self, daemon):  # noqa: F811
@@ -434,8 +434,7 @@ def test_picture_from_a_password_base_has_no_address():
 
 def test_at_sign_in_a_path_is_no_password():
     address = "https://a.example/files//release@v2/report"
-    assert hide_credentials(address) == starsearch_scrape._web_address(address) == address
-    assert hide_credentials("no https://alice:Secret@a.example/x@y here") == "no https://a.example/x@y here"
+    assert without_credentials(address) == starsearch_scrape._web_address(address) == address
 
 
 def test_mail_address_is_a_link_and_mail_with_a_password_is_not():

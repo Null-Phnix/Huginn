@@ -30,11 +30,11 @@ from .documents import (
 )
 from .domain_rate_limiter import DomainRateLimiter, get_domain_rate_limiter
 from .models import OutputFormat, ScrapeData
-from .page_content import absolute_link
 from .pdf import extract_pdf_text
 from .selector_memory import SelectorMemory, get_selector_memory
 from .starsearch_scrape import StarSearchEmptyPageError, is_noise_class
 from .utils import scrape_failure
+from .web_address import shown, web_parts, without_credentials
 
 logger = logging.getLogger(__name__)
 
@@ -337,6 +337,21 @@ def _counts_against_domain(result: Optional[ScrapeData]) -> bool:
     return _unhealthy_status(status)
 
 
+def _led_to(url: str, outcome: Union[ScrapeData, Exception, None]) -> Optional[str]:
+    """The domain of another host that gave this outcome, when *url* redirected there."""
+    if isinstance(outcome, ScrapeData):
+        metadata = outcome.metadata or {}
+        landed = metadata.get("url") if metadata.get("redirected") else None
+    elif isinstance(outcome, StarSearchEmptyPageError):
+        landed = outcome.final_url
+    else:
+        landed = getattr(outcome, "url", None) if isinstance(outcome, DocumentFetchError) else None
+    there, here = web_parts(landed), web_parts(url)
+    if there is None or here is None or there.hostname == here.hostname:
+        return None
+    return extract_domain(landed)
+
+
 class Scraper:
     """Scrapes a single URL and returns content in requested formats.
 
@@ -458,7 +473,8 @@ class Scraper:
                 }
             )
 
-        # 3. Wrap the actual scrape in the circuit breaker
+        # 3. Wrap the actual scrape in the circuit breaker. A host that redirected
+        # did answer, so a refusal after that belongs to the host it led to.
         try:
             result = await cb.call(
                 domain,
@@ -469,10 +485,12 @@ class Scraper:
                 render_mode, skip_tls_verification, summary, mobile,
                 block_ads, remove_base64_images, change_tracking,
                 cookies, location,
-                failure_if=_counts_against_domain,
-                host_ok_if=_host_answered,
+                failure_if=lambda found: _counts_against_domain(found) and not _led_to(url, found),
+                host_ok_if=lambda exc: _host_answered(exc) or bool(_led_to(url, exc)),
                 not_asked_if=_host_not_asked,
             )
+            if other := _led_to(url, result):
+                await (cb.record_failure if _counts_against_domain(result) else cb.record_success)(other)
 
             # ── Layer 3 hooks: record outcome + selector memory ───────────
             # Adaptive throttling: record success so the rate multiplier
@@ -511,7 +529,10 @@ class Scraper:
             )
         except (UnsupportedStarSearchOptionError, UnsupportedRenderModeError):
             raise  # The host was not asked, so it is not slowed down either.
-        except Exception:
+        except Exception as exc:
+            if other := _led_to(url, exc):
+                await (cb.record_success if _host_answered(exc) else cb.record_failure)(other)
+                raise  # This host redirected, as it should.
             # cb.call() already counted this failure for the breaker. Callers
             # used to count it again here and once more in the router, so one
             # bad page counted three times toward the threshold.
@@ -672,7 +693,7 @@ class Scraper:
                 wants_rest = bool(failed_download and _unhealthy_status(failed_download.status or 200))
                 if failed_download and may_be_document and (starsearch_enforced or wants_rest):
                     raise DocumentFetchError(
-                        f"{empty}. {failed_download}", failed_download.status
+                        f"{empty}. {failed_download}", failed_download.status, failed_download.url or empty.final_url
                     ) from failed_download
                 if starsearch_enforced or _unhealthy_status(empty.status or 200):
                     raise
@@ -790,7 +811,8 @@ class Scraper:
                     status = getattr(self.browser, "last_status_code", 0)
                     if isinstance(status, int) and status >= 400:
                         landed = getattr(self.browser, "last_url", None)
-                        known = isinstance(landed, str) and (absolute_link(landed, "") or "").startswith("http")
+                        known = web_parts(landed) is not None
+                        landed = without_credentials(landed) if known else None
                         return ScrapeData(metadata={
                             "url": landed if known else url,
                             "source_url": url,
@@ -1060,7 +1082,7 @@ class Scraper:
             return None
         try:
             page = await read()
-        except (httpx.HTTPError, official.OfficialSourceError) as exc:
+        except official.OfficialSourceError as exc:
             logger.warning(f"The official API for {extract_domain(landed)} gave nothing: {type(exc).__name__}")
             return None
         metadata: Dict[str, Any] = {
@@ -1109,13 +1131,13 @@ class Scraper:
         fetched, pdf = found
         if picks_elements:
             raise UnsupportedDocumentOptionError(
-                f"{fetched.url} is a PDF. actions and include_tags need a web page"
+                f"{shown(fetched.url)} is a PDF. actions and include_tags need a web page"
             )
         wanted = formats or [OutputFormat.MARKDOWN]
         unsupported = [fmt.value for fmt in wanted if fmt not in _DOCUMENT_FORMATS]
         if len(unsupported) == len(wanted):
             raise UnsupportedDocumentFormatError(
-                f"{fetched.url} is a PDF. It can be read as markdown, links or pdf, "
+                f"{shown(fetched.url)} is a PDF. It can be read as markdown, links or pdf, "
                 f"not as {', '.join(unsupported)}"
             )
         source = source_url or url

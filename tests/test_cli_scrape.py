@@ -1,5 +1,6 @@
 """Regressions for `huginn scrape` bugs found by suitebench."""
 
+import base64
 import json
 import logging
 from unittest.mock import AsyncMock, patch
@@ -111,9 +112,10 @@ def test_password_of_an_address_is_not_written():
     assert "Secret" not in result.output
 
 
-@pytest.mark.parametrize("failure", [RuntimeError("failed at https://alice:Secret@example.com/"), None])
-def test_failed_picture_leaves_the_old_one_alone(tmp_path, failure):
-    picture = tmp_path / "shot.png"
+@pytest.mark.parametrize("name", ["shot.png", "shot.PNG", "shot.jpg", "shot.JPG", "shot.JPEG"])
+@pytest.mark.parametrize("failure", [OSError("failed at https://alice:Secret@example.com/"), None])
+def test_failed_picture_leaves_the_old_one_alone(tmp_path, failure, name):
+    picture = tmp_path / name
     picture.write_bytes(b"old picture")
     scraper = AsyncMock()
     scraper.scrape.side_effect = failure
@@ -124,3 +126,12 @@ def test_failed_picture_leaves_the_old_one_alone(tmp_path, failure):
     assert result.exit_code == 1
     assert picture.read_bytes() == b"old picture"
     assert "Secret" not in result.output + result.stderr + piped.output + piped.stderr
+
+
+@pytest.mark.parametrize("name", ["shot.png", "shot.PNG"])
+def test_picture_is_not_replaced_by_its_own_metadata(tmp_path, name):
+    data = ScrapeData(screenshot=base64.b64encode(b"new picture").decode(), metadata={"status_code": 200})
+    result, _ = _invoke(["-f", "screenshot", "-o", str(tmp_path / name)], data)
+    assert result.exit_code == 0, result.output
+    assert (tmp_path / name).read_bytes() == b"new picture"
+    assert '"status_code": 200' in result.output

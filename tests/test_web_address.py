@@ -1,0 +1,168 @@
+"""Addresses are taken apart in one place, and an error never repeats a secret in one."""
+
+import logging
+
+import pytest
+from bs4 import BeautifulSoup
+
+from huginn import official, starsearch_scrape
+from huginn.page_content import absolute_link, page_base_url
+from huginn.starsearch_scrape import StarSearchEmptyPageError, StarSearchProtocolError
+from huginn.web_address import (
+    has_default_port,
+    origin,
+    own_words,
+    resolve,
+    shown,
+    web_parts,
+    without_credentials,
+)
+from tests.test_fetch_redirects_and_selectors import REQUESTED, _session, daemon  # noqa: F401
+
+SIGNED = "https://files.example/a//b@v2/report?token=Secret#Secret"
+
+
+@pytest.mark.parametrize(
+    "address",
+    ["https://a.example", "http://a.example:8080/x y", "https://[::1]:8443/", "https://bücher.example/", "http://a_b.example/"],
+)
+def test_usable_addresses(address):
+    assert web_parts(address)
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        None, 7, {}, "", "/x", "a.example", "//a.example/", "https://", "https:///x", "ftp://a.example/",
+        "javascript:alert(1)", "mailto:a@a.example", "https://bad host.example/", "https://bad%20host.example/",
+        "https://bad\u00a0host.example/", "https://a.example:port/", "https://a.example:99999/", "https://[::1",
+        "https://[a.example]/", "https://a<b.example/", "https://a.example\\x/",
+    ],
+)
+def test_unusable_addresses(address):
+    assert web_parts(address) is None
+    assert origin(address) is None
+    assert shown(address) == "an address that is not a usable web address"
+
+
+@pytest.mark.parametrize(
+    ("link", "expected"),
+    [
+        ("next", "https://a.example/files//v2/next"),
+        ("./next", "https://a.example/files//v2/next"),
+        ("../next", "https://a.example/files//next"),
+        ("../../next", "https://a.example/files/next"),
+        ("../../../../../next", "https://a.example/next"),
+        ("%2e%2e/next", "https://a.example/files//next"),
+        ("x//y/../z", "https://a.example/files//v2/x//z"),
+        ("..", "https://a.example/files//"),
+        (".", "https://a.example/files//v2/"),
+        ("/api//x", "https://a.example/api//x"),
+        ("?b=2", "https://a.example/files//v2/report?b=2"),
+        ("#part", "https://a.example/files//v2/report?a=1#part"),
+        ("//b.example//x", "https://b.example//x"),
+        ("http://b.example//x", "http://b.example//x"),
+        ("https:next", "https://a.example/files//v2/next"),
+    ],
+)
+def test_link_is_resolved_as_a_browser_does(link, expected):
+    assert resolve(link, "https://a.example/files//v2/report?a=1#top") == expected
+    assert absolute_link(link, "https://a.example/files//v2/report?a=1#top") == (expected if link != "#part" else None)
+
+
+def test_base_without_a_path():
+    assert resolve("next", "https://a.example") == "https://a.example/next"
+
+
+def test_port_belongs_to_the_scheme():
+    assert origin("https://A.example/x") == origin("https://a.example:443/y") == ("https", "a.example", 443)
+    assert origin("http://a.example:443/") != origin("https://a.example/")
+    assert has_default_port("http://a.example:80/") and not has_default_port("https://a.example:0/")
+
+
+@pytest.mark.parametrize("url", ["http://stackoverflow.com:443/questions/42", "https://pubmed.ncbi.nlm.nih.gov:80/123/",
+                                 "ftp://pubmed.ncbi.nlm.nih.gov/123/", "https://stackoverflow.com:x/questions/42"])
+def test_other_port_or_scheme_is_not_read_through_an_api(url):
+    assert official.reader_for(url) is None
+
+
+@pytest.mark.parametrize("url", ["https://stackoverflow.com:443/questions/42", "http://pubmed.ncbi.nlm.nih.gov:80/123/"])
+def test_default_port_may_be_written_out(url):
+    assert official.reader_for(url)
+
+
+@pytest.mark.parametrize(
+    ("address", "expected"),
+    [
+        ("https://alice:Secret@a.example/x@y?b=@", "https://a.example/x@y?b=@"),
+        ("//alice:Secret@a.example/report", "//a.example/report"),
+        ("https://a.example/files/a://release@v2/report", "https://a.example/files/a://release@v2/report"),
+        ("https://a.example/files/tag://release@v2/report", "https://a.example/files/tag://release@v2/report"),
+        ("https://alice:Secret@a.example/files/a://release@v2/r", "https://a.example/files/a://release@v2/r"),
+        ("https://a.example//alice@x", "https://a.example//alice@x"),
+        ("https://ali\nce:Secret@a.example/r", "https://a.example/r"),
+    ],
+)
+def test_only_the_user_name_and_password_are_taken_out(address, expected):
+    assert without_credentials(address) == expected
+
+
+def test_shown_address_has_no_secret():
+    assert shown(SIGNED) == "https://files.example/a//b@v2/report"
+    assert shown("https://alice:Secret@a.example:8443/x") == "https://a.example:8443/x"
+
+
+def test_text_of_a_library_is_not_repeated():
+    class LibraryError(Exception):
+        __module__ = "library.errors"
+
+    assert own_words(LibraryError(SIGNED)) == "library raised LibraryError"
+    assert own_words(OSError(SIGNED)) == "OSError"
+    assert own_words(RuntimeError("too busy")) == "too busy"
+    assert own_words(official.OfficialSourceError("no text")) == "no text"
+
+
+def test_base_with_an_impossible_host_is_ignored():
+    soup = BeautifulSoup('<base href="https://bad host.example/"><a href="x">X</a>', "html.parser")
+    assert page_base_url(soup, "https://a.example/") == "https://a.example/"
+    assert absolute_link("https://bad host.example/", "https://a.example/") is None
+
+
+def test_error_about_an_empty_page_has_no_secret():
+    for error in (StarSearchEmptyPageError(SIGNED, None, 200), StarSearchEmptyPageError("https://a.example/", SIGNED, 200)):
+        assert "files.example/a//b@v2/report" in str(error)
+        assert "Secret" not in str(error)
+    assert error.final_url == SIGNED  # The caller still gets the exact address.
+
+
+async def test_error_about_a_moving_page_has_no_secret(daemon):  # noqa: F811
+    def at(n):
+        return {"value": f'{{"url": "https://a.example/{n}", "status": 200}}'}
+
+    daemon(_session({}, *(reply for n in range(4) for reply in ({"html": "<p>x</p>"}, at(n)))))
+    with pytest.raises(RuntimeError, match="kept moving") as info:
+        await starsearch_scrape.scrape(SIGNED, retries=1)
+    assert "Secret" not in str(info.value)
+
+
+async def test_error_about_a_picture_has_no_secret(daemon):  # noqa: F811
+    def at(n):
+        return {"value": f'{{"url": "https://a.example/{n}", "status": 200}}'}
+
+    def page(n):
+        return {"html": "<p>x</p>", "url": f"https://a.example/{n}"}
+
+    daemon(_session({}, page(0), at(0), {"data": "UA=="}, at(1), page(1), at(1), {"data": "UA=="}, at(2), page(2), at(2)))
+    with pytest.raises(RuntimeError, match="no picture") as info:
+        await starsearch_scrape.scrape(SIGNED, formats=[starsearch_scrape.OutputFormat.SCREENSHOT], retries=1)
+    assert "Secret" not in str(info.value)
+
+
+async def test_malformed_status_is_not_repeated(daemon, caplog):  # noqa: F811
+    with pytest.raises(StarSearchProtocolError) as info:
+        starsearch_scrape._http_status(SIGNED)
+    assert "Secret" not in str(info.value)
+    daemon(_session({}, {"html": "<p>x</p>"}, {"value": f'{{"status": "{SIGNED}"}}'}))
+    with caplog.at_level(logging.WARNING):
+        await starsearch_scrape.scrape(REQUESTED, retries=1)
+    assert "HTTP status" in caplog.text and "Secret" not in caplog.text

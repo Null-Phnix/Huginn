@@ -68,7 +68,7 @@ class TestReadPdf:
         assert (await read_pdf(document.tobytes(), "https://x.example/r.pdf")).links == ["https://a.example/"]
 
     async def test_link_with_a_password_is_left_out(self, reader):
-        answer = {"title": "", "pages": ["x"], "links": ["https://alice:Secret@a.example/", "https://", "https://b.example/"]}
+        answer = {"title": "", "pages": ["x"], "links": ["https://alice:Secret@a.example/", "https://", "https://bad host.example/", "https://b.example/"]}
         reader(f"import json, sys; json.dump({answer!r}, sys.stdout)")
         assert (await read_pdf(b"", "u")).links == ["https://b.example/"]
 
@@ -157,6 +157,18 @@ class TestReaderProcess:
         with pytest.raises(DocumentError, match="another shape|no text"):
             await read_pdf(b"", "u")
 
+    async def test_waiting_for_a_reader_counts_toward_the_time_limit(self, reader, monkeypatch):
+        monkeypatch.setattr(documents, "MAX_READERS", 1)
+        reader("import time; time.sleep(60)")
+        busy = asyncio.create_task(read_pdf(b"", "u", timeout=60))
+        while not documents._readers().borrowed_tokens:
+            await asyncio.sleep(0.01)
+        with pytest.raises(DocumentError, match="No PDF reader was free"):
+            await asyncio.wait_for(read_pdf(b"", "u", timeout=0.2), 20)
+        busy.cancel()
+        await asyncio.gather(busy, return_exceptions=True)
+        assert documents._readers().borrowed_tokens == 0
+
     async def test_file_that_stops_the_reader_is_reported(self, reader):
         reader("import os; os.abort()")
         with pytest.raises(DocumentError, match="stopped"):
@@ -230,6 +242,12 @@ async def site():
     async def to_login(request):
         raise web.HTTPFound(f"http://alice:Secret@{request.host}/r.pdf")
 
+    async def to_next(_):
+        raise web.HTTPFound("next.pdf")
+
+    async def to_signed(_):
+        raise web.HTTPFound("/r.pdf?token=Secret")
+
     async def unchanged(_):
         return web.Response(status=304)
 
@@ -244,6 +262,8 @@ async def site():
     app.add_routes([web.get("/down", down), web.get("/304", unchanged)])
     app.add_routes([web.get("/to-down", to_down), web.get("/to-nowhere", to_nowhere)])
     app.add_routes([web.get("/part", part), web.get("/to-login", to_login)])
+    app.add_routes([web.get("/files//v2/old.pdf", to_next), web.get("/files//v2/next.pdf", pdf)])
+    app.add_routes([web.get("/signed", to_signed)])
     runner = web.AppRunner(app)
     await runner.setup()
     server = web.TCPSite(runner, "127.0.0.1", 0)
@@ -257,6 +277,18 @@ class TestFetch:
         fetched, pdf = await fetch_pdf(f"{site}/go", allow_private=True)
         assert fetched.url == f"{site}/r.pdf"
         assert "Alpha" in pdf.markdown
+
+    async def test_redirect_keeps_the_empty_part_of_a_path(self, site):
+        """The site has no page without it, so the second request shows which one was asked for."""
+        fetched, _ = await fetch_pdf(f"{site}/files//v2/old.pdf", allow_private=True)
+        assert fetched.url == f"{site}/files//v2/next.pdf"
+
+    async def test_failed_download_repeats_neither_the_query_nor_the_library(self, monkeypatch):
+        failed = AsyncMock(side_effect=OSError("https://a.example/?token=Secret"))
+        monkeypatch.setattr(documents, "_follow", failed)
+        with pytest.raises(DocumentFetchError, match="https://a.example/r.pdf: OSError") as info:
+            await fetch_file("https://a.example/r.pdf?token=Secret")
+        assert "Secret" not in str(info.value)
 
     async def test_other_content_is_not_a_pdf(self, site):
         assert await fetch_pdf(f"{site}/page", allow_private=True) is None
@@ -482,6 +514,13 @@ class TestScraper:
         with pytest.raises(RuntimeError, match="broken"):
             await scrape(f"{site}/page")
         scrape.browser.new_context.assert_not_called()
+
+    @pytest.mark.parametrize("options", [{"include_tags": ["main"]}, {"formats": [OutputFormat.HTML]}])
+    async def test_secret_of_a_redirect_is_not_in_the_error(self, scrape, site, monkeypatch, options):
+        monkeypatch.setattr(scraper_module, "looks_like_pdf_url", lambda url: True)
+        with pytest.raises(DocumentError, match="/r.pdf is a PDF") as info:
+            await scrape(f"{site}/signed", **options)
+        assert "Secret" not in str(info.value)
 
     async def test_log_of_a_failed_download_names_only_the_host(self, scrape, site, monkeypatch, caplog):
         url = f"{site}/r.pdf?token=Secret"

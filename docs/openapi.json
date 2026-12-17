@@ -4600,14 +4600,8 @@
       "CircuitResetRequest": {
         "properties": {
           "domain": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
+            "type": "string",
+            "minLength": 1,
             "title": "Domain",
             "description": "Host to reset, e.g. www.example.com. Omit to reset every domain."
           }
@@ -4935,7 +4929,8 @@
                   "additionalProperties": true,
                   "type": "object"
                 },
-                "type": "array"
+                "type": "array",
+                "maxItems": 3
               },
               {
                 "type": "null"
@@ -5001,7 +4996,8 @@
                   "additionalProperties": true,
                   "type": "object"
                 },
-                "type": "array"
+                "type": "array",
+                "maxItems": 3
               },
               {
                 "type": "null"
@@ -7228,7 +7224,7 @@
               }
             ],
             "title": "Tbs",
-            "description": "Time range: day, week, month, year, their Google forms such as qdr:w, or 2026-01-01..2026-01-31. metadata.ignored_filters says when the engine cannot keep to it."
+            "description": "Time range: day, week, month, year, their Google forms such as qdr:w, or 2026-01-01..2026-01-31. metadata.ignored_filters says when the engine cannot keep to it. When an automatic search finds nothing, that list is empty and each of metadata.attempts has its own."
           },
           "country": {
             "anyOf": [

@@ -12,9 +12,11 @@ from ..models import (
     ScrapeResponse,
     SearchOptions,
     SearchRequest,
+    SkippedSource,
 )
 from ..state import limiter
 from ..utils import get_proxy_provider
+from ..web_address import web_parts, without_credentials
 from .scrape import _do_scrape
 from .search import _do_search
 
@@ -39,6 +41,7 @@ def create_evidence_router(config: HuginnConfig, verify_api_key) -> APIRouter:
         replaced, so ``max_sources`` applies to a search only.
         No model is used, so the text is always quoted from the page.
         """
+        broken: list[SkippedSource] = []  # Results of the search that nobody can open.
         if req.urls is not None:
             wanted = len(req.urls)
             searched = None
@@ -55,8 +58,20 @@ def create_evidence_router(config: HuginnConfig, verify_api_key) -> APIRouter:
                 )
             )
             results = [item.metadata or {} for item in found.data or []]
-            candidates = [Candidate(r["url"], r.get("title", "")) for r in results if r.get("url")]
+            candidates = [
+                Candidate(r["url"], r["title"] if isinstance(r.get("title"), str) else "")
+                for r in results
+                if web_parts(r.get("url"))
+            ]
             error, code = "No search engine gave results that fit the question", "no_fitting_results"
+            unusable = bool(results) and not candidates
+            broken = [
+                SkippedSource(url=without_credentials(r["url"]), reason="It is not a usable web address")
+                for r in results
+                if isinstance(r.get("url"), str) and not web_parts(r["url"])
+            ]
+            if unusable:
+                error, code = "The search gave only results without a usable address", "search_failed"
             if not found.success:
                 error, code = found.error or "The search failed", found.error_code
             # Passages from pages about something else would read like evidence.
@@ -73,12 +88,12 @@ def create_evidence_router(config: HuginnConfig, verify_api_key) -> APIRouter:
                         error += f". {exc}"
                     except official.OfficialSourceError as exc:
                         error += f". {exc}"
-                        code = code if not found.success else "official_sources_unavailable"
+                        code = code if unusable or not found.success else "official_sources_unavailable"
                 else:
                     error += ". The official sources are not searched when a proxy is set"
             if not candidates:
                 return EvidenceResponse(
-                    success=False, query=req.query, error=error, error_code=code, searched=searched
+                    success=False, query=req.query, skipped=broken, error=error, error_code=code, searched=searched
                 )
             candidates = spread_over_sites(candidates)
 
@@ -93,6 +108,7 @@ def create_evidence_router(config: HuginnConfig, verify_api_key) -> APIRouter:
             return await _do_scrape(request, page, config)
 
         sources, skipped = await gather(candidates, fetch, wanted, distinct=req.urls is None)
+        skipped = broken + skipped
         if not sources:
             return EvidenceResponse(
                 success=False,

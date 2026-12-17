@@ -546,3 +546,49 @@ async def test_refusal_names_the_page_it_came_from(daemon):
     with pytest.raises(StarSearchEmptyPageError) as info:
         await starsearch_scrape.scrape(REQUESTED, retries=3)
     assert info.value.final_url == LANDED
+
+
+def _state(**fields):
+    return {"value": json.dumps({"type": "text/html", "url": REQUESTED, "status": 200, **fields})}
+
+
+@pytest.mark.parametrize("wrong", [{"type": ["x"]}, {"url": {"not": "text"}}])
+async def test_refusal_counts_when_the_fields_beside_it_are_malformed(daemon, wrong):
+    daemon(_session({}, {"html": ""}, _state(status=429, **wrong), {"nothing": "readable"}))
+    with pytest.raises(StarSearchEmptyPageError) as info:
+        await starsearch_scrape.scrape(REQUESTED, retries=3)
+    assert info.value.status == 429
+
+
+async def test_address_counts_when_the_status_beside_it_is_malformed(daemon):
+    daemon(_session({"url": REQUESTED}, *[{"html": "<main>x</main>"}, _state(url=LANDED, status="no")] * 2))
+    data = await starsearch_scrape.scrape(REQUESTED, retries=1)
+    assert (data.metadata["url"], data.metadata["status_code_reported"]) == (LANDED, False)
+
+
+@pytest.mark.parametrize("address", [{}, [], 0, False])
+async def test_address_of_the_html_that_is_not_text_is_an_error(daemon, address):
+    daemon(_session({"url": REQUESTED, "status": 200}, {"html": "<main>x</main>", "url": address}, {}))
+    with pytest.raises(StarSearchProtocolError, match="get_content returned an address"):
+        await starsearch_scrape.scrape(REQUESTED, retries=1)
+
+
+@pytest.mark.parametrize("now", [{"status": 429}, {"type": "application/pdf"}])
+async def test_page_that_loads_again_before_the_picture_is_read_again(daemon, now):
+    """The address is the same, so only the status or the type tells that it is another answer."""
+    def read(html, **fields):
+        return {"html": f"<main>{html}</main>", "url": REQUESTED}, _state(**fields)
+
+    daemon(_session({}, *read("article"), {"data": "b2xk"}, _state(**now), *read("slow down", **now), {"data": "bmV3"}, _state(**now)))
+    navigation = {}
+    html, picture, _ = await starsearch_scrape._fetch_page("127.0.0.1:1", REQUESTED, screenshot=True, navigation=navigation)
+    assert ("slow down" in html, picture) == (True, "bmV3")
+    assert navigation["status"] == now.get("status", 200)
+    assert navigation.get("refused", False) is ("status" in now)
+
+
+@pytest.mark.parametrize("address", ["https://bad host.example/", "mailto:a@a.example", "ftp://a.example/"])
+async def test_landing_address_must_be_one_of_the_web(daemon, address):
+    daemon(_session({"url": address}, {"html": "<main>x</main>", "url": address}, _state(url=address)))
+    data = await starsearch_scrape.scrape(REQUESTED, retries=1)
+    assert (data.metadata["url"], data.metadata["url_reported"]) == (REQUESTED, False)

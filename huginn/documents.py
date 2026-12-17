@@ -12,13 +12,14 @@ import json
 import re
 import socket
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
-from urllib.parse import unquote, urljoin, urlparse
+from urllib.parse import unquote, urlparse
 
 import aiohttp
-from anyio import CapacityLimiter
+from anyio import CapacityLimiter, fail_after
 from anyio.lowlevel import RunVar
 
 from .page_content import absolute_link
@@ -28,6 +29,7 @@ from .security import (
     refuse_credentials,
     resolve_public_url_target,
 )
+from .web_address import own_words, resolve, shown
 
 PDF_CONTENT_TYPE = "application/pdf"
 MAX_DOCUMENT_BYTES = 50 * 1024 * 1024
@@ -53,11 +55,13 @@ class DocumentFetchError(DocumentError):
     """The file did not arrive, so nothing is known about what the address holds.
 
     *status* is the HTTP status when the host answered, and not with a file.
+    *url* is the address that gave it, after redirects.
     """
 
-    def __init__(self, message: str, status: Optional[int] = None):
+    def __init__(self, message: str, status: Optional[int] = None, url: Optional[str] = None):
         super().__init__(message)
         self.status = status
+        self.url = url
 
 
 class UnsupportedDocumentFormatError(DocumentError):
@@ -116,7 +120,7 @@ async def fetch_file(
     try:
         return await asyncio.wait_for(_follow(url, allow_private, max_bytes), timeout)
     except (aiohttp.ClientError, OSError, asyncio.TimeoutError, UnresolvedHostnameError) as exc:
-        raise DocumentFetchError(f"Could not download {url}: {type(exc).__name__}: {exc}") from exc
+        raise DocumentFetchError(f"Could not download {shown(url)}: {own_words(exc)}") from exc
 
 
 async def _follow(url: str, allow_private: bool, max_bytes: int) -> FetchedFile:
@@ -130,7 +134,7 @@ async def _follow(url: str, allow_private: bool, max_bytes: int) -> FetchedFile:
             async with client.get(url, headers=_HEADERS, allow_redirects=False) as response:
                 location = response.headers.get("Location")
                 if response.status in _REDIRECT_STATUSES and location:
-                    url = urljoin(url, location)
+                    url = resolve(location, url)
                     continue
                 if not _is_whole_file(response.status):
                     # The status says enough. Reading on could only hide it.
@@ -155,8 +159,18 @@ def _readers() -> CapacityLimiter:
 
 
 async def _run_reader(body: bytes, timeout: float) -> dict[str, Any]:
-    """Give the file to pdf_reader.py and return its answer. Stops it at the time limit."""
-    async with _readers():
+    """Give the file to pdf_reader.py and return its answer.
+
+    Waiting for a free reader counts toward the time limit too.
+    """
+    readers = _readers()
+    started = time.monotonic()
+    try:
+        with fail_after(timeout):
+            await readers.acquire()
+    except TimeoutError as exc:
+        raise DocumentError(f"No PDF reader was free within {timeout:.0f} seconds") from exc
+    try:
         process = await asyncio.create_subprocess_exec(
             sys.executable,
             str(_READER),
@@ -165,7 +179,7 @@ async def _run_reader(body: bytes, timeout: float) -> dict[str, Any]:
             stderr=asyncio.subprocess.DEVNULL,
         )
         try:
-            answer, _ = await asyncio.wait_for(process.communicate(body), timeout)
+            answer, _ = await asyncio.wait_for(process.communicate(body), timeout - (time.monotonic() - started))
         except asyncio.TimeoutError as exc:
             raise DocumentError(f"PDF could not be read in {timeout:.0f} seconds") from exc
         finally:
@@ -173,6 +187,8 @@ async def _run_reader(body: bytes, timeout: float) -> dict[str, Any]:
                 process.kill()
                 # wait() alone can hang: it needs the pipe to end, and nobody reads it now.
                 await process.communicate()
+    finally:
+        readers.release()
     if process.returncode:
         raise DocumentError("The PDF reader stopped while it read this file")
     try:
@@ -224,7 +240,9 @@ async def fetch_pdf(
     """
     fetched = await fetch_file(url, timeout=timeout, allow_private=allow_private)
     if not _is_whole_file(fetched.status):
-        raise DocumentFetchError(f"Could not download {fetched.url}: HTTP {fetched.status}", fetched.status)
+        raise DocumentFetchError(
+            f"Could not download {shown(fetched.url)}: HTTP {fetched.status}", fetched.status, fetched.url
+        )
     if not fetched.is_pdf:
         return None
     return fetched, await read_pdf(fetched.body, fetched.url, timeout=timeout)

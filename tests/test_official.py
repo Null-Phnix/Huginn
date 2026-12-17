@@ -35,7 +35,7 @@ def api(monkeypatch):
                 if isinstance(answer, Exception):
                     raise answer
                 return reply(answer)
-        raise httpx.ConnectError("no answer set")
+        raise official.OfficialSourceError("no answer set")
 
     monkeypatch.setattr(official, "_get", get)
     monkeypatch.setattr(official, "_NCBI_PAUSE", 0)
@@ -54,7 +54,7 @@ def stack(answer_count=1, given=1):
 
 NOTHING_FOUND = {
     "wikipedia": {"pages": []},
-    "esearch": {"esearchresult": {"idlist": []}},
+    "esearch": {"esearchresult": {"idlist": [], "count": "0"}},
     "search/excerpts": {"items": []},
 }
 
@@ -121,9 +121,9 @@ class TestStackExchange:
         page = await official.reader_for("https://unix.stackexchange.com/questions/42")()
         assert "https://unix.stackexchange.com/a/1" in page.markdown
 
-    async def test_only_true_means_accepted(self, api):
+    async def test_answer_that_was_not_accepted_does_not_say_so(self, api):
         api.update(stack())
-        api["/answers"]["items"][0]["is_accepted"] = "false"
+        api["/answers"]["items"][0]["is_accepted"] = False
         assert "accepted" not in (await official.reader_for(QUESTION)()).markdown
 
     async def test_headings_alone_are_no_page(self, api):
@@ -145,7 +145,7 @@ class TestStackExchange:
     async def test_text_of_another_question_is_an_error(self, api, part, number):
         api.update(stack())
         api[part]["items"][0]["question_id"] = number
-        with pytest.raises(official.OfficialSourceError, match="another question"):
+        with pytest.raises(official.OfficialSourceError, match="another question|no usable question_id"):
             await official.reader_for(QUESTION)()
 
     async def test_unknown_question_is_an_error(self, api):
@@ -164,8 +164,8 @@ class TestStackExchange:
 
     async def test_refusal_for_too_many_requests_starts_a_pause(self, api):
         refused = httpx.Response(400, json={"error_name": "throttle_violation"}, request=httpx.Request("GET", "https://a"))
-        api["/questions/42"] = httpx.HTTPStatusError("400", request=refused.request, response=refused)
-        with pytest.raises(httpx.HTTPStatusError):
+        api["/questions/42"] = official._RefusedError(refused)
+        with pytest.raises(official._RefusedError):
             await official._get_stack("questions/42", {})
         with pytest.raises(official.OfficialSourceError, match="pause"):
             await official._get_stack("questions/42", {})
@@ -183,7 +183,7 @@ class TestStackExchange:
             await answers[turn].wait()
             headers = {"Retry-After": waits[turn]} if waits[turn] else {}
             request = httpx.Request("GET", url)
-            raise httpx.HTTPStatusError("429", request=request, response=httpx.Response(429, headers=headers, request=request))
+            raise official._RefusedError(httpx.Response(429, headers=headers, request=request))
 
         monkeypatch.setattr(official, "_get", get)
         asking = [asyncio.create_task(official._get_stack("questions/42", {})) for _ in waits]
@@ -191,7 +191,7 @@ class TestStackExchange:
         assert len(sent) == 2
         for answer, task in zip(answers, asking):
             answer.set()
-            with pytest.raises(httpx.HTTPStatusError):
+            with pytest.raises(official._RefusedError):
                 await task
         assert 1190 < official._stack_quiet_until - began < 1210
 
@@ -204,8 +204,8 @@ class TestStackExchange:
         request = httpx.Request("GET", "https://a")
         body = {"error_name": "bad_parameter", "error_message": "not a throttle_violation"}
         refused = httpx.Response(400, json=body, request=request)
-        api["/questions/42"] = httpx.HTTPStatusError("400", request=request, response=refused)
-        with pytest.raises(httpx.HTTPStatusError):
+        api["/questions/42"] = official._RefusedError(refused)
+        with pytest.raises(official._RefusedError):
             await official._get_stack("questions/42", {})
         assert official._stack_quiet_until == 0.0
 
@@ -276,20 +276,20 @@ class TestLibraryOfMedicine:
             {"esearch": {"esearchresult": {"ERROR": "Search Backend failed"}}},
             {"esearch": {"esearchresult": {"ERROR": "Search Backend failed", "idlist": []}}},
             {"esearch": {"esearchresult": {}}},
-            {"esearch": {"esearchresult": {"idlist": ["", "x"]}}},
-            {"esearch": {"esearchresult": {"idlist": ["1"]}}, "esummary": {"result": {"1": {"uid": "2", "title": "Dogs"}}}},
+            {"esearch": {"esearchresult": {"idlist": ["", "x"], "count": "2"}}},
+            {"esearch": {"esearchresult": {"idlist": ["1"], "count": "1"}}, "esummary": {"result": {"1": {"uid": "2", "title": "Dogs"}}}},
             {"esearch": {"error": "API rate limit exceeded"}},
-            {"esearch": {"esearchresult": {"idlist": ["1"]}}, "esummary": {"result": {}}},
-            {"esearch": {"esearchresult": {"idlist": ["1"]}}, "esummary": {"result": {"1": {"error": "gone"}}}},
+            {"esearch": {"esearchresult": {"idlist": ["1"], "count": "1"}}, "esummary": {"result": {}}},
+            {"esearch": {"esearchresult": {"idlist": ["1"], "count": "1"}}, "esummary": {"result": {"1": {"error": "gone"}}}},
         ],
     )
     async def test_failed_search_is_not_an_empty_one(self, api, broken):
         api.update(broken)
-        with pytest.raises((official.OfficialSourceError, KeyError)):
+        with pytest.raises(official.OfficialSourceError):
             await official._search_pubmed("cats purr", 5)
 
     async def test_records_that_are_missing_do_not_lose_the_others(self, api):
-        api["esearch"] = {"esearchresult": {"idlist": ["1", "2"]}}
+        api["esearch"] = {"esearchresult": {"idlist": ["1", "2"], "count": "2"}}
         api["esummary"] = {"result": {"2": {"title": "Cats purr"}}}
         assert [hit.title for hit in await official._search_pubmed("cats purr", 5)] == ["Cats purr"]
 
@@ -322,7 +322,7 @@ class TestSearch:
     async def test_something_else_than_a_list_is_a_failure(self, api, source, empty):
         api[source] = {
             "wikipedia": {"pages": empty},
-            "esearch": {"esearchresult": {"idlist": empty}},
+            "esearch": {"esearchresult": {"idlist": empty, "count": "0"}},
             "search/excerpts": {"items": empty},
         }[source]
         with pytest.raises(official.OfficialSourceError, match="Every official source failed"):
@@ -475,7 +475,71 @@ async def test_part_of_an_answer_is_no_answer(monkeypatch):
         await official._get("https://api.example/")
 
 
-async def test_wikipedia_result_without_a_page_is_left_out(api):
-    api.update(NOTHING_FOUND)
-    api["wikipedia"] = {"pages": [{"key": "", "title": "cats purr", "excerpt": "", "description": None}]}
-    assert await official.search("cats purr") == []
+PAGE_OF_WIKIPEDIA = {"key": "Cat", "title": "cats purr", "excerpt": "", "description": None}
+
+
+@pytest.mark.parametrize(
+    "wrong",
+    [{"key": None}, {"key": ""}, {"key": 0}, {"key": False}, {"title": ["cats purr"]}, {"excerpt": 7},
+     {"description": {"topic": "strawberry"}}, {"description": 0}],
+)
+async def test_malformed_wikipedia_page_is_a_failure_and_no_empty_list(api, wrong):
+    api["wikipedia"] = {"pages": [{**PAGE_OF_WIKIPEDIA, **wrong}]}
+    with pytest.raises(official.OfficialSourceError, match="Every official source failed"):
+        await official.search("strawberry cats purr")
+
+
+@pytest.mark.parametrize("count", ["3", None, 0, "many"])
+async def test_pubmed_that_counts_records_and_gives_none_is_a_failure(api, count):
+    api["esearch"] = {"esearchresult": {"idlist": [], "count": count}}
+    with pytest.raises(official.OfficialSourceError, match="Every official source failed"):
+        await official.search("cats purr")
+
+
+@pytest.mark.parametrize(
+    ("part", "wrong"),
+    [("/questions/42", {"title": ["x"]}), ("/questions/42", {"answer_count": "1"}), ("/questions/42", {"body": 7}),
+     ("/answers", {"score": None}), ("/answers", {"score": ["7"]}), ("/answers", {"is_accepted": "no"})],
+)
+async def test_malformed_question_is_a_failure(api, part, wrong):
+    answers = stack()
+    answers[part]["items"][0].update(wrong)
+    api.update(answers)
+    with pytest.raises(official.OfficialSourceError):
+        await official.reader_for(QUESTION)()
+
+
+def test_every_block_ends_a_word():
+    assert official._plain("<dl><dt>data</dt><dd>base</dd></dl>") == "data base"
+    assert official._plain("<section>data</section><figure>base</figure>") == "data base"
+    assert official._plain("<EM>data</EM><span class='x'>base</span><!-- no > text -->") == "database"
+
+
+@pytest.mark.parametrize("status", [302, 404])
+async def test_address_of_a_redirect_is_not_in_the_error(monkeypatch, status):
+    headers = {"Location": "https://login.example/?token=Secret"}
+    transport = httpx.MockTransport(lambda request: httpx.Response(status, headers=headers))
+    real = httpx.AsyncClient
+    monkeypatch.setattr(official.httpx, "AsyncClient", lambda **options: real(**{**options, "transport": transport}))
+    monkeypatch.setattr(official, "_NCBI_PAUSE", 0)
+    with pytest.raises(official.OfficialSourceError, match=str(status)) as info:
+        await official.reader_for("https://pubmed.ncbi.nlm.nih.gov/123/")()
+    assert "Secret" not in str(info.value)
+
+
+async def test_text_of_a_failed_answer_is_not_in_the_error(api):
+    api["efetch"] = KeyError("https://a.example/?token=Secret")
+    with pytest.raises(official.OfficialSourceError, match="another shape") as info:
+        await official.reader_for("https://pubmed.ncbi.nlm.nih.gov/123/")()
+    assert "Secret" not in str(info.value)
+
+
+async def test_api_that_cannot_be_reached_is_a_failed_source(monkeypatch):
+    def unreachable(request):
+        raise httpx.ConnectError("no route to https://a.example/?token=Secret")
+
+    real = httpx.AsyncClient
+    transport = httpx.MockTransport(unreachable)
+    monkeypatch.setattr(official.httpx, "AsyncClient", lambda **options: real(**{**options, "transport": transport}))
+    with pytest.raises(official.OfficialSourceError, match="could not be reached: ConnectError"):
+        await official._get("https://api.example/")

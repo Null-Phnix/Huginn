@@ -29,7 +29,6 @@ from .config import read_secret_file
 from .documents import PDF_CONTENT_TYPE
 from .models import OutputFormat, ScrapeData
 from .page_content import (
-    absolute_link,
     absolute_links,
     bot_wall,
     has_elements,
@@ -39,7 +38,7 @@ from .page_content import (
     unwrap_layout_tables,
 )
 from .proxy import ProxyEndpoint
-from .security import hide_credentials
+from .web_address import resolve, shown, web_parts, without_credentials
 
 logger = logging.getLogger(__name__)
 
@@ -96,8 +95,10 @@ def _http_status(value: Any) -> Optional[int]:
     """
     if value is None:
         return None
-    if not isinstance(value, int) or not 100 <= value <= 999:
-        raise StarSearchProtocolError(f"StarSearch reported an invalid HTTP status: {value!r}")
+    if type(value) is not int or not 100 <= value <= 999:
+        raise StarSearchProtocolError(
+            f"StarSearch reported an invalid HTTP status ({type(value).__name__}). It must be 100 to 999"
+        )
     return value
 
 
@@ -117,8 +118,15 @@ def _page_content(response: dict) -> tuple[str, Optional[str]]:
         return result, None
     if not isinstance(result, dict) or not isinstance(result.get("html"), str):
         raise StarSearchProtocolError("StarSearch get_content returned no HTML")
-    url = result.get("url")
-    return result["html"], _web_address(url)
+    return result["html"], _reported_address(result, "get_content")
+
+
+def _reported_address(result: dict[str, Any], command: str) -> Optional[str]:
+    """Where a reply says the browser is. None when it does not say, as older daemons do not."""
+    value = result.get("url")
+    if value is not None and not isinstance(value, str):
+        raise StarSearchProtocolError(f"StarSearch {command} returned an address that is not text")
+    return _web_address(value)
 
 
 @dataclass(frozen=True)
@@ -134,8 +142,8 @@ class _DocumentState:
 def _document_state(response: dict) -> _DocumentState:
     """Read the reply to _DOCUMENT_STATE_SCRIPT.
 
-    The page can be read without it, so a malformed answer is logged and
-    counts as unknown.
+    The page can be read without it, so a malformed field is logged and counts
+    as unknown. The other fields still count: a refusal must not get lost.
     """
     result = response.get("result")
     value = result.get("value") if isinstance(result, dict) else None
@@ -143,20 +151,33 @@ def _document_state(response: dict) -> _DocumentState:
         return _DocumentState()
     try:
         state = json.loads(value)
-        content_type, url = state.get("type"), state.get("url")
-        if not all(field is None or isinstance(field, str) for field in (content_type, url)):
-            raise TypeError("type and url must be text")
-        return _DocumentState(content_type, _web_address(url), _http_status(state.get("status")))
-    except (TypeError, ValueError, AttributeError, StarSearchProtocolError) as exc:
-        logger.warning("StarSearch gave a malformed document state: %s", exc)
+    except (TypeError, ValueError):
+        state = None
+    if not isinstance(state, dict):
+        logger.warning("StarSearch gave a document state that is no record")
         return _DocumentState()
+    content_type, url = state.get("type"), state.get("url")
+    for name, field in (("type", content_type), ("url", url)):
+        if field is not None and not isinstance(field, str):
+            logger.warning("StarSearch gave a document state with a malformed %s", name)
+    try:
+        status = _http_status(state.get("status"))
+    except StarSearchProtocolError as exc:
+        logger.warning("%s", exc)
+        status = None
+    return _DocumentState(content_type if isinstance(content_type, str) else None, _web_address(url), status)
 
 
 def _web_address(value: Any) -> Optional[str]:
     """A reported address when it is one of the web, without a password. None for about:blank."""
-    if not isinstance(value, str):
-        return None
-    return absolute_link(hide_credentials(value), "")
+    address = without_credentials(value) if isinstance(value, str) else None
+    return address if web_parts(address) else None
+
+
+def _same_answer(one: _DocumentState, other: _DocumentState) -> bool:
+    """False when a page reloaded into another answer, such as a refusal, at one address."""
+    pairs = ((one.status, other.status), (one.content_type, other.content_type))
+    return all(a is None or b is None or a == b for a, b in pairs)
 
 
 def _needs_another_look(html: str) -> bool:
@@ -182,9 +203,9 @@ class StarSearchEmptyPageError(RuntimeError):
         self.url = url
         self.final_url = final_url or url
         self.status = status
-        where = f"loaded {self.final_url}" if final_url else f"opened {url} and did not say where it ended"
+        where = f"loaded {shown(final_url)}" if final_url else f"opened {shown(url)} and did not say where it ended"
         if self.final_url != url:
-            where += f" (redirected from {url})"
+            where += f" (redirected from {shown(url)})"
         if status is not None:
             where += f", HTTP {status}"
         super().__init__(f"StarSearch {where}, but the page had no content to read")
@@ -514,12 +535,11 @@ async def _fetch_page(
         nav_result = _result_object(nav, "navigate")
         # The refusal first: a fault in the rest of the reply must not hide it.
         navigated_status = _http_status(nav_result.get("status"))
-        reported = nav_result.get("url") or None
-        navigated_url = _web_address(reported)
         if navigation is not None and navigated_status == 429:
-            navigation.update(refused=True, refused_at=navigated_url)
-        if reported is not None and not isinstance(reported, str):
-            raise StarSearchProtocolError("StarSearch navigate returned an address that is not text")
+            navigation.update(refused=True)
+        navigated_url = _reported_address(nav_result, "navigate")
+        if navigation is not None and navigated_status == 429:
+            navigation.update(refused_at=navigated_url)
 
         if wait_for is not None:
             if isinstance(wait_for, (int, float)):
@@ -572,7 +592,7 @@ async def _fetch_page(
                 if state.url == on or (state.url is None and not moved):
                     return html, None, state
                 on, moved = state.url or on, True
-            raise RuntimeError(f"{url} kept moving to another page, so nobody knows which one was read")
+            raise RuntimeError(f"{shown(url)} kept moving to another page, so nobody knows which one was read")
 
         async def read_settled_document() -> tuple[str, Optional[str], _DocumentState, bool]:
             """The document, and whether a visitor still sees nothing after a few looks."""
@@ -596,14 +616,15 @@ async def _fetch_page(
                 captured = _result_object(shot, "screenshot").get("data")
                 if not isinstance(captured, str) or not captured:
                     raise StarSearchProtocolError("StarSearch screenshot returned no picture")
-                shown, read = (await read_state()).url, content_url or state.url or navigated_url
+                after, read = await read_state(), content_url or state.url or navigated_url
                 # A move seen before the picture counts, whatever the address is now.
-                if not state.moved and (shown is None or read is None or shown == read):
+                stayed = not state.moved and (after.url is None or read is None or after.url == read)
+                if stayed and _same_answer(state, after):
                     break
-                # The browser moved on, so this is a picture of another page.
+                # The browser moved on or loaded again, so this is a picture of another page.
                 html, content_url, state, blank = await read_settled_document()
             else:
-                raise RuntimeError(f"{url} kept moving to another page, so no picture fits its text")
+                raise RuntimeError(f"{shown(url)} kept changing, so no picture fits its text")
         if navigation is not None:
             final_url = content_url or state.url or navigated_url
             # A page can move on after navigate answered. A status goes only
@@ -889,7 +910,7 @@ def _normalize_result_url(
     search engine or executes a ``javascript:``/``data:`` URL.
     """
     try:
-        candidate = urllib.parse.urljoin(base_url, (href or "").strip())
+        candidate = resolve((href or "").strip(), base_url)
     except ValueError:
         return ""  # One broken address must not cost the other results.
     if decode_bing:
@@ -898,17 +919,17 @@ def _normalize_result_url(
         candidate = _decode_ddg_url(candidate)
         if not candidate:
             return ""
-    parsed = urllib.parse.urlparse(candidate)
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+    parsed = web_parts(candidate)
+    if parsed is None:
         return ""
-    hostname = parsed.hostname.lower()
+    hostname = (parsed.hostname or "").lower()
     is_bing_host = hostname == "bing.com" or hostname.endswith(".bing.com")
     if decode_bing and is_bing_host and parsed.path == "/ck/a":
         # A malformed/unknown wrapper is not the requested destination. Do not
         # expose it as if it were a usable search result.
         return ""
     # Fragments are presentation-only and create duplicate API results.
-    return urllib.parse.urlunparse(parsed._replace(fragment=""))
+    return urllib.parse.urlunsplit(parsed._replace(fragment=""))
 
 
 def _parse_bing_serp(html: str, limit: int) -> List[Dict[str, str]]:

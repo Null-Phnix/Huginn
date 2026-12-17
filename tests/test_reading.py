@@ -8,7 +8,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from pydantic import ValidationError
 
-from huginn import cache
+from huginn import cache, reading
 from huginn.api import create_app
 from huginn.config import HuginnConfig
 from huginn.models import ScrapeData, ScrapeRequest
@@ -373,3 +373,43 @@ async def test_long_error_page_is_cut_as_asked(monkeypatch):
         answer = (await client.post("/v1/probe", json=body)).json()
     assert (answer["success"], answer["error_code"]) == (False, "not_found")
     assert 0 < len(answer["data"]["markdown"]) <= 500
+
+
+@pytest.mark.parametrize(("page", "size"), [("a strawberry", 10), ("a strawberry next", 12)])
+def test_word_that_fits_the_budget_is_not_cut(page, size):
+    assert read_relevant(page, "strawberry", size)[0].strip().endswith("strawberry")
+    assert read_part(page, 2, size)[0].startswith("strawberry")
+
+
+@pytest.mark.parametrize("question", ["berry", "straw", "rry"])
+def test_piece_of_a_cut_word_is_no_match(question):
+    for size in (5, 7):
+        assert read_relevant("a strawberry", question, size)[0] == ""
+
+
+def test_whole_word_wins_over_the_same_piece_of_another():
+    page = "strawberry and a berry"
+    text, info = read_relevant(page, "berry", 5)
+    assert (text, info["passages"][0]["start_char"]) == ("berry", page.rindex("berry"))
+    assert read_relevant("x" * 900 + "needle", "needle", 900)[0] == ""
+
+
+def test_part_may_end_right_after_a_word():
+    assert read_part("a strawberry next", 0, 12)[0] == "a strawberry"
+
+
+def test_small_budget_does_not_cut_the_whole_page(monkeypatch):
+    scored = []
+    real = reading._scores
+
+    def scores(passages, markdown, query):
+        scored.append(len(passages))
+        return real(passages, markdown, query)
+
+    monkeypatch.setattr(reading, "_scores", scores)
+    page = "a b c d e " * 20_000 + "needle " + "a b c d e " * 20_000
+    text, info = read_relevant(page, "needle", 7)
+    assert text.strip() == "needle"
+    place = info["passages"][0]
+    assert page[place["start_char"] : place["end_char"]] == text
+    assert max(scored) < len(page) / 400

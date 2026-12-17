@@ -509,6 +509,9 @@ GOOD_PAGE = (
 )
 
 
+JAPANESE = [{"title": "東京タワーの観光ガイド", "link": "https://tokyo.example/", "snippet": "展望台の案内"}]
+
+
 class TestResultsFit:
     @pytest.mark.parametrize(
         ("query", "results", "share"),
@@ -518,7 +521,11 @@ class TestResultsFit:
             (QUESTION, GOOD * 5 + JUNK, 0.5),
             ("prometheus", JUNK, 0),
             ("melatonin", GOOD, 1),
-            ("東京タワー観光", JUNK, 1),
+            ("東京タワー観光", JUNK, 0),
+            ("東京タワー観光", JAPANESE, 1),
+            ("東京タワー 観光 python", JAPANESE, 1),
+            ("猫", JAPANESE, 0),
+            ("แมว", [{"title": "ทำไมแมวถึงร้อง", "link": "", "snippet": None}], 1),
             ("Москва", JUNK, 0),
             ("what is the", JUNK, 1),
         ],
@@ -645,3 +652,17 @@ async def test_failed_page_of_an_engine_is_no_empty_search(monkeypatch, html, st
     await searcher.search(QUESTION, engine="bing", scrape_results=False)
     assert searcher.last_metadata.attempts[0].error.code == code
     assert len(calls) == asked
+
+
+async def test_unrelated_results_for_a_japanese_question_are_passed_over(monkeypatch):
+    searcher, results = await _search(monkeypatch, {"duckduckgo": JUNK, "bing": JAPANESE}, query="東京タワー観光")
+    assert results[0].metadata["engine"] == "bing"
+    assert searcher.last_metadata.low_relevance is False
+
+
+@pytest.mark.parametrize("broken", [{"title": ["unexpected"], "link": "https://a.example/"}, {"title": "x", "link": 0}, "text"])
+async def test_malformed_result_does_not_stop_the_search(monkeypatch, broken):
+    searcher, results = await _search(monkeypatch, {"duckduckgo": [broken], "bing": GOOD})
+    assert results[0].metadata["engine"] == "bing"
+    assert searcher.last_metadata.attempts[0].error.code == "upstream_error"
+    assert searcher.last_metadata.engines["duckduckgo"].consecutive_failures == 1

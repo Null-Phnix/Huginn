@@ -188,10 +188,14 @@ async def _i_scrape():
     await _do_scrape(url, fmt, out)
 
 
+def _is_picture(path: str) -> bool:
+    return path.lower().endswith((".png", ".jpg", ".jpeg"))
+
+
 async def _do_scrape(url: str, fmt: str, out: str, outfmt: str = "json"):
     from .models import OutputFormat, ScrapeData
     from .scraper import Scraper
-    from .security import hide_credentials
+    from .web_address import own_words, without_credentials
     fmt_map = {
         "markdown": OutputFormat.MARKDOWN,
         "html": OutputFormat.HTML,
@@ -220,12 +224,14 @@ async def _do_scrape(url: str, fmt: str, out: str, outfmt: str = "json"):
                 scraper = Scraper(browser)
                 data = await scraper.scrape(url=url, formats=formats)
             except Exception as exc:
-                error = hide_credentials(str(exc) or type(exc).__name__)
-                data = ScrapeData(metadata={"url": hide_credentials(url), "error": error})
+                # No page was opened before the browser runs, so its own text holds no address.
+                error = own_words(exc) if browser else str(exc) or type(exc).__name__
+                data = ScrapeData(metadata={"url": without_credentials(url), "error": error})
 
         # If screenshot was requested and we have one, write it separately
+        png_path = None
         if data.screenshot:
-            png_path = out if out and (out.endswith(".png") or out.endswith(".jpg")) else None
+            png_path = out if _is_picture(out) else None
             if not png_path and OutputFormat.SCREENSHOT in formats:
                 from urllib.parse import urlparse
                 host = urlparse(url).netloc.replace(":", "_") or "screenshot"
@@ -238,8 +244,9 @@ async def _do_scrape(url: str, fmt: str, out: str, outfmt: str = "json"):
 
         error = (data.metadata or {}).get("error")
         # A failure is no picture, so it must not take the place of one.
-        if not (error and out.endswith((".png", ".jpg"))):
-            _write_output(data.model_dump(exclude_none=True), out, outfmt)
+        if not (error and _is_picture(out)):
+            # The picture was just written to that file. The rest goes to the terminal.
+            _write_output(data.model_dump(exclude_none=True), "" if png_path == out else out, outfmt)
         if error:
             err_console.print(f"[red]Error: {error}[/red]")
             return 1

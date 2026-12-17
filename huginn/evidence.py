@@ -15,7 +15,7 @@ from typing import Any, Optional
 from urllib.parse import urlsplit
 
 from .models import EvidenceSource, ScrapeResponse, SkippedSource
-from .security import hide_credentials
+from .web_address import shown, without_credentials
 
 # Two pages of one site rarely disagree, so more of them is not a comparison.
 MAX_PER_SITE = 2
@@ -77,16 +77,16 @@ async def _read(candidate: Candidate, fetch: Fetch) -> EvidenceSource | SkippedS
     try:
         result = _as_source(candidate, await fetch(candidate.url))
     except Exception as exc:  # One bad page must not lose the others.
-        result = SkippedSource(url=candidate.url, reason=f"{type(exc).__name__}: {exc}")
+        result = SkippedSource(url=candidate.url, reason=type(exc).__name__)
     if isinstance(result, SkippedSource):
-        return SkippedSource(url=hide_credentials(result.url), reason=hide_credentials(result.reason))
+        return SkippedSource(url=without_credentials(result.url), reason=result.reason)
     return result
 
 
 def _repeats(source: EvidenceSource, kept: list[EvidenceSource]) -> Optional[str]:
     """Why a page adds nothing to the ones already kept. Two addresses can lead to one page."""
     if any(_page(source.url) == _page(other.url) for other in kept):
-        return f"It leads to {source.url}, which is already a source"
+        return f"It leads to {shown(source.url)}, which is already a source"
     if sum(_site(other.url) == _site(source.url) for other in kept) >= MAX_PER_SITE:
         return f"There are already {MAX_PER_SITE} sources from this site"
     return None

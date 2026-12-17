@@ -23,8 +23,11 @@ from huginn.circuit_breaker import (
     CircuitState,
     extract_domain,
 )
+from huginn.documents import DocumentFetchError
 from huginn.domain_rate_limiter import DomainRateLimiter
 from huginn.models import ScrapeData
+from huginn.scraper import Scraper
+from huginn.starsearch_scrape import StarSearchEmptyPageError
 
 D = "www.example.com"
 
@@ -207,8 +210,8 @@ class TestIsOpenRecovers:
 
     @pytest.mark.parametrize("looked_at", [False, True])
     @pytest.mark.parametrize("slots", [1, 2])
-    @pytest.mark.parametrize("outcome", [lambda: "page", lambda: 1 / 0])
-    async def test_probe_past_its_time_decides_nothing(self, monkeypatch, looked_at, slots, outcome):
+    @pytest.mark.parametrize(("outcome", "expected"), [(lambda: "page", str), (lambda: 1 / 0, ZeroDivisionError)])
+    async def test_probe_past_its_time_decides_nothing(self, monkeypatch, looked_at, slots, outcome, expected):
         """Neither a look at the circuit nor a newer probe makes a difference."""
         clock = SimpleNamespace(now=0.0)
         monkeypatch.setattr("huginn.circuit_breaker.time", SimpleNamespace(monotonic=lambda: clock.now))
@@ -231,7 +234,8 @@ class TestIsOpenRecovers:
         if looked_at:
             await cb.get_stats()
         release.set()
-        await asyncio.gather(late, return_exceptions=True)
+        (result,) = await asyncio.gather(late, return_exceptions=True)
+        assert type(result) is expected
         assert cb.get_state(D) == CircuitState.HALF_OPEN
         if slots == 2:
             release_newer.set()
@@ -583,3 +587,58 @@ class TestCircuitEndpoints:
         resp = await client.post("/v1/circuit-breakers/reset", json=body, headers=self.AUTH)
         assert resp.status_code == 422
         assert cb.is_open(D) and cb.is_open("other.example")
+
+
+class TestRefusalOfARedirectTarget:
+    A, B = "https://a.example/go", "https://b.example/page"
+
+    async def _scrape(self, monkeypatch, outcome, times=1):
+        monkeypatch.setenv("HUGINN_STARSEARCH_TCP", "127.0.0.1:1")
+        answers = {"side_effect": outcome} if isinstance(outcome, Exception) else {"return_value": outcome}
+        monkeypatch.setattr("huginn.starsearch_scrape.scrape", AsyncMock(**answers))
+        browser = MagicMock(backend="starsearch", allow_playwright_fallback=False, allow_private_network=False)
+        cb, limits = CircuitBreaker(failure_threshold=2), MagicMock(acquire_or_wait=AsyncMock(return_value=0), record_outcome=AsyncMock())
+        for _ in range(times):
+            try:
+                await Scraper(browser, cb, limits).scrape(self.A, max_retries=0)
+            except (StarSearchEmptyPageError, DocumentFetchError):
+                pass
+        slowed = [call for call in limits.record_outcome.await_args_list if call.kwargs["success"] is False]
+        return cb, slowed
+
+    @staticmethod
+    def _page(url, status, **more):
+        return ScrapeData(markdown="slow down", metadata={"url": url, "redirected": True, "status_code": status, **more})
+
+    @pytest.mark.parametrize("kind", ["page", "empty", "document"])
+    async def test_it_counts_against_the_host_that_refused(self, monkeypatch, kind):
+        outcome = {
+            "page": self._page(self.B, 429),
+            "empty": StarSearchEmptyPageError(self.A, self.B, 429),
+            "document": DocumentFetchError("no", 503, self.B),
+        }[kind]
+        cb, slowed = await self._scrape(monkeypatch, outcome, times=2)
+        assert (cb.is_open("a.example"), cb.is_open("b.example"), slowed) == (False, True, [])
+
+    async def test_it_counts_there_too_when_an_api_gave_the_page(self, monkeypatch):
+        cb, _ = await self._scrape(monkeypatch, self._page(self.B, 200, browser_status_code=429), times=2)
+        assert (cb.is_open("a.example"), cb.is_open("b.example")) == (False, True)
+
+    async def test_redirect_within_a_host_counts_against_it(self, monkeypatch):
+        cb, _ = await self._scrape(monkeypatch, self._page("https://a.example/login", 429), times=2)
+        assert cb.is_open("a.example")
+
+    async def test_good_page_ends_the_streak_of_the_other_host(self, monkeypatch):
+        cb, _ = await self._scrape(monkeypatch, self._page(self.B, 200))
+        assert (await cb.get_stats())["b.example"]["total_successes"] == 1
+
+
+async def test_schema_of_a_reset_says_what_is_refused():
+    from huginn.routers.health import CircuitResetRequest
+
+    domain = CircuitResetRequest.model_json_schema()["properties"]["domain"]
+    assert (domain["type"], domain["minLength"], "default" in domain) == ("string", 1, False)
+    assert CircuitResetRequest().domain is None
+    for wrong in (None, "", " "):
+        with pytest.raises(ValueError):
+            CircuitResetRequest(domain=wrong)

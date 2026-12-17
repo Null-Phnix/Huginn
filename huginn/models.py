@@ -145,7 +145,7 @@ class DistillOptions(BaseModel):
     schema_: Optional[Dict[str, Any]] = Field(None)
     system_prompt: Optional[str] = Field(None)
     examples: Optional[List[Dict[str, Any]]] = Field(
-        None, description="Example extraction results to guide the LLM (max 3)"
+        None, max_length=3, description="Example extraction results to guide the LLM (max 3)"
     )
 
 
@@ -471,7 +471,7 @@ class DistillRequest(BaseModel):
     schema_: Optional[Dict[str, Any]] = Field(None, description="JSON schema for structured extraction")
     system_prompt: Optional[str] = Field(None, description="Custom system prompt for LLM")
     examples: Optional[List[Dict[str, Any]]] = Field(
-        None, description="Example extraction results to guide the LLM (max 3)"
+        None, max_length=3, description="Example extraction results to guide the LLM (max 3)"
     )
     format: str = Field("markdown", description="Output format: text, markdown, or json")
     # Huginn extensions
@@ -539,7 +539,9 @@ class SearchOptions(BaseModel):
         None,
         description=(
             "Time range: day, week, month, year, their Google forms such as qdr:w, or "
-            "2026-01-01..2026-01-31. metadata.ignored_filters says when the engine cannot keep to it."
+            "2026-01-01..2026-01-31. metadata.ignored_filters says when the engine cannot keep to it. "
+            "When an automatic search finds nothing, that list is empty and each of "
+            "metadata.attempts has its own."
         ),
     )
     country: Optional[str] = Field(

@@ -10,7 +10,7 @@ import hashlib
 import math
 import re
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 # The start of a line that opens or closes a code block, or is a heading.
@@ -18,6 +18,7 @@ _MARKED_LINE = re.compile(r"^ {0,3}(`{3,}|~{3,}|#{1,6}(?=[ \t]))(.*)", re.MULTIL
 _WORD = re.compile(r"\w+")
 # A heading is repeated with every passage under it, so a huge one is cut.
 _HEADING_CHARS = 200
+_WORD_END = re.compile(r"\W")
 # Where a long text may be cut, best first. A PDF breaks its lines anywhere, so
 # a sentence end is better than a line break, unless a list or table line follows.
 _BREAKS = (
@@ -26,10 +27,11 @@ _BREAKS = (
     re.compile(r"[.!?][)\"'\u201d\u2019]*\s"),
     re.compile(r"\n"),
     re.compile(r"\s"),
-    re.compile(r"\W"),  # A cut inside a word would hide it from a question.
+    _WORD_END,  # A cut inside a word would hide it from a question.
 )
 _OUTLINE_MAX = 60
 _PASSAGE_CHARS = 900
+_CUT_SMALLER = 8  # How many passages are cut again for a budget below that.
 _GAP = "\n\n[...]\n\n"
 # Okapi BM25 with its usual constants.
 _K1, _B = 1.5, 0.75
@@ -92,7 +94,16 @@ def _part_end(markdown: str, start: int, max_chars: int) -> int:
         ends = [match.end() for match in kind.finditer(markdown, middle, limit)]
         if ends:
             return ends[-1]
-    return limit
+    if not _inside_word(markdown, limit):
+        return limit
+    # A short part is better than a cut inside a word.
+    ends = [match.end() for match in _WORD_END.finditer(markdown, start, middle)]
+    return ends[-1] if ends else limit
+
+
+def _inside_word(text: str, place: int) -> bool:
+    """True when a cut at *place* would leave a piece of a word on both sides."""
+    return 0 < place < len(text) and bool(_WORD.match(text[place - 1]) and _WORD.match(text[place]))
 
 
 def read_part(markdown: str, start: int, max_chars: int) -> tuple[str, dict[str, Any]]:
@@ -117,13 +128,20 @@ def _passages(markdown: str, size: int) -> list[_Passage]:
     titles = ["", *(text for _, _, text in headings)]
     passages = []
     for title, section_start, section_end in zip(titles, bounds, bounds[1:]):
-        start = section_start
-        while start < section_end:
-            end = min(_part_end(markdown, start, size), section_end)
-            if markdown[start:end].strip():
-                passages.append(_Passage(start, end, title, section_start))
-            start = end
+        passages += _cut(markdown, _Passage(section_start, section_end, title, section_start), size)
     return passages
+
+
+def _cut(markdown: str, passage: _Passage, size: int) -> list[_Passage]:
+    """The passage in pieces of at most *size*, without the blank ones."""
+    pieces = []
+    start = passage.start
+    while start < passage.end:
+        end = min(_part_end(markdown, start, size), passage.end)
+        if markdown[start:end].strip():
+            pieces.append(replace(passage, start=start, end=end))
+        start = end
+    return pieces
 
 
 def _stem(word: str) -> str:
@@ -145,11 +163,28 @@ def fair_share(words: set[str]) -> int:
     return min(len(words), max(2, math.ceil(len(words) / 3)))
 
 
+def _whole_words(markdown: str, passage: _Passage) -> str:
+    """The text of a passage without a piece of a word that a cut left at its ends.
+
+    The piece is no word of the page: "strawberry" does not hold "berry".
+    """
+    text = markdown[passage.start : passage.end]
+    if _inside_word(markdown, passage.start):
+        text = re.sub(r"^\w+", "", text)
+    if _inside_word(markdown, passage.end):
+        text = re.sub(r"\w+$", "", text)
+    return text
+
+
 def _scores(passages: list[_Passage], markdown: str, query: str) -> list[float]:
     terms = content_words(query)
-    # A heading says what its passage is about, so its words count for each part.
-    counts = [Counter(_words(f"{p.heading} {markdown[p.start:p.end]}")) for p in passages]
-    sizes = [sum(count.values()) for count in counts]
+    # Only the words asked for are counted, so a long page does not fill the memory.
+    counts, sizes = [], []
+    for passage in passages:
+        # A heading says what its passage is about, so its words count for each part.
+        words = _words(f"{passage.heading} {_whole_words(markdown, passage)}")
+        counts.append(Counter(word for word in words if word in terms))
+        sizes.append(len(words))
     average = sum(sizes) / len(sizes)
     weights = {}
     for term in terms:
@@ -195,9 +230,15 @@ def read_relevant(markdown: str, query: str, max_chars: int) -> tuple[str, dict[
     """
     if max_chars < 1:
         raise ValueError("max_chars must be at least 1")
-    # No passage is larger than the budget, so the best one always fits.
-    passages = _passages(markdown, min(_PASSAGE_CHARS, max_chars))
+    passages = _passages(markdown, _PASSAGE_CHARS)
     scores = _scores(passages, markdown, query) if passages else []
+    if max_chars < _PASSAGE_CHARS:
+        # Only the best passages are cut to the budget. Cutting the whole page into
+        # pieces of a few characters would need far more memory than the page.
+        ranked = sorted(range(len(passages)), key=lambda index: -scores[index])
+        best = [passages[index] for index in ranked[:_CUT_SMALLER] if scores[index] > 0]
+        passages = [piece for passage in best for piece in _cut(markdown, passage, max_chars)]
+        scores = _scores(passages, markdown, query) if passages else []
     pieces: list[str] = []
     ranges: list[dict[str, Any]] = []
     last = None
