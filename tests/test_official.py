@@ -95,6 +95,13 @@ class TestStackExchange:
         page = await official.reader_for("https://unix.stackexchange.com/questions/42")()
         assert "https://unix.stackexchange.com/a/1" in page.markdown
 
+    async def test_answers_are_kept_when_the_question_has_no_text(self, api):
+        api.update(stack())
+        del api["/questions/42"]["items"][0]["body"]
+        page = await official.reader_for(QUESTION)()
+        assert "gave this post without its text" in page.markdown
+        assert "Call [purr]" in page.markdown
+
     async def test_unknown_question_is_an_error(self, api):
         api.update({"/answers": {"items": []}, "/questions/42": {"items": []}})
         with pytest.raises(official.OfficialSourceError):

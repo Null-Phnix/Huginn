@@ -148,6 +148,8 @@ async def _read_stack_question(site: str, question_id: str, url: str) -> Officia
 
 
 def _post_markdown(post: dict[str, Any], url: str) -> str:
+    if not post.get("body"):  # Seen on 2026-12-16 for one much-read question.
+        return "(Stack Exchange gave this post without its text.)"
     soup = BeautifulSoup(post["body"], "html.parser")
     make_links_absolute(soup, url)
     return markdownify.markdownify(str(soup), heading_style="ATX", bullets="-").strip()
