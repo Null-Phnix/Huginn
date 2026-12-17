@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from .browser import BrowserManager
-from .errors import HuginnRuntimeError, HuginnValueError
+from .errors import HuginnRuntimeError, HuginnValueError, text_of
 from .models import (
     OutputFormat,
     SearchEngineAttempt,
@@ -221,7 +221,7 @@ class Searcher:
             self.proxy_lease.report_success()
 
     def _report_proxy_failure(self, exc: Exception) -> None:
-        if self.proxy_lease and proxy_failure_likely(message=str(exc)):
+        if self.proxy_lease and proxy_failure_likely(message=text_of(exc)):
             self.proxy_lease.report_failure(own_words(exc))
 
     def _egress_metadata(self, existing: Any) -> Any:
@@ -231,7 +231,7 @@ class Searcher:
 
     @staticmethod
     def _classify_engine_error(exc: Exception) -> SearchEngineError:
-        lowered = (str(exc) or type(exc).__name__).lower()
+        lowered = (text_of(exc) or type(exc).__name__).lower()
         if isinstance(exc, (asyncio.TimeoutError, TimeoutError)) or "timeout" in lowered:
             code = "timeout"
         elif isinstance(exc, (ConnectionError, OSError)) or "connection" in lowered:
@@ -277,7 +277,7 @@ class Searcher:
         if scrape_formats is None:
             scrape_formats = [OutputFormat.MARKDOWN]
         if engine not in {"auto", *STARSEARCH_ENGINE_NAMES}:
-            raise HuginnValueError(f"unsupported search engine: {engine}")
+            raise HuginnValueError(f"The search engine must be auto or one of {', '.join(STARSEARCH_ENGINE_NAMES)}")
 
         from . import starsearch_scrape
 

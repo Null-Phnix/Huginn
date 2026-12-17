@@ -351,7 +351,7 @@ def validate_egress_descriptor(
         raise HuginnValueError("StarSearch did not confirm socket-enforced egress")
     if raw.get("mode") != expected_mode:
         raise HuginnValueError(
-            f"StarSearch egress mode mismatch: expected {expected_mode}, got {raw.get('mode')!r}"
+            f"StarSearch egress has another mode than {expected_mode}"
         )
     if raw.get("resolution") != "local_frozen":
         raise HuginnValueError("StarSearch did not confirm locally frozen destination resolution")
@@ -479,7 +479,7 @@ async def _fetch_page(
             response = await command("screenshot")
             return (response.get("result") or {}).get("data")
         elif action_type:
-            raise HuginnValueError(f"Unsupported StarSearch action: {action_type}")
+            raise HuginnValueError("StarSearch does not know this kind of action")
         return None
 
     sid = None
@@ -1074,7 +1074,7 @@ async def search_web(
     """
     config = STARSEARCH_SEARCH_ENGINES.get(engine)
     if config is None:
-        raise HuginnValueError(f"unsupported StarSearch search engine: {engine}")
+        raise HuginnValueError(f"The search engine must be one of {', '.join(STARSEARCH_SEARCH_ENGINES)}")
     addr = tcp_addr()
     if not addr:
         raise HuginnRuntimeError("StarSearch TCP is not configured")

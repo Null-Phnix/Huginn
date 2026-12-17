@@ -29,7 +29,7 @@ from .documents import (
     looks_like_pdf_url,
 )
 from .domain_rate_limiter import DomainRateLimiter, get_domain_rate_limiter
-from .errors import HuginnRuntimeError
+from .errors import HuginnRuntimeError, text_of
 from .models import OutputFormat, ScrapeData
 from .pdf import extract_pdf_text
 from .selector_memory import SelectorMemory, get_selector_memory
@@ -250,7 +250,7 @@ def classify_error(error: Exception) -> tuple:
 
     Used to decide whether to retry and what status code to report.
     """
-    msg = str(error).lower()
+    msg = text_of(error).lower()
 
     # CAPTCHA / bot detection indicators (check message text first)
     captcha_indicators = [
@@ -573,7 +573,7 @@ class Scraper:
         except ValueError as exc:
             allowed = ", ".join(item.value for item in RenderMode)
             raise UnsupportedRenderModeError(
-                f"Unsupported render_mode {render_mode!r}; expected one of: {allowed}"
+                f"Unsupported render_mode; expected one of: {allowed}"
             ) from exc
 
         # StarSearch is the primary renderer whenever it is configured.  The

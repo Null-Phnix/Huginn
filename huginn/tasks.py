@@ -13,6 +13,7 @@ import uuid
 from typing import List
 
 from .crawler import Crawler
+from .errors import text_of
 from .extractor import Extractor
 from .models import (
     CrawlRequest,
@@ -320,7 +321,7 @@ async def run_flock(job_id: str, req: FlockRequest):
                     error_code=ErrorCode.SERVICE_UNAVAILABLE,
                 )
             except Exception as e:
-                if proxy_lease and proxy_failure_likely(message=str(e)):
+                if proxy_lease and proxy_failure_likely(message=text_of(e)):
                     proxy_lease.report_failure(own_words(e))
                 return FlockResultItem(
                     url=url, success=False,

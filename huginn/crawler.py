@@ -21,7 +21,7 @@ from .browser import BrowserManager
 from .models import OutputFormat, ScrapeData
 from .scraper import Scraper
 from .utils import scrape_failure
-from .web_address import own_words
+from .web_address import own_words, shown
 
 logger = logging.getLogger(__name__)
 
@@ -401,7 +401,7 @@ class Crawler:
 
                     except Exception as e:
                         logger.error(f"Crawl error on {url}: {e}")
-                        result.errors.append(f"{url}: {own_words(e)}")
+                        result.errors.append(f"{shown(url)}: {own_words(e)}")
 
                 # Update pending count: new URLs in, this one out
                 async with pending_lock:

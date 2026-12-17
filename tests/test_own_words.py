@@ -8,16 +8,25 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 import huginn
-from huginn import tasks
+from huginn import starsearch_scrape, tasks
 from huginn.api import create_app
+from huginn.circuit_breaker import CircuitBreaker
 from huginn.config import HuginnConfig
-from huginn.errors import StarSearchError
+from huginn.crawler import Crawler
+from huginn.errors import HuginnRuntimeError, HuginnValueError, StarSearchError
+from huginn.extractor import Extractor
 from huginn.models import FlockRequest
 from huginn.proxy import ProxyEndpoint, StaticProxyProvider
 from huginn.research import ResearchAgent
+from huginn.scraper import Scraper, UnsupportedRenderModeError
 from huginn.searcher import Searcher
+from huginn.session_downloads import PieceError, checked_piece
 from huginn.state import get_state, reset_state
+from huginn.web_address import own_words
 
+EGRESS = {
+    "gateway_enforced": True, "mode": "direct", "upstream_scheme": None, "upstream_identity": None, "resolution": "local_frozen",
+}
 SECRET = "failed at https://files.example/a?token=Secret"
 PAGE = "https://shop.example/w?token=Secret"
 
@@ -111,8 +120,6 @@ async def test_research_report(failure):
 
 def test_status_of_a_proxy():
     """The text a proxy failure leaves behind is shown by the status route."""
-    from huginn.web_address import own_words
-
     provider = StaticProxyProvider([ProxyEndpoint.parse("http://proxy.example:8080")])
     provider.acquire().report_failure(own_words(RuntimeError(SECRET)))
     assert "Secret" not in str(provider.status())
@@ -135,7 +142,7 @@ def _quoted_errors(tree: ast.AST) -> list[str]:
         if isinstance(node, ast.keyword) and node.arg == "error" and ast.unparse(node.value) in ("str(item)", "str(result)"):
             found.append(function)  # What asyncio.gather gave back in place of a result.
         quoted = None
-        if isinstance(node, ast.Call) and ast.unparse(node.func) == "str" and node.args:
+        if isinstance(node, ast.Call) and ast.unparse(node.func) in ("str", "text_of") and node.args:
             quoted = node.args[0]
         elif isinstance(node, ast.FormattedValue):
             quoted = node.value
@@ -155,14 +162,13 @@ _MAY_QUOTE = {
     "config.py": "the start of the server, with the name of a file or a setting",
     "proxy.py": "the same",
     "pdf_reader.py": "only its own UnreadablePdfError",
-    "session_downloads.py": "base64 has three fixed sentences",
     "routers/evidence.py": "only OfficialSourceError and NothingToSearchError, which Huginn writes",
-    "routers/browser_sessions.py": "only ValueError of session_downloads.py and PieceError, which Huginn writes",
+    "routers/browser_sessions.py": "only errors of session_downloads.py, which Huginn writes",
 }
 
 
 # These read the text to decide something, and give none of it away.
-_DECIDES = {"classify_error", "_classify_engine_error", "own_words"}
+_DECIDES = {"classify_error", "_classify_engine_error", "own_words", "text_of", "daemon_category"}
 
 
 def test_no_other_place_passes_the_text_of_an_error_on():
@@ -170,7 +176,7 @@ def test_no_other_place_passes_the_text_of_an_error_on():
     quoting = {
         str(path.relative_to(root)): sorted(found)
         for path in root.rglob("*.py")
-        if "tests" not in path.parts and (found := set(_quoted_errors(ast.parse(path.read_text()))) - _DECIDES)
+        if "tests" not in path.relative_to(root).parts and (found := set(_quoted_errors(ast.parse(path.read_text()))) - _DECIDES)
     }
     assert {name: where for name, where in quoting.items() if name not in _MAY_QUOTE} == {}
     assert set(quoting["routers/evidence.py"]) == {"evidence"}
@@ -182,3 +188,55 @@ def test_the_rule_sees_what_it_should():
     assert _quoted_errors(ast.parse(leak.format("str(e)"))) == ["f"]
     assert _quoted_errors(ast.parse(leak.format("f'no: {e}'"))) == ["f"]
     assert _quoted_errors(ast.parse(leak.format("own_words(e)"))) == []
+
+
+# Huginn's own words do not repeat what a caller, a page or the daemon gave.
+
+
+async def test_words_about_a_wrong_option_do_not_repeat_it(monkeypatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    wrong = [
+        Searcher(None).search("cats", engine="Secret"),
+        starsearch_scrape.search_web("Secret", "cats"),
+        Extractor(browser=None, llm_provider="Secret")._call_openai_compatible([], None, False),
+        Scraper(MagicMock(allow_private_network=True), CircuitBreaker()).scrape("http://a.example/", render_mode="Secret"),
+    ]
+    for call in wrong:
+        with pytest.raises((HuginnValueError, HuginnRuntimeError, UnsupportedRenderModeError)) as info:
+            await call
+        assert "Secret" not in own_words(info.value)
+
+
+def test_words_about_a_reply_of_the_daemon_do_not_repeat_it():
+    good = {"name": "f", "offset": 0, "size": 1, "data": "YQ==", "last": True, "complete": True}
+    for wrong in ({"name": "Secret"}, {"offset": {"token": "Secret"}}, {"complete": "Secret"}, {"last": "Secret"}, {"data": "Secret!"}):
+        with pytest.raises(PieceError) as info:
+            checked_piece({**good, **wrong}, name="f", offset=0, size=None)
+        assert "Secret" not in str(info.value)
+    with pytest.raises(HuginnValueError) as info:
+        starsearch_scrape.validate_egress_descriptor({"gateway_enforced": True, "mode": "Secret"}, proxy_configured=False)
+    assert "Secret" not in str(info.value)
+
+
+async def test_refused_download_names_the_page_without_its_query(client, monkeypatch):
+    session = {"sid": "s", "daemon_instance_id": "a" * 32, "egress": EGRESS}
+
+    async def daemon(payload, timeout=30.0):
+        if payload["cmd"] == "navigate":
+            raise StarSearchError("navigate", "DownloadRefused", PAGE)
+        return {"ok": True, "sid": "s", "result": session}
+
+    monkeypatch.setattr("huginn.routers.browser_sessions.daemon_command", daemon)
+    status = {"configured": True, "reachable": True, "instance_id": "a" * 32}
+    monkeypatch.setattr("huginn.routers.browser_sessions.daemon_status", AsyncMock(return_value=status))
+    opened = (await client.post("/v1/browser/sessions", json={})).json()
+    refused = await client.post(f"/v1/browser/sessions/{opened['id']}/commands", json={"command": "navigate", "url": PAGE})
+    assert refused.status_code == 403
+    assert "https://shop.example/w is a file download" in _clean(refused.json()["detail"]["message"])
+
+
+async def test_failed_page_of_a_crawl(failure):
+    crawler = Crawler(MagicMock())
+    crawler.scraper = MagicMock(scrape=AsyncMock(side_effect=failure))
+    result = await crawler.crawl(PAGE)
+    assert _clean(result.errors[0]).startswith("https://shop.example/w: ")

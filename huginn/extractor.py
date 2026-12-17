@@ -464,8 +464,10 @@ class Extractor:
         config = provider_config.get(self.llm_provider, provider_config["openai"])
         api_key = os.environ.get(config["key_env"], "")
         if self.llm_provider not in ("ollama",) and not api_key:
+            # An unknown name falls back to openai, so that is the one to tell about.
+            provider = self.llm_provider if self.llm_provider in provider_config else "openai"
             raise HuginnRuntimeError(
-                f"LLM provider '{self.llm_provider}' requires {config['key_env']} environment variable. "
+                f"LLM provider '{provider}' requires {config['key_env']} environment variable. "
                 f"Set it or use --llm-provider ollama for local models."
             )
         model = self.llm_model or config["default_model"]

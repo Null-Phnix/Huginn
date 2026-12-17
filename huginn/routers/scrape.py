@@ -8,6 +8,7 @@ from typing import Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from ..config import HuginnConfig
+from ..errors import text_of
 from ..models import ErrorCode, OutputFormat, ScrapeData, ScrapeRequest, ScrapeResponse
 from ..proxy import ProxyUnavailable
 from ..reading import page_version, read_part, read_relevant
@@ -255,7 +256,7 @@ async def _do_scrape(request: Request, req: ScrapeRequest, config: HuginnConfig)
             error_code=ErrorCode.SERVICE_UNAVAILABLE,
         )
     except Exception as e:
-        if proxy_lease and proxy_failure_likely(message=str(e)):
+        if proxy_lease and proxy_failure_likely(message=text_of(e)):
             proxy_lease.report_failure(own_words(e))
         error_code = _map_exception_to_error_code(e)
         _replay_status = "error"

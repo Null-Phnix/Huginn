@@ -18,7 +18,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
 from ..config import HuginnConfig
-from ..errors import HuginnValueError
+from ..errors import HuginnValueError, text_of
 from ..models import (
     BrowserCommand,
     BrowserContextDeleteResponse,
@@ -51,7 +51,7 @@ from ..session_downloads import (
 from ..starsearch_scrape import daemon_command, daemon_status, validate_egress_descriptor
 from ..state import get_state
 from ..utils import get_proxy_provider, proxy_failure_likely
-from ..web_address import own_words
+from ..web_address import own_words, shown
 
 logger = logging.getLogger(__name__)
 
@@ -477,7 +477,7 @@ async def _close_session_under_lock(
         warnings = [str(warning)[:1000] for warning in warnings if warning]
         status = "closed_with_warnings" if warnings else "closed"
     except Exception as exc:
-        if "SessionNotFound" not in str(exc):
+        if "SessionNotFound" not in text_of(exc):
             metadata["status"] = "close_failed"
             metadata["warning"] = _safe_daemon_error(exc)
             raise
@@ -781,9 +781,9 @@ def create_browser_sessions_router(config: HuginnConfig, verify_api_key) -> APIR
                 },
             ) from exc
         except Exception as exc:
-            if proxy_lease and proxy_failure_likely(message=str(exc)):
+            if proxy_lease and proxy_failure_likely(message=text_of(exc)):
                 proxy_lease.report_failure(own_words(exc))
-            if req.context_id and "Context" in str(exc):
+            if req.context_id and "Context" in text_of(exc):
                 raise _daemon_context_error(exc) from exc
             message = _safe_daemon_error(exc, req.proxy)
             status = 503 if "not configured" in message.lower() else 502
@@ -943,7 +943,7 @@ def create_browser_sessions_router(config: HuginnConfig, verify_api_key) -> APIR
                 )
             except Exception as exc:
                 lease = metadata.get("proxy_lease")
-                if lease and proxy_failure_likely(message=str(exc)):
+                if lease and proxy_failure_likely(message=text_of(exc)):
                     lease.report_failure(own_words(exc))
                 # The category, never the whole message: the detail holds the URL.
                 category = daemon_category(exc)
@@ -954,7 +954,7 @@ def create_browser_sessions_router(config: HuginnConfig, verify_api_key) -> APIR
                     raise _download_error(
                         403,
                         "downloads_disabled",
-                        f"{req.url} is a file download, and this session has downloads off. "
+                        f"{shown(req.url)} is a file download, and this session has downloads off. "
                         "Open a new session with allow_downloads=true to keep the file.",
                     ) from exc
                 raise HTTPException(
@@ -1144,7 +1144,7 @@ def create_browser_sessions_router(config: HuginnConfig, verify_api_key) -> APIR
             try:
                 response = await daemon_command({"v": 1, "cmd": "close_session", "sid": session_id})
             except Exception as exc:
-                if "SessionNotFound" not in str(exc):
+                if "SessionNotFound" not in text_of(exc):
                     raise HTTPException(
                         status_code=502,
                         detail={

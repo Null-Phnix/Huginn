@@ -7,14 +7,35 @@ web_address.py: for any other error they get its kind and the site. So a new
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
-_KIND = re.compile(r"[A-Za-z]+(?=:|$)")
+# The kinds StarSearch gives. Any other first word may come from a page.
+_DAEMON_KINDS = frozenset(
+    "AuditUnavailable AuthenticationFailed BrowserLaunchFailed CapabilityDenied CapacityExceeded ClickFailed "
+    "ContextAlreadyExists ContextConfigMismatch ContextCorrupt ContextInUse ContextLimitExceeded ContextNotFound "
+    "ContextQuarantined ContextRequiresProcessIsolation ContextStoreIO ContextStoreUnsafe DNSResolutionFailed "
+    "DaemonShuttingDown DocumentChanged DocumentMismatch DocumentUnknown DownloadNotFound DownloadReadFailed "
+    "DownloadRefused DownloadWatchFailed EgressUnverified ElementNotFound EvaluateFailed EvaluateSerializationError "
+    "ForwardSerializeFailed GetContentFailed GetCookiesFailed GoBackFailed GoForwardFailed HoverFailed "
+    "IncompatibleProtocol InjectionDetected InvalidContextName InvalidCookie InvalidDownloadName InvalidNavigationURL "
+    "InvalidOffset InvalidSelector InvalidTimeout ListDownloadsFailed NavigationFailed NavigationMetadataFailed "
+    "NavigationTimeout NoBrowserPage NotRegularFile ParseError ProfileDirectoryFailed ReadFailed "
+    "RecoveryConfirmationRequired SSRFBlocked ScreenshotFailed ScrollFailed SessionClosed SessionNotFound "
+    "SessionOwnerUnreachable SetCookiesFailed StealthSetupFailed TypeFailed UnsupportedVersion WaitForNavigationFailed "
+    "WaitForNavigationTimeout WaitForTimeout".split()
+)
+
+
+def text_of(exc: BaseException) -> str:
+    """The whole text of an error, for a decision inside Huginn. Empty when it has none to give."""
+    try:
+        return str(exc)
+    except Exception:  # Some errors cannot even be printed, and this runs while one is handled.
+        return ""
 
 
 class HuginnValueError(ValueError):
-    """Something given to Huginn cannot be used."""
+    """Something given to Huginn cannot be used. The words do not repeat what was given."""
 
 
 class HuginnRuntimeError(RuntimeError):
@@ -31,5 +52,5 @@ class StarSearchError(HuginnRuntimeError):
     def __init__(self, command: str, error: Any, detail: Any = None):
         error = str(error or "unknown daemon error")
         super().__init__(f"StarSearch {command} failed: {error}" + (f": {detail}" if detail else ""))
-        kind = _KIND.match(error)
-        self.public = f"StarSearch {command} failed: {kind[0] if kind else 'no kind given'}"
+        kind = error.partition(":")[0]
+        self.public = f"StarSearch {command} failed: {kind if kind in _DAEMON_KINDS else 'no known kind of error'}"

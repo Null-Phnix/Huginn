@@ -7,6 +7,7 @@ from typing import List
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from ..config import HuginnConfig
+from ..errors import text_of
 from ..models import ErrorCode, FlockRequest, FlockResponse, FlockResultItem, OutputFormat
 from ..proxy import ProxyUnavailable
 from ..scraper import Scraper
@@ -127,7 +128,7 @@ async def _do_flock_scrape(req: FlockRequest, config: HuginnConfig) -> FlockResp
                     error_code=ErrorCode.SERVICE_UNAVAILABLE,
                 )
             except Exception as e:
-                if proxy_lease and proxy_failure_likely(message=str(e)):
+                if proxy_lease and proxy_failure_likely(message=text_of(e)):
                     proxy_lease.report_failure(own_words(e))
                 return FlockResultItem(
                     url=url, success=False,

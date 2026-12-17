@@ -426,7 +426,7 @@ def test_a_piece_field_of_the_wrong_type_is_refused(piece):
 def test_a_later_piece_at_offset_true_is_refused():
     """Four bytes from byte 1 end a file of 5, so only the type of the offset is wrong."""
     assert checked_piece(_piece(offset=1, size=5), name="f", offset=1, size=5) == (b"abcd", 5, True)
-    with pytest.raises(PieceError, match="at offset True"):
+    with pytest.raises(PieceError, match="another offset"):
         checked_piece(_piece(offset=True, size=5), name="f", offset=1, size=5)
 
 

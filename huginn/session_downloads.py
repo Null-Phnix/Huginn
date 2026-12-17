@@ -17,7 +17,7 @@ import re
 import urllib.parse
 from typing import Any
 
-from .errors import HuginnValueError
+from .errors import HuginnValueError, text_of
 
 # StarSearch's own limit for one piece (`PIECE_BYTES` in daemon/src/downloads.rs).
 PIECE_BYTES = 8 * 1024 * 1024
@@ -50,7 +50,7 @@ def daemon_category(error: Exception) -> str | None:
     The detail after it can hold a URL or a file name from a page, so it is
     never searched. None when the error did not come from the daemon.
     """
-    match = _DAEMON_CATEGORY.match(str(error))
+    match = _DAEMON_CATEGORY.match(text_of(error))
     return match.group(1) if match else None
 
 
@@ -60,7 +60,7 @@ def is_unknown_command(error: Exception) -> bool:
     An older daemon fails to parse the command and answers
     ``ParseError: unknown variant `list_downloads```.
     """
-    return daemon_category(error) == "ParseError" and "unknown variant" in str(error)
+    return daemon_category(error) == "ParseError" and "unknown variant" in text_of(error)
 
 
 def is_file_name(name: object) -> bool:
@@ -118,10 +118,7 @@ def checked_piece(piece: Any, *, name: str, offset: int, size: int | None) -> tu
         raise PieceError("StarSearch get_download returned no piece")
     # `type(...) is int`: False and 0.0 are equal to 0, and True to 1.
     if piece.get("name") != name or type(piece.get("offset")) is not int or piece["offset"] != offset:
-        raise PieceError(
-            f"asked for {name!r} at offset {offset}, "
-            f"got {piece.get('name')!r} at offset {piece.get('offset')!r}"
-        )
+        raise PieceError("the piece is of another file or another offset")
     piece_size = piece.get("size")
     if type(piece_size) is not int or piece_size < 0:
         raise PieceError("the piece has no valid file size")
@@ -131,20 +128,20 @@ def checked_piece(piece: Any, *, name: str, offset: int, size: int | None) -> tu
     if complete is False:
         raise DownloadIncompleteError("the file is still downloading")
     if complete is not True:
-        raise PieceError(f"the piece says complete={complete!r}, which is not true or false")
+        raise PieceError("the piece does not say true or false for complete")
     data = piece.get("data")
     if not isinstance(data, str):
         raise PieceError("the piece has no data")
     try:
         chunk = base64.b64decode(data, validate=True)
     except ValueError as exc:  # binascii.Error, and ValueError for non-ASCII text
-        raise PieceError(f"the piece is not valid base64: {exc}") from exc
+        raise PieceError("the piece is not valid base64") from exc
     end = offset + len(chunk)
     if len(chunk) > PIECE_BYTES or end > piece_size:
         raise PieceError(f"the piece runs to byte {end}, past the file's {piece_size} bytes")
     is_last = piece.get("last")
     if is_last is not (end == piece_size):
-        raise PieceError(f"the piece ends at byte {end} of {piece_size} and says last={is_last!r}")
+        raise PieceError(f"the piece ends at byte {end} of {piece_size}, and its last flag does not fit that")
     if not chunk and not is_last:
         # The reader would ask for the same offset forever.
         raise PieceError(f"the piece at byte {offset} is empty before the end of the file")

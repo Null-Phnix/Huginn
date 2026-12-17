@@ -7,8 +7,22 @@ import re
 from typing import Any, Optional
 from urllib.parse import SplitResult, unquote, urlsplit, urlunsplit
 
+from .errors import StarSearchError, text_of
+
 _DEFAULT_PORTS = {"http": 80, "https": 443}
-_NET_CODE = re.compile(r"net::ERR_[A-Z_]+")
+_NET_CODE = re.compile(r"net::(ERR_[A-Z0-9_]+)")
+# The browser codes that say what is wrong with a site. Only a known one is passed on.
+_NET_CODES = frozenset(
+    "ERR_ABORTED ERR_ADDRESS_UNREACHABLE ERR_BLOCKED_BY_CLIENT ERR_BLOCKED_BY_RESPONSE ERR_CERT_AUTHORITY_INVALID "
+    "ERR_CERT_COMMON_NAME_INVALID ERR_CERT_DATE_INVALID ERR_CERT_REVOKED ERR_CONNECTION_ABORTED ERR_CONNECTION_CLOSED "
+    "ERR_CONNECTION_REFUSED ERR_CONNECTION_RESET ERR_CONNECTION_TIMED_OUT ERR_EMPTY_RESPONSE ERR_FAILED "
+    "ERR_HTTP2_PROTOCOL_ERROR ERR_HTTP_RESPONSE_CODE_FAILURE ERR_INTERNET_DISCONNECTED ERR_INVALID_AUTH_CREDENTIALS "
+    "ERR_INVALID_RESPONSE ERR_INVALID_URL ERR_NAME_NOT_RESOLVED ERR_NAME_RESOLUTION_FAILED ERR_NETWORK_CHANGED "
+    "ERR_PROXY_AUTH_REQUESTED ERR_PROXY_AUTH_UNSUPPORTED ERR_PROXY_CERTIFICATE_INVALID ERR_PROXY_CONNECTION_FAILED "
+    "ERR_QUIC_PROTOCOL_ERROR ERR_SOCKS_CONNECTION_FAILED ERR_SOCKS_CONNECTION_HOST_UNREACHABLE "
+    "ERR_SSL_PROTOCOL_ERROR ERR_SSL_VERSION_OR_CIPHER_MISMATCH ERR_TIMED_OUT ERR_TOO_MANY_REDIRECTS "
+    "ERR_TUNNEL_CONNECTION_FAILED ERR_UNKNOWN_URL_SCHEME ERR_UNSAFE_PORT".split()
+)
 # A browser refuses a host name with one of these in it.
 _NOT_IN_A_HOST = frozenset("#/<>?@[\\]^|%")
 
@@ -128,11 +142,15 @@ def own_words(exc: BaseException, address: Any = None) -> str:
     """
     kind = type(exc)
     library = kind.__module__.partition(".")[0]
-    said = getattr(exc, "public", None)  # Words for a caller beside a text that is not for one.
-    if library == "huginn" and said is None:
-        return str(exc) or kind.__name__
-    said = said or (kind.__name__ if library == "builtins" else f"{library} raised {kind.__name__}")
+    text = text_of(exc)
+    if isinstance(exc, StarSearchError):
+        said = exc.public
+    elif library == "huginn":
+        return text or kind.__name__
+    else:
+        said = kind.__name__ if library == "builtins" else f"{library} raised {kind.__name__}"
     status = getattr(getattr(exc, "response", None), "status_code", None)
-    code = f"HTTP {status}" if type(status) is int else "".join(_NET_CODE.findall(str(exc))[:1])
+    known = [f"net::{code}" for code in _NET_CODE.findall(text) if code in _NET_CODES]
+    code = f"HTTP {status}" if type(status) is int else "".join(known[:1])
     site = origin(address)
     return said + (f" ({code})" if code else "") + (f" at {site[1]}" if site else "")

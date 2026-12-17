@@ -14,10 +14,12 @@ from bs4 import BeautifulSoup
 import huginn
 from huginn import official, starsearch_scrape
 from huginn.circuit_breaker import CircuitBreaker
-from huginn.errors import HuginnRuntimeError, HuginnValueError, StarSearchError
+from huginn.errors import HuginnRuntimeError, HuginnValueError, StarSearchError, text_of
 from huginn.models import ScrapeData
 from huginn.page_content import absolute_link, page_base_url
-from huginn.scraper import Scraper
+from huginn.scraper import Scraper, classify_error
+from huginn.searcher import Searcher
+from huginn.session_downloads import daemon_category
 from huginn.starsearch_scrape import StarSearchEmptyPageError, StarSearchProtocolError
 from huginn.web_address import (
     has_default_port,
@@ -148,8 +150,34 @@ def test_daemon_error_tells_a_caller_only_its_kind():
     error = StarSearchError("navigate", f"NavigationFailed: net::ERR_ABORTED at {SIGNED}", "page said Secret")
     assert "Secret" in str(error)  # Decisions inside Huginn still see all of it.
     assert own_words(error, SIGNED) == "StarSearch navigate failed: NavigationFailed (net::ERR_ABORTED) at files.example"
-    assert own_words(StarSearchError("click", "the page https://a.example/?Secret")) == "StarSearch click failed: no kind given"
-    assert own_words(StarSearchError("click", None)) == "StarSearch click failed: no kind given"
+    assert own_words(StarSearchError("click", "the page https://a.example/?Secret")) == "StarSearch click failed: no known kind of error"
+    for unknown in (None, "Secret", "Secret: the page is gone", "", "navigationfailed"):
+        assert own_words(StarSearchError("click", unknown)) == "StarSearch click failed: no known kind of error"
+
+
+def test_only_known_browser_codes_are_passed_on():
+    assert own_words(OSError("net::ERR_HTTP2_PROTOCOL_ERROR at x")) == "OSError (net::ERR_HTTP2_PROTOCOL_ERROR)"
+    for made_up in ("?token=net::ERR_PRIVATE_SECRET", "net::ERR_ABORTED_SECRET", "net::ERR_"):
+        assert own_words(OSError(made_up)) == "OSError"
+
+
+def test_error_of_a_library_cannot_bring_its_own_public_words():
+    for public in (SIGNED, 7, {"a": 1}):
+        error = RuntimeError("x")
+        error.public = public
+        assert own_words(error) == "RuntimeError"
+
+
+def test_error_that_cannot_be_printed_is_still_named():
+    class UnprintableError(Exception):
+        def __str__(self):
+            raise ValueError("no text")
+
+    assert own_words(UnprintableError(), SIGNED).endswith("UnprintableError at files.example")
+    assert text_of(UnprintableError()) == ""
+    assert Searcher._classify_engine_error(UnprintableError()).code == "upstream_error"
+    assert daemon_category(UnprintableError()) is None
+    assert classify_error(UnprintableError()) == ("unknown", 500)
 
 
 # These two keep ValueError, because pydantic turns it into the answer itself.
@@ -162,13 +190,14 @@ def test_huginn_raises_its_words_in_classes_of_its_own():
     plain = [
         f"{path.relative_to(root)}:{node.lineno}"
         for path in root.rglob("*.py")
-        if path.name not in _VALIDATORS and "tests" not in path.parts
+        if path.name not in _VALIDATORS and "tests" not in path.relative_to(root).parts
         for node in ast.walk(ast.parse(path.read_text()))
         if isinstance(node, ast.Raise)
         and isinstance(node.exc, ast.Call)
         and getattr(node.exc.func, "id", "") in {"ValueError", "RuntimeError", "ConnectionError"}
     ]
     assert plain == []
+    assert len(list(root.rglob("*.py"))) > 40  # It did look at the code.
     assert own_words(official.OfficialSourceError("no text")) == "no text"
 
 
