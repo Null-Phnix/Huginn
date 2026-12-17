@@ -3,6 +3,9 @@
 import base64
 import json
 import logging
+import os
+import subprocess
+import sys
 import zlib
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
@@ -137,9 +140,9 @@ def _block(kind, body):
     return len(body).to_bytes(4, "big") + kind + body + zlib.crc32(kind + body).to_bytes(4, "big")
 
 
-def _png(pixels=zlib.compress(b"\x00\x00")):  # One black point.
-    head = _block(b"IHDR", bytes([0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0]))
-    return b"\x89PNG\r\n\x1a\n" + head + _block(b"IDAT", pixels) + _block(b"IEND", b"")
+def _png(width=1, height=1):  # A real picture: one black point.
+    head = _block(b"IHDR", width.to_bytes(4, "big") + height.to_bytes(4, "big") + bytes([8, 0, 0, 0, 0]))
+    return b"\x89PNG\r\n\x1a\n" + head + _block(b"IDAT", zlib.compress(b"\x00\x00")) + _block(b"IEND", b"")
 
 
 PNG = _png()
@@ -185,8 +188,8 @@ def test_picture_is_not_replaced_by_its_own_metadata(tmp_path, name, body):
         ScrapeData(screenshot="   ", metadata={"status_code": 200}),
         _shot(b"<html>no picture</html>"),
         _shot(PNG[:-4]),
-        _shot(PNG.replace(b"\x00\x00\x00\x01\x00", b"\x00\x00\x00\x02\x00")),  # A checksum does not fit.
-        _shot(_png(b"no pixels")),
+        _shot(_png(width=0)),
+        _shot(_png(height=0)),
         _shot(PNG[:8] + PNG[-12:]),
         _shot(PNG[:-12]),  # The end is missing.
         _shot(PNG[:8] + PNG[33:]),  # The size of the picture is missing.
@@ -217,14 +220,15 @@ def test_write_that_fails_halfway_leaves_the_picture_alone(old, monkeypatch):
     assert (result.exit_code, _pictures(old)) == (1, OLD)
 
 
-def test_replaced_picture_keeps_its_rights_and_its_link(tmp_path):
+@pytest.mark.parametrize("mode", [0o640, 0o666])
+def test_replaced_picture_keeps_its_rights_and_its_link(tmp_path, mode):
     (tmp_path / "real.png").write_bytes(b"old picture")
-    (tmp_path / "real.png").chmod(0o640)
+    (tmp_path / "real.png").chmod(mode)
     (tmp_path / "shot.png").symlink_to("real.png")
     assert _invoke(["-f", "screenshot", "-o", str(tmp_path / "shot.png")], _shot())[0].exit_code == 0
     assert (tmp_path / "shot.png").is_symlink()
     assert (tmp_path / "real.png").read_bytes() == PNG
-    assert (tmp_path / "real.png").stat().st_mode & 0o777 == 0o640
+    assert (tmp_path / "real.png").stat().st_mode & 0o777 == mode
 
 
 def test_new_picture_gets_the_rights_of_an_ordinary_file(tmp_path):
@@ -272,19 +276,77 @@ def test_screenshot_command_decides_the_same_way(old, data, code):
 
 
 @pytest.mark.parametrize("data", [_shot(), ScrapeData(metadata={"status_code": 200})])
-@pytest.mark.parametrize("out", ["missing/result.json", "locked.json"])
+@pytest.mark.parametrize("out", ["missing/result.json", "folder"])
 def test_text_that_cannot_be_written_leaves_the_picture_alone(old, data, out):
-    (old / "locked.json").write_text("old text")
-    (old / "locked.json").chmod(0o444)
+    """Both fail for root too."""
+    (old / "folder").mkdir()
     result, _ = _invoke(["-f", "screenshot", "-o", out], data)
     assert result.exit_code == 1
-    assert _pictures(old) == {**OLD, "locked.json": b"old text"}
+    (old / "folder").rmdir()
+    assert _pictures(old) == OLD
 
 
-def test_read_only_picture_is_not_replaced(old):
-    (old / "shot.png").chmod(0o444)
+def test_picture_that_may_not_be_written_is_not_replaced(old, monkeypatch):
+    """Root may write everything, so the answer of the system is given here."""
+    monkeypatch.setattr("huginn.scrape_files.os.access", lambda path, right: right != os.W_OK)
     result, _ = _invoke(["-f", "screenshot", "-o", "shot.png"], _shot())
     assert (result.exit_code, _pictures(old)) == (1, OLD)
+
+
+def test_folder_in_the_place_of_the_picture(tmp_path):
+    (tmp_path / "shot.png").mkdir()
+    result, _ = _invoke(["-f", "screenshot", "-o", str(tmp_path / "shot.png")], _shot())
+    assert result.exit_code == 1
+    assert [path.name for path in tmp_path.iterdir()] == ["shot.png"]
+
+
+@pytest.mark.parametrize("link", ["symlink_to", "hardlink_to"])
+def test_text_and_picture_in_one_file_are_refused_before_the_scrape(old, link):
+    (old / "result.json").write_text("old text")
+    (old / "example.com.png").unlink()
+    getattr(old / "example.com.png", link)(old / "result.json")
+    result, scraper = _invoke(["-f", "screenshot", "-o", "result.json"], _shot())
+    assert result.exit_code == 1
+    assert "the same file as result.json" in " ".join(result.stderr.split())
+    assert (old / "result.json").read_text() == "old text"
+    scraper.scrape.assert_not_called()
+
+
+def test_link_to_a_result_that_is_not_there_yet_is_refused_too(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "example.com.png").symlink_to("result.json")
+    assert _invoke(["-f", "screenshot", "-o", "result.json"], _shot())[0].exit_code == 1
+    assert not (tmp_path / "result.json").exists()
+
+
+@pytest.mark.parametrize("data", [_shot(), _shot(status_code=403)])
+def test_link_made_during_the_scrape_is_not_followed(old, data):
+    (old / "result.json").write_text("old text")
+
+    async def scrape(**_):
+        (old / "result.json").unlink()
+        (old / "result.json").symlink_to("shot.png")
+        return data.model_copy(deep=True)
+
+    with patch("huginn.cli._get_browser", AsyncMock()), patch("huginn.scraper.Scraper", return_value=Mock(scrape=scrape)):
+        result = runner.invoke(cli, ["scrape", "https://example.com", "-f", "screenshot", "-o", "result.json"])
+    assert result.exit_code == 1
+    assert (old / "shot.png").read_bytes() == (old / "example.com.png").read_bytes() == b"old picture"
+
+
+def test_picture_stays_private_while_it_is_replaced(old, monkeypatch):
+    (old / "shot.png").chmod(0o600)
+    seen = []
+    real = os.fdopen
+
+    def look(handle, mode):
+        seen.append(os.fstat(handle).st_mode & 0o777)
+        return real(handle, mode)
+
+    monkeypatch.setattr("huginn.scrape_files.os.fdopen", look)
+    assert _invoke(["-f", "screenshot", "-o", "shot.png"], _shot())[0].exit_code == 0
+    assert seen == [0o600]
+    assert (old / "shot.png").stat().st_mode & 0o777 == 0o600
 
 
 @pytest.mark.parametrize(("data", "code"), [(_shot(), 0), (_shot(status_code=403), 1)])
@@ -297,18 +359,20 @@ def test_link_to_a_picture_is_a_picture(old, data, code):
     assert _invoke(["-f", "markdown", "-o", "result.json"], OK)[0].exit_code == 1
 
 
-def test_second_name_of_a_picture_gets_the_text_alone(old):
-    (old / "result.json").hardlink_to(old / "example.com.png")
-    result, _ = _invoke(["-f", "markdown", "-o", "result.json"], OK)
-    assert result.exit_code == 0, result.output
-    assert (old / "example.com.png").read_bytes() == b"old picture"
-    assert json.loads((old / "result.json").read_text())["markdown"]
-
-
 def test_device_is_written_and_not_replaced():
     result, _ = _invoke(["-f", "markdown", "-o", "/dev/null"], OK)
     assert result.exit_code == 0, result.output
     assert not Path("/dev/null").is_file()
+
+
+def test_result_can_go_to_a_pipe_by_its_path():
+    """With a real pipe, which click's runner does not have."""
+    program = (
+        "from pathlib import Path\nfrom huginn.scrape_files import choose_targets, write_text\n"
+        "write_text(choose_targets('/dev/stdout', 'https://example.com', wants_picture=True).text, 'the result')\n"
+    )
+    done = subprocess.run([sys.executable, "-c", program], capture_output=True, text=True, timeout=60)
+    assert done.stdout == "the result", done.stderr
 
 
 @pytest.mark.parametrize(
