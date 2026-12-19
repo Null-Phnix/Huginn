@@ -703,6 +703,46 @@ async def test_a_refused_download_named_like_an_error_keeps_the_session(daemon, 
     assert SID in get_state().browser_sessions
 
 
+# What the daemon can refuse a read with, and what Huginn makes of each.
+DAEMON_REFUSALS = [
+    ("DownloadNotFound", 404, "download_not_found", False),
+    ("DownloadNotComplete", 409, "download_incomplete", True),
+    ("InvalidDownloadId", 422, "invalid_download_id", False),
+    ("CapabilityDenied", 403, "downloads_disabled", False),
+    # Anything else is the daemon's trouble, and may pass.
+    ("DownloadReadFailed", 502, "browser_download_failed", True),
+    ("InvalidOffset", 502, "browser_download_failed", True),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("category", "status", "code", "retryable"), DAEMON_REFUSALS)
+async def test_each_refusal_of_the_daemon_has_its_status_and_code(
+    daemon, config, category, status, code, retryable
+):
+    daemon.errors["get_download"] = (category, f"download {F}, offset 0")
+    async with _client(config) as client:
+        await _open(client, allow_downloads=True)
+        response = await client.get(_file_url(F), headers=AUTH)
+
+    detail = response.json()["detail"]
+    assert response.status_code == status
+    assert (detail["code"], detail["retryable"], detail["layer"]) == (code, retryable, "starsearch")
+    assert SID in get_state().browser_sessions
+
+
+@pytest.mark.asyncio
+async def test_a_list_the_daemon_could_not_make_may_be_asked_again(daemon, config):
+    async with _client(config) as client:
+        await _open(client, allow_downloads=True)
+        daemon.errors["list_downloads"] = ("DownloadListFailed", "Permission denied (os error 13)")
+        response = await client.get(f"/v1/browser/sessions/{SID}/downloads", headers=AUTH)
+
+    assert response.status_code == 502
+    assert response.json()["detail"]["code"] == "browser_download_failed"
+    assert response.json()["detail"]["retryable"] is True
+
+
 @pytest.mark.asyncio
 async def test_a_detail_that_reads_like_a_category_does_not_choose_the_error(daemon, config):
     daemon.errors["get_download"] = ("DownloadReadFailed", "CapabilityDenied: I/O error")
