@@ -30,8 +30,8 @@ STARSEARCH_DOWNLOADS_VERSION = "StarSearch commit 307c10d (forge change 991)"
 # An id as Chromium makes one for a download, and as StarSearch checks it.
 _DOWNLOAD_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
-# StarSearch cuts a suggested file name to 255 bytes, so it has no more letters.
-_SUGGESTED_NAME_CHARS = 255
+# StarSearch cuts a suggested file name to 255 bytes of UTF-8.
+_SUGGESTED_NAME_BYTES = 255
 
 
 class PieceError(ValueError):
@@ -111,13 +111,23 @@ def checked_began(result: Any) -> None:
     if not isinstance(began, list):
         raise HuginnValueError("StarSearch navigate returned a download with no list of what began")
     for entry in began:
-        name = entry.get("suggested_filename") if isinstance(entry, dict) else None
         if (
-            not isinstance(name, str)
-            or len(name) > _SUGGESTED_NAME_CHARS
+            not isinstance(entry, dict)
+            or not _is_suggested_name(entry.get("suggested_filename"))
             or not is_download_id(entry.get("id"))
         ):
             raise HuginnValueError("StarSearch navigate returned an invalid begun download")
+
+
+def _is_suggested_name(value: object) -> bool:
+    """Whether this is a suggested file name as StarSearch gives one: text of at most 255 bytes."""
+    if not isinstance(value, str):
+        return False
+    try:
+        return len(value.encode("utf-8")) <= _SUGGESTED_NAME_BYTES
+    except UnicodeEncodeError:
+        # Half of a surrogate pair. StarSearch cannot send one, and it cannot go into an answer.
+        return False
 
 
 def checked_piece(

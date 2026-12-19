@@ -427,6 +427,12 @@ BAD_BEGAN = [
     [{"id": F.upper(), "suggested_filename": "report.pdf"}],
     [{"id": F, "suggested_filename": 7}],
     [{"id": F, "suggested_filename": "a" * 256}],
+    # 128 letters of two bytes each: 256 bytes.
+    [{"id": F, "suggested_filename": "é" * 128}],
+    # Half of a surrogate pair is not text that can be sent on.
+    [{"id": F, "suggested_filename": "report\ud800.pdf"}],
+    # Not an entry at all, beside one that is.
+    [{"id": F, "suggested_filename": "report.pdf"}, None],
     # One that is wrong beside one that is right.
     [{"id": F, "suggested_filename": "report.pdf"}, {"id": G}],
 ]
@@ -440,8 +446,25 @@ async def test_a_list_of_begun_downloads_that_is_not_one_is_not_passed_on(daemon
         await _open(client, allow_downloads=True)
         response = await _navigate(client, "https://example.com/report.pdf")
 
+    detail = response.json()["detail"]
     assert response.status_code == 502
-    assert response.json()["detail"]["code"] == "invalid_daemon_response"
+    assert detail["code"] == "invalid_daemon_response"
+    # The visit went through, so asking again could begin the download a second time.
+    assert detail["retryable"] is False
+    assert "do not repeat it" in detail["message"]
+    assert "List the session's downloads" in detail["message"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["a" * 255, "é" * 127, "é" * 127 + "a", "報告.pdf", ""])
+async def test_a_suggested_name_of_at_most_255_bytes_is_passed_on(daemon, config, name):
+    daemon.began = [{"id": F, "suggested_filename": name}]
+    async with _client(config) as client:
+        await _open(client, allow_downloads=True)
+        response = await _navigate(client, "https://example.com/report.pdf")
+
+    assert response.status_code == 200
+    assert response.json()["result"]["download"]["began"] == [{"id": F, "suggested_filename": name}]
 
 
 def test_a_download_with_no_list_at_all_is_not_one():
@@ -543,6 +566,7 @@ async def test_closing_a_session_the_daemon_no_longer_has_is_already_closed(daem
     assert tracked.json()["status"] == "already_closed"
     assert SID not in get_state().browser_sessions
     assert unknown.status_code == 200
+    assert unknown.json()["status"] == "already_closed"
 
 
 def _piece(**change) -> dict:

@@ -1006,8 +1006,14 @@ def create_browser_sessions_router(config: HuginnConfig, verify_api_key) -> APIR
                 try:
                     checked_began(result)
                 except ValueError as exc:
+                    # The visit went through, so a second one could begin the download twice.
                     raise _download_error(
-                        502, "invalid_daemon_response", str(exc), layer="starsearch", retryable=True
+                        502,
+                        "invalid_daemon_response",
+                        f"{exc}. The visit went through: do not repeat it. "
+                        "List the session's downloads to see what began.",
+                        layer="starsearch",
+                        retryable=False,
                     ) from exc
             if req.command == BrowserCommand.GET_CONTENT and req.selector is not None:
                 # An older daemon sends the whole page, and parsing that can take seconds.
@@ -1182,6 +1188,7 @@ def create_browser_sessions_router(config: HuginnConfig, verify_api_key) -> APIR
         state = get_state()
         if session_id not in state.browser_sessions:
             response: dict[str, Any] = {}
+            gone = False
             try:
                 response = await daemon_command({"v": 1, "cmd": "close_session", "sid": session_id})
             except Exception as exc:
@@ -1195,9 +1202,10 @@ def create_browser_sessions_router(config: HuginnConfig, verify_api_key) -> APIR
                             "retryable": True,
                         },
                     ) from exc
+                gone = True
             daemon_result = response.get("result") or {}
             warnings = daemon_result.get("warnings") or []
-            if daemon_result.get("already_closed") is True:
+            if gone or daemon_result.get("already_closed") is True:
                 status = "already_closed"
             elif warnings:
                 status = "closed_with_warnings"
