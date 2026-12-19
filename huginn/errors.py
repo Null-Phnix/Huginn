@@ -11,7 +11,7 @@ from typing import Any
 
 # The kinds StarSearch gives. Any other first word may come from a page.
 _DAEMON_KINDS = frozenset(
-    "AuditUnavailable AuthenticationFailed BrowserLaunchFailed CapabilityDenied CapacityExceeded ClickFailed "
+    "AmbiguousDownload AuditUnavailable AuthenticationFailed BrowserLaunchFailed CapabilityDenied CapacityExceeded ClickFailed "
     "ContextAlreadyExists ContextConfigMismatch ContextCorrupt ContextInUse ContextLimitExceeded ContextNotFound "
     "ContextQuarantined ContextRequiresProcessIsolation ContextStoreIO ContextStoreUnsafe DNSResolutionFailed "
     "DaemonShuttingDown DocumentChanged DocumentMismatch DocumentUnknown DownloadNotFound DownloadReadFailed "

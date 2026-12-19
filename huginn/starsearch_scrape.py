@@ -217,13 +217,19 @@ class StarSearchEmptyPageError(RuntimeError):
         super().__init__(f"StarSearch {where}, but the page had no content to read")
 
 
+# What the daemon answers when a visit became a download and not a page.
+# DownloadRefused: the session has downloads off, as every scrape's session has
+# (StarSearch change 981). AmbiguousDownload: the session has downloads on and
+# the visit cannot name its one download. Either way there is no page.
+_DOWNLOAD_CATEGORIES = frozenset({"DownloadRefused", "AmbiguousDownload"})
+
+
 class FileDownloadError(HuginnRuntimeError):
     """The address is a file the browser would save, not a page to read.
 
-    StarSearch refuses downloads in a scrape's session and answers
-    DownloadRefused (its change 981). Any other browser would be offered the
-    same file, so this is final. *own_download* is the direct download Huginn
-    tried first, when it tried one and it failed.
+    The daemon said so with one of _DOWNLOAD_CATEGORIES. Any other browser
+    would be offered the same file, so this is final. *own_download* is the
+    direct download Huginn tried first, when it tried one and it failed.
     """
 
     def __init__(self, url: str, own_download: Optional[BaseException] = None):
@@ -871,7 +877,7 @@ async def scrape(
             if navigation.get("refused"):
                 # The host wants to be left alone, so no new session asks it again.
                 raise StarSearchEmptyPageError(url, navigation.get("refused_at"), 429) from exc
-            if daemon_category(exc) == "DownloadRefused":
+            if daemon_category(exc) in _DOWNLOAD_CATEGORIES:
                 # Permanent: the address is a file. A new session is offered the same one.
                 raise FileDownloadError(url) from exc
             if attempt == retries - 1:

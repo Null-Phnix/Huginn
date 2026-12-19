@@ -362,9 +362,19 @@ REFUSED_DOWNLOAD = {
 }
 
 
+# The same shape, for a session with downloads on whose visit cannot name its
+# one download. Only the error field is read, so the words of the detail do not matter.
+AMBIGUOUS_DOWNLOAD = {
+    "ok": False,
+    "error": "AmbiguousDownload",
+    "detail": "the visit started a download and cannot say which one is its own",
+}
+
+
 @pytest.mark.asyncio
-async def test_a_refused_download_is_a_file_download_and_no_new_session_asks_again(daemon_answering):
-    daemon = daemon_answering(REFUSED_DOWNLOAD)
+@pytest.mark.parametrize("answer", [REFUSED_DOWNLOAD, AMBIGUOUS_DOWNLOAD, {"ok": False, "error": "DownloadRefused"}])
+async def test_a_visit_that_became_a_download_is_a_file_download_and_no_new_session_asks_again(daemon_answering, answer):
+    daemon = daemon_answering(answer)
 
     with pytest.raises(starsearch_scrape.FileDownloadError) as refused:
         await starsearch_scrape.scrape("https://alice:Secret@files.example/a.zip?token=Secret", retries=3)
@@ -373,7 +383,13 @@ async def test_a_refused_download_is_a_file_download_and_no_new_session_asks_aga
     text = str(refused.value)
     assert text.startswith("https://files.example/a.zip is a file download, not a page")
     assert "a browser session with allow_downloads=true" in text and "download it directly" in text
-    assert "Secret" not in text and "DownloadRefused" not in text
+    assert "Secret" not in text and "DownloadRefused" not in text and "AmbiguousDownload" not in text
+
+
+@pytest.mark.parametrize("kind", ["DownloadRefused", "AmbiguousDownload"])
+def test_both_download_answers_are_kinds_the_daemon_gives(kind):
+    """So a caller of a browser session is told the kind, and not "no known kind of error"."""
+    assert starsearch_scrape.StarSearchError("navigate", kind, "a detail").public == f"StarSearch navigate failed: {kind}"
 
 
 @pytest.mark.asyncio
