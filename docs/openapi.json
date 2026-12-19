@@ -3385,6 +3385,7 @@
           "Browser Sessions"
         ],
         "summary": "List Downloads",
+        "description": "The downloads in the session's folder, each by the id Chromium gave it.\n\nIt has no file names. The name a page suggested for a download comes\nwith the answer to the visit that began it, in `download.began`.",
         "operationId": "list_downloads_v1_browser_sessions__session_id__downloads_get",
         "parameters": [
           {
@@ -3443,7 +3444,7 @@
           "Browser Sessions"
         ],
         "summary": "Get Download",
-        "description": "Stream one finished file, read from StarSearch one checked piece at a time.\n\nErrors found before the first byte are JSON errors. A piece that fails\nlater ends the connection early, so the body is shorter than its\nContent-Length and the caller can tell.",
+        "description": "Stream one complete download, read from StarSearch one checked piece at a time.\n\n`download_id` is an id from the session's download list, or from\n`download.began` of the visit that began it. The file is named by\nthat id in the answer's header, never by a name from a page.\n\nErrors found before the first byte are JSON errors. A piece that fails\nlater ends the connection early, so the body is shorter than its\nContent-Length and the caller can tell.",
         "operationId": "get_download_v1_browser_sessions__session_id__downloads_file_get",
         "parameters": [
           {
@@ -3456,14 +3457,12 @@
             }
           },
           {
-            "name": "name",
+            "name": "download_id",
             "in": "query",
             "required": true,
             "schema": {
               "type": "string",
-              "minLength": 1,
-              "maxLength": 1024,
-              "title": "Name"
+              "title": "Download Id"
             }
           },
           {
@@ -4210,31 +4209,33 @@
         ],
         "title": "BrowserContextResponse"
       },
-      "BrowserDownloadFile": {
+      "BrowserDownload": {
         "properties": {
-          "name": {
+          "id": {
             "type": "string",
-            "title": "Name"
+            "title": "Id",
+            "description": "The download's id: pass it to the file route as download_id"
           },
           "size": {
             "type": "integer",
             "minimum": 0.0,
-            "title": "Size"
+            "title": "Size",
+            "description": "The file's bytes, or what has arrived so far"
           },
           "complete": {
             "type": "boolean",
             "title": "Complete",
-            "description": "False while the browser is still writing the file"
+            "description": "True once the file is finished and kept. Only then can it be fetched"
           }
         },
         "type": "object",
         "required": [
-          "name",
+          "id",
           "size",
           "complete"
         ],
-        "title": "BrowserDownloadFile",
-        "description": "One file a session downloaded. The name comes from the page: treat it as data."
+        "title": "BrowserDownload",
+        "description": "One download in a session's folder, named by the id Chromium gave it."
       },
       "BrowserDownloadListResponse": {
         "properties": {
@@ -4247,12 +4248,12 @@
             "type": "string",
             "title": "Id"
           },
-          "files": {
+          "downloads": {
             "items": {
-              "$ref": "#/components/schemas/BrowserDownloadFile"
+              "$ref": "#/components/schemas/BrowserDownload"
             },
             "type": "array",
-            "title": "Files"
+            "title": "Downloads"
           }
         },
         "type": "object",
@@ -4483,7 +4484,8 @@
             "$ref": "#/components/schemas/BrowserCommand"
           },
           "result": {
-            "title": "Result"
+            "title": "Result",
+            "description": "What StarSearch answered. A navigate to a file, in a session with downloads on, has download.began and no url: the downloads that began in the tab right after the visit, each with its id and suggested_filename. The list says what began, not which download the visit started: a script on the page can add to it. suggested_filename is text from a page."
           },
           "security": {
             "additionalProperties": true,

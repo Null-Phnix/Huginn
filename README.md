@@ -65,7 +65,7 @@ Blackreach handles "go find me state space model papers from 2024." Huginn handl
 - StarSearch changes browser identity signals; it does not create a new IP, residential egress, or geographic location.
 - `direct` egress is the default. Real rotation requires explicitly configured proxy endpoints; unhealthy endpoints cool down and no proxy policy silently falls back to direct.
 - Browser sessions are local, authenticated, capacity-limited StarSearch sessions. Named contexts preserve Chromium profile state on this host, but runtime session IDs do not survive restart. This is not managed multi-host Browserbase, public live view, or durable remote CDP.
-- Downloads stay in StarSearch, in the session's profile, and are removed when the session closes. Huginn streams a file in 8 MB pieces and checks the name, offset and size of each, so it never holds a whole file. An unfinished file is a 409 `download_incomplete`. A file name comes from the page: it is never used as a path and reaches a header only encoded. Downloads need StarSearch commit 5e83fc3 (forge change 949) or newer; with an older daemon a session that asks for them is closed at once with `starsearch_downloads_unsupported`.
+- Downloads stay in StarSearch, in a folder of the session's own, and are removed when the session closes. A download is named by the id Chromium gave it, in StarSearch and in Huginn. Huginn streams a file in 8 MB pieces and checks the id, offset and size of each, so it never holds a whole file. A download that is not complete is a 409 `download_incomplete`. The file name a page suggested comes only with the visit's answer (`result.download.began`): Huginn passes it on as JSON and never uses it as a path or in a header. Downloads need StarSearch commit 307c10d (forge change 991) or newer; with a daemon that has no download commands a session that asks for them is closed at once with `starsearch_downloads_unsupported`.
 - Browser-origin access is disabled by default. Set `HUGINN_CORS_ORIGINS` to a comma-separated allowlist only for a trusted UI; wildcard CORS requires API authentication.
 - The production image does not install Playwright Chromium; StarSearch is the sole browser runtime. A compatibility image must be built explicitly with `HUGINN_INSTALL_PLAYWRIGHT_BROWSER=1` and still requires `HUGINN_ALLOW_PLAYWRIGHT_FALLBACK=true` at runtime.
 - Structured LLM extraction still needs a configured local or hosted model. Search, scrape, crawl, screenshots, and browser commands do not need an LLM key.
@@ -126,9 +126,13 @@ curl -X POST http://127.0.0.1:7432/v1/browser/sessions \
   -H "Authorization: Bearer $(<~/.config/huginn/api-key)" \
   -H "Content-Type: application/json" \
   -d '{"allow_downloads":true}'
+# A navigate to a file answers with result.download.began: the downloads that
+# began in the tab right after the visit, each with "id" and "suggested_filename".
+# The list shows what began, not which one the visit started: a script on the
+# page can add to it. Fetch a file by its id once the list shows it complete.
 curl "http://127.0.0.1:7432/v1/browser/sessions/$SID/downloads" \
   -H "Authorization: Bearer $(<~/.config/huginn/api-key)"
-curl -o report.pdf "http://127.0.0.1:7432/v1/browser/sessions/$SID/downloads/file?name=report.pdf" \
+curl -o report.pdf "http://127.0.0.1:7432/v1/browser/sessions/$SID/downloads/file?download_id=$DOWNLOAD_ID" \
   -H "Authorization: Bearer $(<~/.config/huginn/api-key)"
 
 # Preview retention/quota cleanup. Applying requires an explicit dry_run=false.
@@ -240,9 +244,9 @@ huginn config                   # Show current config
 | `/v1/evidence` | POST | Search, read the best pages, and return only the passages that fit a question, each with its address. `urls` reads given pages instead of searching. When the engines fail or their results do not fit, Wikipedia, PubMed and Stack Exchange are searched instead, and `searched` says so. No model |
 | `/v1/batch/scrape` | POST | Start a durable batch scrape |
 | `/v1/browser/sessions` | POST/GET | Create or list authenticated browser sessions |
-| `/v1/browser/sessions/{id}/commands` | POST | Execute a typed StarSearch command. A `navigate` that turns into a file download returns `result.download` with the file's suggested name. In a session with downloads off it is a 403 `downloads_disabled` |
-| `/v1/browser/sessions/{id}/downloads` | GET | Files the session downloaded: `name`, `size` and `complete`. Needs a session opened with `allow_downloads: true` |
-| `/v1/browser/sessions/{id}/downloads/file?name=` | GET | One finished file as `application/octet-stream`, streamed from StarSearch in checked 8 MB pieces |
+| `/v1/browser/sessions/{id}/commands` | POST | Execute a typed StarSearch command. A `navigate` that turns into a file download returns `result.download.began`: the downloads that began in the tab right after the visit, each with `id` and `suggested_filename`. It shows what began, not which download the visit started: a script on the page can add to it. `suggested_filename` is text from a page. In a session with downloads off it is a 403 `downloads_disabled`. When StarSearch could not read what began it is a 409 `ambiguous_download` |
+| `/v1/browser/sessions/{id}/downloads` | GET | The session's downloads: `id`, `size` and `complete`. No file names: a name comes only with `began`. Needs a session opened with `allow_downloads: true` |
+| `/v1/browser/sessions/{id}/downloads/file?download_id=` | GET | One complete download as `application/octet-stream`, streamed from StarSearch in checked 8 MB pieces. The header names the file by its id. A download that is not complete yet is a 409 `download_incomplete` |
 | `/v1/browser/contexts` | GET | List authenticated host-local persistent contexts |
 | `/v1/browser/contexts/prune` | POST | Preview or explicitly apply inactive retention/quota pruning |
 | `/v1/browser/contexts/{context_id}/recover` | POST | Confirmed fail-closed quarantine recovery |

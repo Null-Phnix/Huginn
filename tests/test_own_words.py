@@ -21,7 +21,7 @@ from huginn.research import ResearchAgent
 from huginn.scraper import Scraper, UnsupportedRenderModeError
 from huginn.searcher import Searcher
 from huginn.security import validate_public_url
-from huginn.session_downloads import PieceError, checked_piece
+from huginn.session_downloads import PieceError, checked_began, checked_downloads, checked_piece
 from huginn.state import get_state, reset_state
 from huginn.web_address import own_words
 
@@ -204,7 +204,13 @@ def test_no_other_place_passes_the_text_of_an_error_on():
     }
     assert {name: where for name, where in quoting.items() if name not in _MAY_QUOTE} == {}
     assert set(quoting["routers/evidence.py"]) == {"evidence"}
-    assert set(quoting["routers/browser_sessions.py"]) == {"read_piece", "list_downloads", "get_download"}
+    # run_command quotes one error: checked_began's, about a list of begun downloads.
+    assert set(quoting["routers/browser_sessions.py"]) == {
+        "read_piece",
+        "list_downloads",
+        "get_download",
+        "run_command",
+    }
 
 
 def test_the_rule_sees_what_it_should():
@@ -234,10 +240,19 @@ async def test_words_about_a_wrong_option_do_not_repeat_it(monkeypatch):
 
 
 def test_words_about_a_reply_of_the_daemon_do_not_repeat_it():
-    good = {"name": "f", "offset": 0, "size": 1, "data": "YQ==", "last": True, "complete": True}
-    for wrong in ({"name": "Secret"}, {"offset": {"token": "Secret"}}, {"complete": "Secret"}, {"last": "Secret"}, {"data": "Secret!"}):
+    download = "0f000000-0000-4000-8000-000000000001"
+    good = {"id": download, "offset": 0, "size": 1, "data": "YQ==", "last": True}
+    for wrong in ({"id": "Secret"}, {"offset": {"token": "Secret"}}, {"size": "Secret"}, {"last": "Secret"}, {"data": "Secret!"}):
         with pytest.raises(PieceError) as info:
-            checked_piece({**good, **wrong}, name="f", offset=0, size=None)
+            checked_piece({**good, **wrong}, download_id=download, offset=0, size=None)
+        assert "Secret" not in str(info.value)
+    # The list of downloads and the list of begun downloads: what a page or the daemon put in them is not repeated.
+    with pytest.raises(HuginnValueError) as info:
+        checked_downloads({"downloads": [{"id": "Secret", "size": 1, "complete": True}]})
+    assert "Secret" not in str(info.value)
+    for began in ([{"id": "Secret", "suggested_filename": "a"}], [{"id": download, "suggested_filename": {"x": "Secret"}}], "Secret"):
+        with pytest.raises(HuginnValueError) as info:
+            checked_began({"download": {"began": began}})
         assert "Secret" not in str(info.value)
     with pytest.raises(HuginnValueError) as info:
         starsearch_scrape.validate_egress_descriptor({"gateway_enforced": True, "mode": "Secret"}, proxy_configured=False)

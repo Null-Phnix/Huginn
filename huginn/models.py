@@ -1025,22 +1025,33 @@ class BrowserSessionCommandResponse(BaseModel):
     success: bool = True
     id: str
     command: BrowserCommand
-    result: Any = None
+    result: Any = Field(
+        None,
+        description=(
+            "What StarSearch answered. A navigate to a file, in a session with downloads on, "
+            "has download.began and no url: the downloads that began in the tab right after "
+            "the visit, each with its id and suggested_filename. The list says what began, "
+            "not which download the visit started: a script on the page can add to it. "
+            "suggested_filename is text from a page."
+        ),
+    )
     security: Dict[str, Any] = Field(default_factory=dict)
 
 
-class BrowserDownloadFile(BaseModel):
-    """One file a session downloaded. The name comes from the page: treat it as data."""
+class BrowserDownload(BaseModel):
+    """One download in a session's folder, named by the id Chromium gave it."""
 
-    name: str
-    size: int = Field(ge=0)
-    complete: bool = Field(description="False while the browser is still writing the file")
+    id: str = Field(description="The download's id: pass it to the file route as download_id")
+    size: int = Field(ge=0, description="The file's bytes, or what has arrived so far")
+    complete: bool = Field(
+        description="True once the file is finished and kept. Only then can it be fetched"
+    )
 
 
 class BrowserDownloadListResponse(BaseModel):
     success: bool = True
     id: str
-    files: List[BrowserDownloadFile] = Field(default_factory=list)
+    downloads: List[BrowserDownload] = Field(default_factory=list)
 
 
 class BrowserSessionCloseResponse(BaseModel):

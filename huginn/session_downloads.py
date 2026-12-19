@@ -1,20 +1,22 @@
 """Files a StarSearch browser session downloaded, read in checked pieces.
 
-StarSearch keeps a session's downloads in the session's profile and hands them
-out in base64 pieces of at most 8 MB (`get_download`). Huginn streams them to
-the caller one piece at a time, so it never holds a whole file. Every piece is
-checked against the first one, because a piece that does not fit would put
-wrong bytes in the middle of a file that still looks whole.
+StarSearch keeps a session's downloads in a folder of the session's own, each
+under the id Chromium gave the download, and hands them out in base64 pieces
+of at most 8 MB (`get_download`). Huginn streams them to the caller one piece
+at a time, so it never holds a whole file. Every piece is checked against the
+first one, because a piece that does not fit would put wrong bytes in the
+middle of a file that still looks whole.
 
-The file names come from web pages. They are data: never a path here, and only
-sent in a header after encoding.
+A download is named by its id, here and in StarSearch. The file name a page
+suggested comes only with the answer to the visit that began the download
+(`download.began`). It is data from a page: Huginn passes it on as JSON and
+never puts it in a path or in a header.
 """
 
 from __future__ import annotations
 
 import base64
 import re
-import urllib.parse
 from typing import Any
 
 from .errors import HuginnValueError, text_of
@@ -22,22 +24,18 @@ from .errors import HuginnValueError, text_of
 # StarSearch's own limit for one piece (`PIECE_BYTES` in daemon/src/downloads.rs).
 PIECE_BYTES = 8 * 1024 * 1024
 
-# The longest name the file route takes, so every listed name can be fetched.
-MAX_NAME_CHARS = 1024
+# The first StarSearch whose downloads are named by id and listed by `began`.
+STARSEARCH_DOWNLOADS_VERSION = "StarSearch commit 307c10d (forge change 991)"
 
-# The first StarSearch with list_downloads and get_download.
-STARSEARCH_DOWNLOADS_VERSION = "StarSearch commit 5e83fc3 (forge change 949)"
+# An id as Chromium makes one for a download, and as StarSearch checks it.
+_DOWNLOAD_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
-_UNSAFE_IN_QUOTED_NAME = re.compile(r"[^A-Za-z0-9._ ()-]")
-_FALLBACK_NAME_CHARS = 150
+# StarSearch cuts a suggested file name to 255 bytes, so it has no more letters.
+_SUGGESTED_NAME_CHARS = 255
 
 
 class PieceError(ValueError):
     """A piece of a download that does not fit the file it belongs to."""
-
-
-class DownloadIncompleteError(PieceError):
-    """The browser is still writing the file."""
 
 
 # `_response_error` in starsearch_scrape writes "StarSearch <cmd> failed: <Category>[: detail]".
@@ -63,72 +61,87 @@ def is_unknown_command(error: Exception) -> bool:
     return daemon_category(error) == "ParseError" and "unknown variant" in text_of(error)
 
 
-def is_file_name(name: object) -> bool:
-    """True when `name` can be one plain file name in a download folder."""
-    return (
-        isinstance(name, str)
-        and len(name) <= MAX_NAME_CHARS
-        and name not in {"", ".", ".."}
-        and "/" not in name
-        and "\0" not in name
-    )
+def is_download_id(value: object) -> bool:
+    """True when `value` is a download id: nothing before it and nothing after."""
+    return isinstance(value, str) and _DOWNLOAD_ID.fullmatch(value) is not None
 
 
-def checked_name(name: str) -> str:
-    """The name, if it can be one plain file name. Raises ValueError if not.
+def checked_id(download_id: str) -> str:
+    """The id, if it is one. Raises ValueError if not.
 
-    StarSearch checks the name again; this only refuses what can never be a
-    file there, before a browser is asked.
+    StarSearch checks the id again; this refuses what can never name a
+    download there, before a browser is asked.
     """
-    if not is_file_name(name):
-        raise HuginnValueError("name must be one file name from the session's download list")
-    return name
+    if not is_download_id(download_id):
+        raise HuginnValueError("download_id must be an id from the session's download list")
+    return download_id
 
 
-def checked_files(result: Any) -> list[dict[str, Any]]:
-    """The file list of a `list_downloads` answer. Raises ValueError on any other shape."""
-    files = result.get("files") if isinstance(result, dict) else None
-    if not isinstance(files, list):
-        raise HuginnValueError("StarSearch list_downloads returned no file list")
+def checked_downloads(result: Any) -> list[dict[str, Any]]:
+    """The downloads of a `list_downloads` answer. Raises ValueError on any other shape."""
+    downloads = result.get("downloads") if isinstance(result, dict) else None
+    if not isinstance(downloads, list):
+        raise HuginnValueError("StarSearch list_downloads returned no list of downloads")
     checked = []
-    for entry in files:
+    for entry in downloads:
         if (
             not isinstance(entry, dict)
-            or not is_file_name(entry.get("name"))
+            or not is_download_id(entry.get("id"))
             or type(entry.get("size")) is not int
             or entry["size"] < 0
             or not isinstance(entry.get("complete"), bool)
         ):
-            raise HuginnValueError("StarSearch list_downloads returned an invalid file entry")
-        checked.append(
-            {"name": entry["name"], "size": entry["size"], "complete": entry["complete"]}
-        )
+            raise HuginnValueError("StarSearch list_downloads returned an invalid download")
+        checked.append({"id": entry["id"], "size": entry["size"], "complete": entry["complete"]})
     return checked
 
 
-def checked_piece(piece: Any, *, name: str, offset: int, size: int | None) -> tuple[bytes, int, bool]:
+def checked_began(result: Any) -> None:
+    """Check the downloads a visit lists as begun. Raises ValueError on any other shape.
+
+    A `navigate` that became a download answers with `download.began`: the
+    downloads that began in the tab right after the visit, each with its id
+    and the file name a page suggested. A result with no `download` is a
+    page's, and is not looked at.
+    """
+    if not isinstance(result, dict) or "download" not in result:
+        return
+    download = result["download"]
+    began = download.get("began") if isinstance(download, dict) else None
+    if not isinstance(began, list):
+        raise HuginnValueError("StarSearch navigate returned a download with no list of what began")
+    for entry in began:
+        name = entry.get("suggested_filename") if isinstance(entry, dict) else None
+        if (
+            not isinstance(name, str)
+            or len(name) > _SUGGESTED_NAME_CHARS
+            or not is_download_id(entry.get("id"))
+        ):
+            raise HuginnValueError("StarSearch navigate returned an invalid begun download")
+
+
+def checked_piece(
+    piece: Any, *, download_id: str, offset: int, size: int | None
+) -> tuple[bytes, int, bool]:
     """The bytes of one `get_download` piece, with the file's size and whether it is the last.
 
     `size` is the size the first piece gave, or None for the first piece.
-    Raises PieceError when the piece is for another file or another offset,
-    when the size changed, when the file is not finished, or when the bytes
-    and the `last` flag disagree with the size.
+    Raises PieceError when the piece is of another download or another
+    offset, when the size changed, or when the bytes and the `last` flag
+    disagree with the size. StarSearch sends no piece of a download that is
+    not complete: it answers `DownloadNotComplete`.
     """
     if not isinstance(piece, dict):
         raise PieceError("StarSearch get_download returned no piece")
     # `type(...) is int`: False and 0.0 are equal to 0, and True to 1.
-    if piece.get("name") != name or type(piece.get("offset")) is not int or piece["offset"] != offset:
-        raise PieceError("the piece is of another file or another offset")
+    same_offset = type(piece.get("offset")) is int and piece["offset"] == offset
+    if piece.get("id") != download_id or not same_offset:
+        raise PieceError("the piece is of another download or another offset")
     piece_size = piece.get("size")
     if type(piece_size) is not int or piece_size < 0:
         raise PieceError("the piece has no valid file size")
     if size is not None and piece_size != size:
         raise PieceError(f"the file changed size while it was read: {size} then {piece_size}")
-    complete = piece.get("complete")
-    if complete is False:
-        raise DownloadIncompleteError("the file is still downloading")
-    if complete is not True:
-        raise PieceError("the piece does not say true or false for complete")
     data = piece.get("data")
     if not isinstance(data, str):
         raise PieceError("the piece has no data")
@@ -148,13 +161,10 @@ def checked_piece(piece: Any, *, name: str, offset: int, size: int | None) -> tu
     return chunk, piece_size, is_last
 
 
-def content_disposition(name: str) -> str:
-    """An attachment header that carries a page's file name safely.
+def content_disposition(download_id: str) -> str:
+    """An attachment header that names the file by its download id.
 
-    The quoted name keeps only plain ASCII letters, digits and a few marks, so
-    no quote, backslash, line break or path survives in it. The full name goes
-    in `filename*`, percent-encoded as RFC 6266 and RFC 8187 ask.
+    The id is checked first, so the header holds hex digits and dashes and
+    nothing a page wrote.
     """
-    fallback = _UNSAFE_IN_QUOTED_NAME.sub("_", name)[:_FALLBACK_NAME_CHARS].strip(" .")
-    encoded = urllib.parse.quote(name, safe="", errors="replace")
-    return f"attachment; filename=\"{fallback or 'download'}\"; filename*=UTF-8''{encoded}"
+    return f'attachment; filename="{checked_id(download_id)}"'

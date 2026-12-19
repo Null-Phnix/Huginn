@@ -220,7 +220,7 @@ class StarSearchEmptyPageError(RuntimeError):
 # What the daemon answers when a visit became a download and not a page.
 # DownloadRefused: the session has downloads off, as every scrape's session has
 # (StarSearch change 981). AmbiguousDownload: the session has downloads on and
-# the visit cannot name its one download. Either way there is no page.
+# the daemon could not read which downloads began. Either way there is no page.
 _DOWNLOAD_CATEGORIES = frozenset({"DownloadRefused", "AmbiguousDownload"})
 
 
