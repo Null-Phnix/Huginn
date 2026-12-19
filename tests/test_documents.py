@@ -614,11 +614,15 @@ class TestFileDownload:
 
     async def test_the_caller_gets_its_own_code_and_what_to_do(self, monkeypatch):
         address = "https://files.example/unique-refused-download.zip"
-        monkeypatch.setattr(Scraper, "scrape", AsyncMock(side_effect=FileDownloadError(address)))
+        asked = address + "?token=Secret"
+        # The error holds the address as it was asked, with its query, as the scraper raises it.
+        monkeypatch.setattr(Scraper, "scrape", AsyncMock(side_effect=FileDownloadError(asked)))
         monkeypatch.setattr(get_state(), "browser", MagicMock())
         app = create_app(HuginnConfig())
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            answer = (await client.post("/v1/scrape", json={"url": address + "?token=Secret"})).json()
+            reply = await client.post("/v1/scrape", json={"url": asked})
+        answer = reply.json()
+        assert "Secret" not in reply.text
         assert answer["success"] is False
         assert answer["error_code"] == "file_download"
         assert answer["data"] is None
