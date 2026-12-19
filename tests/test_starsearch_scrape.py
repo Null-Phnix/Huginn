@@ -323,3 +323,71 @@ def test_links_include_nav_when_not_main_content_only():
         html, "https://site.test", [OutputFormat.LINKS], True,
     )
     assert main_only.links == ["https://site.test/article"]
+
+
+class FakeDaemon:
+    """A daemon that gives every new session the same answer to its navigate."""
+
+    def __init__(self, navigate_answer):
+        self.navigate_answer = navigate_answer
+        self.sessions = 0
+
+    async def open_connection(self, *args, **kwargs):
+        self.sessions += 1
+        reader = FakeReader([
+            {"starsearch": "1.0", "compatible": True},
+            {"ok": True, "sid": "sid-1", "result": {"sid": "sid-1", "egress": egress()}},
+            {"sid": "sid-1", **self.navigate_answer},
+            {"ok": True, "sid": "sid-1", "result": {}},
+        ])
+        return reader, FakeWriter()
+
+
+@pytest.fixture
+def daemon_answering(monkeypatch):
+    def start(navigate_answer):
+        daemon = FakeDaemon(navigate_answer)
+        monkeypatch.setenv("HUGINN_STARSEARCH_TCP", "127.0.0.1:7676")
+        monkeypatch.setattr(starsearch_scrape.asyncio, "open_connection", daemon.open_connection)
+        return daemon
+
+    return start
+
+
+# What StarSearch answers since its change 981, word for word.
+REFUSED_DOWNLOAD = {
+    "ok": False,
+    "error": "DownloadRefused",
+    "detail": "the address is a download, and this session's browser refuses downloads; the tab keeps its page",
+}
+
+
+@pytest.mark.asyncio
+async def test_a_refused_download_is_a_file_download_and_no_new_session_asks_again(daemon_answering):
+    daemon = daemon_answering(REFUSED_DOWNLOAD)
+
+    with pytest.raises(starsearch_scrape.FileDownloadError) as refused:
+        await starsearch_scrape.scrape("https://alice:Secret@files.example/a.zip?token=Secret", retries=3)
+
+    assert daemon.sessions == 1
+    text = str(refused.value)
+    assert text.startswith("https://files.example/a.zip is a file download, not a page")
+    assert "a browser session with allow_downloads=true" in text and "download it directly" in text
+    assert "Secret" not in text and "DownloadRefused" not in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", [
+    {"ok": False, "error": "NavigationFailed", "detail": "net::ERR_CONNECTION_RESET"},
+    # The category has its own place. A detail that names another one is not read.
+    {"ok": False, "error": "NavigationFailed", "detail": "net::ERR_ABORTED at https://x.example/DownloadRefused"},
+    {"ok": False, "error": "NavigationFailed: DownloadRefused"},
+])
+async def test_another_daemon_error_is_still_asked_again_and_stays_what_it_was(daemon_answering, answer):
+    daemon = daemon_answering(answer)
+
+    with pytest.raises(starsearch_scrape.StarSearchError, match="navigate failed: NavigationFailed"):
+        await starsearch_scrape.scrape("https://files.example/page", retries=2)
+
+    assert daemon.sessions == 2
+

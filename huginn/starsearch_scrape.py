@@ -39,6 +39,7 @@ from .page_content import (
     unwrap_layout_tables,
 )
 from .proxy import ProxyEndpoint
+from .session_downloads import daemon_category
 from .web_address import own_words, resolve, shown, web_parts, without_credentials
 
 logger = logging.getLogger(__name__)
@@ -214,6 +215,27 @@ class StarSearchEmptyPageError(RuntimeError):
         if status is not None:
             where += f", HTTP {status}"
         super().__init__(f"StarSearch {where}, but the page had no content to read")
+
+
+class FileDownloadError(HuginnRuntimeError):
+    """The address is a file the browser would save, not a page to read.
+
+    StarSearch refuses downloads in a scrape's session and answers
+    DownloadRefused (its change 981). Any other browser would be offered the
+    same file, so this is final. *own_download* is the direct download Huginn
+    tried first, when it tried one and it failed.
+    """
+
+    def __init__(self, url: str, own_download: Optional[BaseException] = None):
+        self.url = url
+        text = (
+            f"{shown(url)} is a file download, not a page, so a scrape has nothing to read. "
+            "To get the file, open a browser session with allow_downloads=true and go to the address, "
+            "or download it directly"
+        )
+        if own_download is not None:
+            text += f". Huginn's own download of it failed: {own_words(own_download)}"
+        super().__init__(text)
 
 
 def _handshake(client_version: str) -> dict:
@@ -849,6 +871,9 @@ async def scrape(
             if navigation.get("refused"):
                 # The host wants to be left alone, so no new session asks it again.
                 raise StarSearchEmptyPageError(url, navigation.get("refused_at"), 429) from exc
+            if daemon_category(exc) == "DownloadRefused":
+                # Permanent: the address is a file. A new session is offered the same one.
+                raise FileDownloadError(url) from exc
             if attempt == retries - 1:
                 raise
             await asyncio.sleep(0.4 * (attempt + 1))

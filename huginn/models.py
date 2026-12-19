@@ -40,6 +40,7 @@ class ErrorCode(str, Enum):
     NOT_FOUND = "not_found"                      # 404
     RATE_LIMITED = "rate_limited"               # 429
     CONTENT_TOO_LARGE = "content_too_large"      # 413
+    FILE_DOWNLOAD = "file_download"              # the address is a file to save, not a page
 
     # Server errors (5xx) — may retry
     TIMEOUT = "timeout"                           # 408 / 504

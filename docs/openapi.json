@@ -5331,6 +5331,7 @@
           "not_found",
           "rate_limited",
           "content_too_large",
+          "file_download",
           "timeout",
           "connection_error",
           "upstream_error",

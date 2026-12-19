@@ -43,6 +43,7 @@ def _map_exception_to_error_code(e: Exception) -> Optional[str]:
         "httpx.connecterror": ErrorCode.CONNECTION_ERROR,
         "circuitopenerror": ErrorCode.CIRCUIT_OPEN,
         "starsearchemptypageerror": ErrorCode.EMPTY_CONTENT,
+        "filedownloaderror": ErrorCode.FILE_DOWNLOAD,
         "valueerror": ErrorCode.INVALID_URL,
         "urllib.error.httperror": ErrorCode.UPSTREAM_ERROR,
         "playwright.timeout": ErrorCode.TIMEOUT,

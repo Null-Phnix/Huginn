@@ -29,9 +29,10 @@ from huginn.documents import (
     fetch_pdf,
     read_pdf,
 )
+from huginn.errors import StarSearchError
 from huginn.models import ErrorCode, OutputFormat, ScrapeData
 from huginn.scraper import Scraper, UnsupportedStarSearchOptionError
-from huginn.starsearch_scrape import StarSearchEmptyPageError
+from huginn.starsearch_scrape import FileDownloadError, StarSearchEmptyPageError
 from huginn.state import get_state
 from huginn.utils import _map_exception_to_error_code
 
@@ -551,6 +552,81 @@ class TestScraper:
         scrape.browser.allow_playwright_fallback = fallback
         with pytest.raises(type(error), match=str(error)):
             await scrape(f"{site}/page")
+
+
+class TestFileDownload:
+    """An address the browser would save as a file is no page, and no other browser is asked."""
+
+    @pytest.mark.parametrize("fallback", [False, True])
+    @pytest.mark.parametrize("mode", ["auto", "starsearch"])
+    async def test_refused_download_is_final_and_opens_no_other_browser(self, scrape, site, monkeypatch, fallback, mode):
+        direct = AsyncMock()
+        monkeypatch.setattr(scraper_module, "fetch_pdf", direct)
+        scrape.browser.allow_playwright_fallback = fallback
+        scrape.browser_fetch.side_effect = FileDownloadError(f"{site}/file")
+        with pytest.raises(FileDownloadError, match="is a file download, not a page") as refused:
+            await scrape(f"{site}/file", render_mode=mode)
+        assert _map_exception_to_error_code(refused.value) == ErrorCode.FILE_DOWNLOAD
+        scrape.browser_fetch.assert_awaited_once()
+        scrape.browser.new_context.assert_not_called()
+        # The file is not fetched to see what it is: it can be large.
+        direct.assert_not_called()
+
+    async def test_another_daemon_error_still_falls_back(self, scrape, site):
+        browser = scrape.browser
+        browser.allow_playwright_fallback = True
+        scrape.browser_fetch.side_effect = StarSearchError("navigate", "NavigationFailed", "net::ERR_CONNECTION_RESET")
+        for name in ("new_context", "new_page", "extract_content", "to_markdown"):
+            setattr(browser, name, AsyncMock())
+        browser.extract_content.return_value = {"url": f"{site}/page"}
+        browser.to_markdown.return_value = "read by the other browser"
+        browser.last_status_code = 0
+        browser.navigate = AsyncMock(return_value=True)
+        assert (await scrape(f"{site}/page")).markdown == "read by the other browser"
+        browser.new_context.assert_awaited_once()
+
+    async def test_pdf_address_is_read_as_a_document_and_never_reaches_the_browser(self, scrape, site):
+        scrape.browser_fetch.side_effect = FileDownloadError(f"{site}/r.pdf")
+        data = await scrape(f"{site}/r.pdf")
+        assert "Alpha" in data.markdown
+        assert data.metadata["render_mode"] == "document"
+        scrape.browser_fetch.assert_not_called()
+
+    async def test_blank_page_that_is_a_pdf_is_still_read_as_a_document(self, scrape, site):
+        # The fixture's browser shows the viewer's empty page for /go, as Chromium does for a PDF.
+        data = await scrape(f"{site}/go")
+        assert "Alpha" in data.markdown
+        assert data.metadata["render_mode"] == "document"
+
+    @pytest.mark.parametrize("fallback", [False, True])
+    async def test_refused_download_names_the_direct_download_that_failed_first(self, scrape, site, monkeypatch, fallback):
+        failed = DocumentFetchError(f"Could not download {site}/r.pdf: HTTP 403", 403)
+        monkeypatch.setattr(scraper_module, "fetch_pdf", AsyncMock(side_effect=failed))
+        scrape.browser.allow_playwright_fallback = fallback
+        scrape.browser_fetch.side_effect = FileDownloadError(f"{site}/r.pdf")
+        with pytest.raises(FileDownloadError) as refused:
+            await scrape(f"{site}/r.pdf")
+        assert str(refused.value).endswith(f"Huginn's own download of it failed: Could not download {site}/r.pdf: HTTP 403")
+        scrape.browser.new_context.assert_not_called()
+
+    def test_a_file_download_does_not_count_against_the_host(self):
+        assert scraper_module._host_answered(FileDownloadError("https://files.example/a.zip")) is True
+
+    async def test_the_caller_gets_its_own_code_and_what_to_do(self, monkeypatch):
+        address = "https://files.example/unique-refused-download.zip"
+        monkeypatch.setattr(Scraper, "scrape", AsyncMock(side_effect=FileDownloadError(address)))
+        monkeypatch.setattr(get_state(), "browser", MagicMock())
+        app = create_app(HuginnConfig())
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            answer = (await client.post("/v1/scrape", json={"url": address + "?token=Secret"})).json()
+        assert answer["success"] is False
+        assert answer["error_code"] == "file_download"
+        assert answer["data"] is None
+        assert answer["error"] == (
+            f"{address} is a file download, not a page, so a scrape has nothing to read. "
+            "To get the file, open a browser session with allow_downloads=true and go to the address, "
+            "or download it directly"
+        )
 
 
 async def test_response_warns_about_the_missing_formats(monkeypatch):

@@ -33,7 +33,7 @@ from .errors import HuginnRuntimeError, text_of
 from .models import OutputFormat, ScrapeData
 from .pdf import extract_pdf_text
 from .selector_memory import SelectorMemory, get_selector_memory
-from .starsearch_scrape import StarSearchEmptyPageError, is_noise_class
+from .starsearch_scrape import FileDownloadError, StarSearchEmptyPageError, is_noise_class
 from .utils import scrape_failure
 from .web_address import own_words, shown, web_parts, without_credentials
 
@@ -303,7 +303,8 @@ def _host_answered(error: Exception) -> bool:
         return not _unhealthy_status(error.status or 200)
     if isinstance(error, DocumentFetchError):
         return error.status is not None and not _unhealthy_status(error.status)
-    return isinstance(error, DocumentError)
+    # A host that offers a file to save has answered.
+    return isinstance(error, (DocumentError, FileDownloadError))
 
 
 def _host_not_asked(error: Exception) -> bool:
@@ -700,6 +701,13 @@ class Scraper:
                     raise
                 empty_status = empty.status if (empty.status or 0) >= 400 else None
                 logger.warning(f"{text_of(empty)}, falling back to Playwright")
+            except FileDownloadError as download:
+                # Playwright would be offered the same file, so no other browser
+                # is tried. A direct download that failed before is named too.
+                logger.info(f"{shown(url)} is a file download: no page to read, no other browser asked")
+                if failed_download is None:
+                    raise
+                raise FileDownloadError(url, failed_download) from download
             except Exception as e:
                 # After a refusal no other browser asks the same host.
                 refused = ss is not None and (ss.metadata or {}).get("status_code") == 429
