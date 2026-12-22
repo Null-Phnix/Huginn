@@ -14,10 +14,9 @@ from huginn.circuit_breaker import CircuitBreaker
 from huginn.config import HuginnConfig, read_secret_file
 from huginn.crawler import Crawler
 from huginn.errors import HuginnRuntimeError, HuginnValueError, StarSearchError
-from huginn.extractor import Extractor
+from huginn.llm import ask_model
 from huginn.models import FlockRequest
 from huginn.proxy import ProxyEndpoint, StaticProxyProvider
-from huginn.research import ResearchAgent
 from huginn.scraper import Scraper, UnsupportedRenderModeError
 from huginn.searcher import Searcher
 from huginn.security import validate_public_url
@@ -120,24 +119,6 @@ async def test_job_records(client, failure):
     _clean(store.update_job.await_args.kwargs["error"])
 
 
-async def test_research_report(failure):
-    agent = ResearchAgent.__new__(ResearchAgent)  # Only the last step is wanted here.
-    agent.extractor = MagicMock(_call_llm=AsyncMock(side_effect=failure))
-    page = MagicMock(relevance=1, title="Cats", url="https://a.example/", summary="Cats purr.")
-    said = await agent._synthesize("cats", MagicMock(sources=[page], contradictions=[]), passes=1)
-    assert _clean(said).startswith("Synthesis failed: ")
-
-
-async def test_failed_question_of_a_research_does_not_stop_the_others(failure):
-    agent = ResearchAgent.__new__(ResearchAgent)
-    agent.parallel_subqueries = 2
-    agent._research_subquery = AsyncMock(side_effect=[failure, []])
-    bad, good = MagicMock(text="bad", findings=[]), MagicMock(text="good", findings=[])
-    await agent._run_subqueries([bad, good], MagicMock())
-    assert (bad.status, good.status) == ("failed", "done")
-    _clean(bad.error)
-
-
 def test_status_of_a_proxy():
     """The text a proxy failure leaves behind is shown by the status route."""
     provider = StaticProxyProvider([ProxyEndpoint.parse("http://proxy.example:8080")])
@@ -228,7 +209,7 @@ async def test_words_about_a_wrong_option_do_not_repeat_it(monkeypatch):
     wrong = [
         Searcher(None).search("cats", engine="Secret"),
         starsearch_scrape.search_web("Secret", "cats"),
-        Extractor(browser=None, llm_provider="Secret")._call_openai_compatible([], None, False),
+        ask_model("Cats?", provider="Secret"),
         Scraper(MagicMock(allow_private_network=True), CircuitBreaker()).scrape("http://a.example/", render_mode="Secret"),
     ]
     for call in wrong:

@@ -371,7 +371,7 @@ The full schema is in [docs/openapi.yaml](docs/openapi.yaml), and at `/docs` on 
 
 ## Templates
 
-10 built-in extraction schemas with JSON schema, field guides, and merge strategy:
+10 built-in extraction schemas, each with field guides that tell the model where to look:
 
 | Template | Use case |
 |----------|----------|

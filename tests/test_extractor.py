@@ -6,7 +6,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from huginn.extractor import ExtractionResult, Extractor, _is_ollama_cloud_url
+from huginn.errors import HuginnValueError
+from huginn.extractor import ExtractionResult, Extractor
+from huginn.llm import _is_ollama_cloud_url
 
 
 @pytest.mark.parametrize(
@@ -89,9 +91,8 @@ class TestJSONParsing:
 
     def test_parse_invalid_json(self):
         content = "This is not JSON at all"
-        result = self.extractor._parse_json_response(content)
-        assert "raw_response" in result
-        assert result["parse_error"] is True
+        with pytest.raises(HuginnValueError):
+            self.extractor._parse_json_response(content)
 
     def test_parse_nested_json(self):
         content = '{"data": {"nested": true}, "count": 5}'
@@ -446,7 +447,6 @@ class TestPydanticValidation:
             "extract a product",
             schema=None,
             system_prompt=None,
-            raw_text="Widget costs 19.99",
             pydantic_model=Product,
         )
 

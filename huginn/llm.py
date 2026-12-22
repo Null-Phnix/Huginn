@@ -1,137 +1,190 @@
 """
-LLM helpers — provider config + light-weight text operations.
+The one place where Huginn asks a language model.
 
-Centralizes LLM provider config and helper functions so they're not
-embedded in api.py. Used by:
-  - huginn.api: _summarize_text for the /v1/scrape `summary` field
-  - huginn.doctor: check_llm_credentials verifies the configured provider
-  - huginn.extractor: the structured extraction pipeline
-
-The provider config maps a provider name to:
-  - base_url: API endpoint
-  - key_env: environment variable holding the API key
-  - default_model: model to use if user didn't specify one
+Used by extraction, by research and for the `summary` field of a scrape.
 """
 
+import logging
 import os
-from typing import Optional
+from typing import Any, Dict, Optional
+from urllib.parse import urlparse
 
 import httpx
 
-# ─── Provider config ─────────────────────────────────────────────────────────
+from .errors import HuginnRuntimeError
+from .state import get_state
+from .web_address import own_words
+
+logger = logging.getLogger(__name__)
+
+# ollama.com answers at the same address as a local server, but it wants a key.
+_OLLAMA_CLOUD = "https://ollama.com"
 
 LLM_PROVIDER_CONFIG: dict[str, dict[str, str]] = {
     "openai": {
         "base_url": "https://api.openai.com/v1",
         "key_env": "OPENAI_API_KEY",
-        "default_model": "gpt-4o-mini",
+        "default_model": "gpt-6-luna",
     },
     "xai": {
         "base_url": "https://api.x.ai/v1",
         "key_env": "XAI_API_KEY",
-        "default_model": "grok-3-mini",
+        "default_model": "grok-4.20-0309-non-reasoning",
     },
     "ollama": {
-        "base_url": os.getenv("OLLAMA_BASE_URL", "https://ollama.com/api"),
+        "base_url": f"{_OLLAMA_CLOUD}/v1",
         "key_env": "OLLAMA_API_KEY",
-        "default_model": "llama3.3",
+        "default_model": "gpt-oss:20b",
     },
     "anthropic": {
         "base_url": "https://api.anthropic.com/v1",
         "key_env": "ANTHROPIC_API_KEY",
-        "default_model": "claude-3-5-haiku-20250620",
+        "default_model": "claude-haiku-5-5",
     },
     "google": {
         "base_url": "https://generativelanguage.googleapis.com/v1beta",
         "key_env": "GOOGLE_API_KEY",
-        "default_model": "gemini-2.0-flash",
+        "default_model": "gemini-3.6-flash",
     },
 }
 
+_TIMEOUT = httpx.Timeout(120, connect=10)
 
-# Backwards-compatible alias — older callers (e.g. tests) may import this name.
-_LLM_PROVIDER_CONFIG = LLM_PROVIDER_CONFIG
+# Anthropic wants a limit, and what the model thinks counts too.
+_ANTHROPIC_MAX_TOKENS = 16_000
 
 
-# ─── Summarization ───────────────────────────────────────────────────────────
+def _base_url(provider: str) -> str:
+    own = os.environ.get("OLLAMA_BASE_URL") if provider == "ollama" else None
+    if not own:
+        return LLM_PROVIDER_CONFIG[provider]["base_url"]
+    return own.rstrip("/").removesuffix("/api").removesuffix("/v1") + "/v1"
+
+
+def _is_ollama_cloud_url(value: str) -> bool:
+    """Return true only for the official Ollama Cloud hostname."""
+    try:
+        return urlparse(value).hostname == "ollama.com"
+    except ValueError:
+        return False
+
+
+def _key(provider: str, base_url: str) -> str:
+    """The key of a provider. A local Ollama server needs none, and is not told one."""
+    if provider == "ollama" and not _is_ollama_cloud_url(base_url):
+        return ""
+    name = LLM_PROVIDER_CONFIG[provider]["key_env"]
+    key = os.environ.get(name, "")
+    if not key:
+        local = " For a local server set OLLAMA_BASE_URL." if provider == "ollama" else ""
+        raise HuginnRuntimeError(f"LLM provider '{provider}' needs the {name} environment variable.{local}")
+    return key
+
+
+async def ask_model(
+    prompt: str,
+    *,
+    system: str = "",
+    provider: str = "openai",
+    model: Optional[str] = None,
+    as_json: bool = False,
+    client: Optional[httpx.AsyncClient] = None,
+) -> str:
+    """The text of the model's answer.
+
+    Raises HuginnRuntimeError for an unknown provider, a missing key or an
+    answer without text, and httpx.HTTPError when the provider refuses.
+    """
+    if provider not in LLM_PROVIDER_CONFIG:
+        raise HuginnRuntimeError(f"The LLM provider must be one of {', '.join(sorted(LLM_PROVIDER_CONFIG))}")
+    base = _base_url(provider)
+    key = _key(provider, base)
+    model = model or LLM_PROVIDER_CONFIG[provider]["default_model"]
+    if provider == "anthropic":
+        path, headers, body = "/messages", *_for_anthropic(model, system, prompt, key)
+    elif provider == "google":
+        path, headers, body = f"/models/{model}:generateContent", *_for_google(system, prompt, key, as_json)
+    else:
+        path, headers, body = "/chat/completions", *_for_openai(model, system, prompt, key, as_json)
+
+    if client is None:
+        async with httpx.AsyncClient() as own_client:
+            response = await own_client.post(base + path, headers=headers, json=body, timeout=_TIMEOUT)
+    else:
+        response = await client.post(base + path, headers=headers, json=body, timeout=_TIMEOUT)
+    response.raise_for_status()
+    text = _text_of_answer(provider, response.json())
+    if not text.strip():
+        raise HuginnRuntimeError(f"The model {model} of '{provider}' gave an answer without text")
+    return text
+
+
+def _for_openai(model: str, system: str, prompt: str, key: str, as_json: bool) -> tuple[dict, dict]:
+    messages = [{"role": "system", "content": system}] if system else []
+    body: Dict[str, Any] = {"model": model, "messages": [*messages, {"role": "user", "content": prompt}]}
+    if as_json:
+        body["response_format"] = {"type": "json_object"}
+    return {"Authorization": f"Bearer {key}"} if key else {}, body
+
+
+def _for_anthropic(model: str, system: str, prompt: str, key: str) -> tuple[dict, dict]:
+    body: Dict[str, Any] = {
+        "model": model,
+        "max_tokens": _ANTHROPIC_MAX_TOKENS,
+        "messages": [{"role": "user", "content": prompt}],
+    }
+    if system:
+        body["system"] = system
+    return {"x-api-key": key, "anthropic-version": "2023-06-01"}, body
+
+
+def _for_google(system: str, prompt: str, key: str, as_json: bool) -> tuple[dict, dict]:
+    body: Dict[str, Any] = {"contents": [{"role": "user", "parts": [{"text": prompt}]}]}
+    if as_json:
+        body["generationConfig"] = {"responseMimeType": "application/json"}
+    if system:
+        body["systemInstruction"] = {"parts": [{"text": system}]}
+    return {"x-goog-api-key": key}, body
+
+
+def _text_of_answer(provider: str, answer: Dict[str, Any]) -> str:
+    """The text parts of an answer, without what the model thought. Empty when there are none."""
+    if provider == "anthropic":
+        parts = answer.get("content") or []
+    elif provider == "google":
+        candidates = answer.get("candidates") or [{}]
+        parts = [p for p in (candidates[0].get("content") or {}).get("parts") or [] if not p.get("thought")]
+    else:
+        choices = answer.get("choices") or [{}]
+        return (choices[0].get("message") or {}).get("content") or ""
+    return "".join(part.get("text") or "" for part in parts)
 
 
 async def summarize_text(
     text: str,
-    llm_provider: str = "openai",
+    llm_provider: Optional[str] = None,
     llm_model: Optional[str] = None,
 ) -> Optional[str]:
-    """Generate a 1-2 sentence summary of text using the configured LLM.
+    """A summary of one or two sentences, from the configured model unless another is named.
 
-    Best-effort: returns None on failure (no API key, network error, etc.)
-    Used by the /v1/scrape `summary` field when the request sets summary=True.
-
-    Args:
-        text: The content to summarize. Short texts (<20 chars) return None.
-        llm_provider: One of the keys in LLM_PROVIDER_CONFIG.
-        llm_model: Optional override for the default model.
-
-    Returns:
-        The summary text, or None on any failure.
+    None for a text under 20 characters, and when the model gave none. The log says why.
     """
     if not text or len(text.strip()) < 20:
         return None
-
-    config = LLM_PROVIDER_CONFIG.get(llm_provider, LLM_PROVIDER_CONFIG["openai"])
-    api_key = os.environ.get(config["key_env"], "")
-    model = llm_model or config["default_model"]
-
-    if llm_provider not in ("ollama",) and not api_key:
-        return None  # No key — skip silently (best-effort)
-
+    config = get_state().config
+    if llm_provider is None and config is not None:
+        llm_provider, llm_model = config.extract.llm_provider, llm_model or config.extract.llm_model
     prompt = (
         "Provide a very brief summary (1-2 sentences maximum) of the following page content.\n"
         "Be concise and informative.\n\nContent:\n" + text[:8000]
     )
-
     try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            if llm_provider == "anthropic":
-                headers = {
-                    "x-api-key": api_key,
-                    "anthropic-version": "2023-06-01",
-                    "content-type": "application/json",
-                }
-                body = {
-                    "model": model,
-                    "max_tokens": 128,
-                    "messages": [{"role": "user", "content": prompt}],
-                }
-                resp = await client.post(
-                    f"{config['base_url']}/messages", headers=headers, json=body
-                )
-                resp.raise_for_status()
-                data = resp.json()
-                return data.get("content", [{}])[0].get("text", "").strip()
-            else:
-                # OpenAI / xAI / Ollama — chat completions endpoint
-                headers = {
-                    "Authorization": f"Bearer {api_key}",
-                    "content-type": "application/json",
-                }
-                body = {
-                    "model": model,
-                    "messages": [{"role": "user", "content": prompt}],
-                    "max_tokens": 128,
-                    "temperature": 0.3,
-                }
-                resp = await client.post(
-                    f"{config['base_url']}/chat/completions", headers=headers, json=body
-                )
-                resp.raise_for_status()
-                data = resp.json()
-                choices = data.get("choices", [])
-                if choices:
-                    return choices[0].get("message", {}).get("content", "").strip()
-    except Exception:
-        pass
-    return None
+        return (await ask_model(prompt, provider=llm_provider or "openai", model=llm_model)).strip()
+    except Exception as exc:
+        logger.warning("No summary: %s", own_words(exc))
+        return None
 
 
-# Backwards-compatible alias — older callers may import this name.
+# The names under which the API module and the scrape router import these.
+_LLM_PROVIDER_CONFIG = LLM_PROVIDER_CONFIG
 _summarize_text = summarize_text

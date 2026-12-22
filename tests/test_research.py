@@ -1,0 +1,190 @@
+"""/v1/research and /v1/memory, with a stand-in for the web, the search engines and the model."""
+
+import re
+
+import pytest
+from chromadb.utils.embedding_functions import DefaultEmbeddingFunction
+from httpx import ASGITransport, AsyncClient
+
+from huginn import memory, search_queue, searcher, starsearch_scrape
+from huginn.api import create_app
+from huginn.config import HuginnConfig, SearchConfig
+from huginn.search_queue import SearchQueue
+from huginn.state import get_state, reset_state
+from tests.stand_in_model import model  # noqa: F401 - a fixture
+from tests.stand_in_site import BOT_CHECK, article, browser, site  # noqa: F401 - site is a fixture
+
+QUESTION = "Why do cats purr"
+PURR = "https://cats.example/purr"
+VET = "https://vet.example/purr"
+WALL = "https://wall.example/purr"
+
+
+class WordsAsMeaning(DefaultEmbeddingFunction):
+    """Texts are close when they share words. The real model would be a download."""
+
+    def __call__(self, input):
+        vectors = []
+        for text in input:
+            vector = [0.01] * 64
+            for word in re.findall(r"\w+", text.lower()):
+                vector[sum(word.encode()) % 64] += 1
+            vectors.append(vector)
+        return vectors
+
+
+@pytest.fixture
+def web(site, model, monkeypatch):  # noqa: F811
+    """Two readable pages, a wall, and a search that finds them. Gives what was searched."""
+    site.pages[PURR] = article("Cats", "Cats purr when they are *content* and warm.", "They also purr when they are in pain.")
+    site.pages[VET] = article("Vet", "The purr of a cat heals its bones, some say.")
+    site.pages[WALL] = BOT_CHECK
+    found = {QUESTION: [PURR, WALL], "Do cats purr in pain?": [PURR, VET]}
+    asked = []
+
+    async def search(engine, query, limit, *, proxy=None, params=None):
+        asked.append(query)
+        return [{"title": "Cats purr", "link": url, "snippet": "Why cats purr"} for url in found.get(query, [VET])]
+
+    monkeypatch.setattr(starsearch_scrape, "search_web", search)
+    monkeypatch.setattr(search_queue, "SEARCH_QUEUE", SearchQueue(SearchConfig(gap_seconds=0)))
+    monkeypatch.setattr(searcher, "SEARCH_ENGINE_HEALTH", searcher.SearchEngineHealthRegistry())
+
+    def answer(prompt):
+        if prompt.startswith("Split this"):
+            return {"questions": []}
+        if prompt.startswith("List what") and "Page: Cats" in prompt:
+            return {
+                "claims": [
+                    {"claim": "Cats purr when content", "topic": "mood", "quote": "purr when they are content and\nwarm"},
+                    {"claim": "Cats purr at 25 hertz", "topic": "sound", "quote": "a sound of 25 hertz"},
+                ],
+                "follow_up_questions": ["Do cats purr in pain?"],
+            }
+        if prompt.startswith("List what"):
+            return {"claims": [{"claim": "Purring does not heal", "topic": "health", "quote": "heals its bones"}]}
+        if prompt.startswith("These claims"):
+            return {"summary": "Cats purr when content.", "contradictions": [[1, 2]]}
+        return "Cats purr for **many** reasons.\n\n- They are content."
+
+    model.answer = answer
+    return asked
+
+
+@pytest.fixture
+async def client(web, tmp_path, monkeypatch):
+    monkeypatch.setattr(memory, "_embedding_function", WordsAsMeaning)
+    config = HuginnConfig(data_dir=str(tmp_path))
+    app = create_app(config)
+    reset_state()
+    get_state().config, get_state().browser = config, browser()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1") as client:
+        yield client
+    reset_state()
+
+
+async def _research(client, **more):
+    return (await client.post("/v1/research", json={"query": QUESTION, **more})).json()
+
+
+async def test_research_reads_what_it_finds_and_asks_on(client, web, site):  # noqa: F811
+    done = await _research(client)
+    assert done["success"], done
+    assert web == [QUESTION, "Do cats purr in pain?"]
+    assert sorted(site.visits) == [PURR, VET, WALL]  # No page is read twice.
+    assert (done["sources_consulted"], done["depth_achieved"]) == (2, 2)
+    assert {c["url"]: c["title"] for c in done["citations"]} == {PURR: "Cats", VET: "Vet"}
+    findings = {f["claim"]: f for f in done["findings"]}
+    content = findings["Cats purr when content"]
+    assert (content["topic"], content["verified"], content["confidence"]) == ("mood", True, 0.7)
+    assert content["supporting_citations"][0]["url"] == PURR
+    # A quote that the page does not hold makes the claim doubtful, and is not shown.
+    invented = findings["Cats purr at 25 hertz"]
+    assert (invented["verified"], invented["needs_verification"], invented["confidence"]) == (False, True, 0.4)
+    assert "25 hertz" not in invented["supporting_citations"][0]["quote"]
+    assert content["contradicts"] == "Purring does not heal"
+    assert done["summary"] == "Cats purr when content."
+    assert "Cats purr for **many** reasons.\n\n- They are content." in done["report"]
+    assert f"- [Vet]({VET})" in done["report"]
+    assert any("wall.example" in warning for warning in done["warnings"])
+    assert any(warning.startswith("Contradiction:") for warning in done["warnings"])
+
+
+async def test_depth_one_is_one_search(client, web, model):  # noqa: F811
+    done = await _research(client, depth=1)
+    assert (web, done["depth_achieved"]) == ([QUESTION], 1)
+    assert not any(prompt.startswith("Split this") for prompt in model.prompts)
+
+
+async def test_questions_of_the_model_and_the_caller_are_searched(client, web, model):  # noqa: F811
+    model.answer = lambda prompt, usual=model.answer: (
+        {"questions": ["cat purr sound"]} if prompt.startswith("Split this") else usual(prompt)
+    )
+    await _research(client, depth=2, background_questions=["cat purr health"])
+    assert web[:3] == [QUESTION, "cat purr health", "cat purr sound"]
+
+
+async def test_given_pages_come_first_and_count(client, web, site):  # noqa: F811
+    done = await _research(client, urls=[VET, PURR], max_sources=1)
+    assert ([c["url"] for c in done["citations"]], web, site.visits) == ([VET], [], [VET])
+
+
+@pytest.mark.parametrize(("length", "words"), [("brief", "500"), ("comprehensive", "4000")])
+async def test_length_is_what_the_model_is_asked_for(client, model, length, words):  # noqa: F811
+    await _research(client, depth=1, target_length=length)
+    assert f"about {words} words" in model.prompts[-1]
+    assert (await client.post("/v1/research", json={"query": "x", "target_length": "long"})).status_code == 422
+
+
+async def test_no_page_or_no_model_is_an_error(client, site, model, monkeypatch):  # noqa: F811
+    monkeypatch.delenv("OPENAI_API_KEY")
+    done = await _research(client)
+    assert done["success"] is False and "OPENAI_API_KEY" in done["error"]
+    assert site.visits == []
+    done = await _research(client, depth=1)
+    assert done["success"] is False and "OPENAI_API_KEY" in done["error"]
+    monkeypatch.setenv("OPENAI_API_KEY", "openai-key")
+    site.pages[PURR] = BOT_CHECK
+    done = await _research(client)
+    assert done["success"] is False and done["error"].startswith("No page could be read")
+
+
+async def test_findings_are_kept_when_the_model_stops_before_the_report(client, model):  # noqa: F811
+    model.answer = lambda prompt, usual=model.answer: usual(prompt) if prompt.startswith(("Split", "List")) else 500
+    done = await _research(client)
+    assert done["success"] and "- Cats purr when content (cats.example)" in done["report"]
+    assert any("wrote no report" in warning for warning in done["warnings"])
+
+
+async def test_memory_finds_lists_and_forgets_what_research_found(client):
+    await _research(client)
+    await _research(client, query="Do cats purr in pain?", depth=1)
+    reports = (await client.get("/v1/memory/reports")).json()["reports"]
+    assert [r["query"] for r in reports] == ["Do cats purr in pain?", QUESTION]
+    assert (reports[1]["findings"], reports[1]["citations"]) == (3, 2)
+    assert (await client.get("/v1/memory/reports", params={"n": 1})).json()["count"] == 1
+
+    found = (await client.get("/v1/memory/query", params={"q": "cats purr when content", "type": "finding"})).json()
+    first = found["results"][0]
+    assert (first["text"], first["metadata"]["topic"]) == ("Cats purr when content", "mood")
+    assert first["relevance"] > 0.95
+    near = (await client.get("/v1/memory/query", params={"q": "cats purr when content", "min_relevance": 0.95})).json()
+    assert {r["text"] for r in near["results"]} == {"Cats purr when content"}
+    related = (await client.get("/v1/memory/related", params={"topic": "mood", "n": 10})).json()
+    assert related["related"] == ["health", "sound"]
+
+    gone = f"/v1/memory/reports/{reports[1]['id']}"
+    assert (await client.delete(gone)).json()["deleted"] == 6
+    assert (await client.delete(gone)).status_code == 404
+    left = (await client.get("/v1/memory/query", params={"q": "purr", "n": 50})).json()["results"]
+    assert {r["metadata"]["report_id"] for r in left} == {reports[0]["id"]}
+
+
+async def test_research_says_when_it_was_not_kept(client, monkeypatch):
+    def broken():
+        raise OSError("no download")
+
+    monkeypatch.setattr(memory, "_embedding_function", broken)
+    done = await _research(client, depth=1)
+    assert done["success"] and any("not kept in memory" in warning for warning in done["warnings"])
+    assert (await client.get("/v1/memory/reports")).status_code == 503

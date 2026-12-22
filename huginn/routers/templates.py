@@ -23,7 +23,6 @@ def create_templates_router(config: HuginnConfig, verify_api_key) -> APIRouter:
                 "description": t.description,
                 "schema": t.schema,
                 "fields_guide": t.fields_guide,
-                "merge_strategy": t.merge_strategy,
                 "max_page_chars": t.max_page_chars,
             })
         return {"success": True, "templates": result, "count": len(result)}
@@ -41,7 +40,6 @@ def create_templates_router(config: HuginnConfig, verify_api_key) -> APIRouter:
                 "schema": t.schema,
                 "system_prompt": t.system_prompt,
                 "fields_guide": t.fields_guide,
-                "merge_strategy": t.merge_strategy,
                 "max_page_chars": t.max_page_chars,
             }
         except KeyError:

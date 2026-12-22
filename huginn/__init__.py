@@ -9,7 +9,7 @@ browser engine, DOM walker, and mental model system.
 - Semantic DOM walker instead of raw HTML parsing
 - Extraction templates: product, article, job, real-estate, person,
   event, review, faq, recipe, research_paper — with field guides
-- JSON repair pipeline (6-step progressive fallback) for reliable structured output
+- JSON repair for the answers of a model
 - Mental model-assisted extraction with belief tracking and schema-guided retry
 - Research memory: ChromaDB vector persistence for accumulated knowledge
 - Stuck detection and resilience from 3k+ real-world test failures
@@ -52,7 +52,7 @@ from .circuit_breaker import (  # noqa: F401
 from .memory import ResearchMemory  # noqa: F401
 from .models import ActionType, ErrorCode, Schedule  # noqa: F401
 from .request_log import hide_queries_in_request_log
-from .research import ResearchAgent, ResearchReport, ResearchSource  # noqa: F401
+from .researcher import DeepResearcher, ResearchReport  # noqa: F401
 from .scheduler import Scheduler  # noqa: F401
 from .scraper import RenderMode, detect_render_mode  # noqa: F401
 from .templates import (  # noqa: F401

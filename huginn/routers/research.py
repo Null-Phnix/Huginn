@@ -25,13 +25,12 @@ def create_research_router(config: HuginnConfig, verify_api_key) -> APIRouter:
     @router.post("/v1/research", response_model=ResearchResponse, tags=["Research"])
     async def deep_research(req: ResearchRequest, auth=Depends(verify_api_key)):
         """
-        Conduct autonomous deep research on any topic.
+        Search, read and report on a question, over several rounds.
 
-        Iteratively explores multiple sources, tracks beliefs with confidence
-        scores, detects contradictions, and synthesizes a structured report.
-
-        This is Huginn's agentic research endpoint; quality depends on the
-        configured model, source access, and evidence returned by the browser.
+        Each finding carries the words of the page behind it. `verified` says that
+        those words do stand on the page, and `contradicts` names a claim that
+        cannot be true as well. `warnings` says what could not be read. It needs a
+        model, and is an error when no page or no answer came back.
         """
         state = get_state()
         if not state.browser:
@@ -46,7 +45,6 @@ def create_research_router(config: HuginnConfig, verify_api_key) -> APIRouter:
                 browser=state.browser,
                 llm_provider=state.config.extract.llm_provider,
                 llm_model=state.config.extract.llm_model,
-                urls=req.urls,
                 memory=memory,
             )
 
@@ -56,6 +54,7 @@ def create_research_router(config: HuginnConfig, verify_api_key) -> APIRouter:
                 max_sources=req.max_sources,
                 target_length=req.target_length,
                 background_questions=req.background_questions,
+                urls=req.urls,
             )
 
             return ResearchResponse(

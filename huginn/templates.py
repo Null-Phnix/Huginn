@@ -34,8 +34,6 @@ class ExtractTemplate:
     fields_guide: Dict[str, str] = field(default_factory=dict)
     # Max context window per page for this template (some need more)
     max_page_chars: int = 50_000
-    # Whether to merge multi-page results or treat separately
-    merge_strategy: str = "concat"  # "concat", "list", "merge"
 
 
 def _product_template() -> ExtractTemplate:
@@ -274,7 +272,6 @@ def _review_template() -> ExtractTemplate:
             "You are a review extraction engine. Extract individual reviews with ratings, "
             "dates, and verified status. Return valid JSON only."
         ),
-        merge_strategy="list",
     )
 
 
@@ -306,7 +303,6 @@ def _faq_template() -> ExtractTemplate:
             "Preserve the exact question text. Group by category if categories are present. "
             "Return valid JSON only."
         ),
-        merge_strategy="merge",
     )
 
 

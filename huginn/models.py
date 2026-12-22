@@ -9,6 +9,7 @@ from enum import Enum
 from typing import Annotated, Any, Dict, List, Literal, Optional, Union
 
 from pydantic import (
+    AliasChoices,
     BaseModel,
     ConfigDict,
     Field,
@@ -16,6 +17,8 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+
+from .templates import list_templates
 
 # ─── Enums ───────────────────────────────────────────────────────────────────
 
@@ -144,7 +147,7 @@ class DistillOptions(BaseModel):
     """LLM extraction options."""
 
     prompt: Optional[str] = None
-    schema_: Optional[Dict[str, Any]] = Field(None)
+    schema_: Optional[Dict[str, Any]] = Field(None, validation_alias=AliasChoices("schema", "schema_"))
     system_prompt: Optional[str] = Field(None)
     examples: Optional[List[Dict[str, Any]]] = Field(
         None, max_length=3, description="Example extraction results to guide the LLM (max 3)"
@@ -480,12 +483,16 @@ class DistillRequest(BaseModel):
 
     urls: List[str] = Field(default_factory=list)
     prompt: Optional[str] = None
-    schema_: Optional[Dict[str, Any]] = Field(None, description="JSON schema for structured extraction")
+    schema_: Optional[Dict[str, Any]] = Field(
+        None,
+        validation_alias=AliasChoices("schema", "schema_"),
+        description="JSON schema for structured extraction. `schema_` is accepted too",
+    )
     system_prompt: Optional[str] = Field(None, description="Custom system prompt for LLM")
     examples: Optional[List[Dict[str, Any]]] = Field(
         None, max_length=3, description="Example extraction results to guide the LLM (max 3)"
     )
-    format: str = Field("markdown", description="Output format: text, markdown, or json")
+    format: str = Field("markdown", description="`text` without a schema gives `{\"text\": ...}`. Everything else gives a JSON object")
     # Huginn extensions
     mental_model: bool = Field(True, description="Use DOM mental model for better extraction")
     max_retries: int = Field(3, ge=0, le=5, description="Max extraction retry attempts")
@@ -498,6 +505,13 @@ class DistillRequest(BaseModel):
     def validate_urls(cls, v):
         if not v:
             raise ValueError("urls must contain at least one URL")
+        return v
+
+    @field_validator("template")
+    @classmethod
+    def validate_template(cls, v):
+        if v is not None and v not in list_templates():
+            raise ValueError(f"Unknown template '{v}'. Available: {', '.join(list_templates())}")
         return v
 
     @field_validator("format")
@@ -883,11 +897,10 @@ class EvidenceResponse(BaseModel):
 class ResearchRequest(BaseModel):
     """POST /v1/research request."""
     query: str = Field(..., description="The research question or topic")
-    depth: int = Field(3, ge=1, le=5, description="Research depth (iterations)")
-    max_sources: int = Field(20, ge=1, le=100, description="Maximum sources to consult")
-    target_length: str = Field(
-        "standard",
-        description="Target report length: brief, standard, or comprehensive",
+    depth: int = Field(3, ge=1, le=5, description="Rounds of searching and reading")
+    max_sources: int = Field(20, ge=1, le=100, description="Most pages to read, the given ones included")
+    target_length: Literal["brief", "standard", "comprehensive"] = Field(
+        "standard", description="About 500, 1500 or 4000 words"
     )
     background_questions: Optional[List[str]] = Field(
         None, description="Specific sub-questions to investigate"

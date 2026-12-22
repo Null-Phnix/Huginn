@@ -371,28 +371,6 @@ class TestBotCheck:
         assert (answer.error_code, answer.retry_after_seconds) == ("circuit_open", 300)
 
 
-def test_research_takes_its_turn_at_bing(clock, monkeypatch):
-    from huginn.models import ScrapeData
-    from huginn.researcher import DeepResearcher
-
-    monkeypatch.setattr(search_queue, "SEARCH_QUEUE", pace())
-    starts = []
-
-    class Pages:
-        async def scrape(self, url, **_):
-            starts.append(time.monotonic())
-            return ScrapeData(markdown="https://cats.example/")
-
-    researcher = DeepResearcher.__new__(DeepResearcher)
-    researcher.scraper = Pages()
-
-    async def two():
-        await asyncio.gather(*(researcher._read_bing(f"https://www.bing.com/search?q={n}") for n in range(2)))
-
-    clock.run(two())
-    assert starts[1] - starts[0] >= 6
-
-
 def test_only_the_last_answers_are_kept(clock, monkeypatch):
     monkeypatch.setattr(search_queue, "_MAX_KEPT", 2)
     queue = pace(gap_seconds=0)

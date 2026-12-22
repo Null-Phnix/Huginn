@@ -1,5 +1,5 @@
 """
-Huginn Extractor — Structured data extraction with guaranteed JSON output.
+Huginn Extractor — Structured data extraction with a language model.
 
 The /v1/extract endpoint engine. Uses LLM providers to extract structured data
 from web pages based on:
@@ -8,8 +8,8 @@ from web pages based on:
 - A free-form prompt
 
 Key improvements over v0:
-1. JSON repair pipeline: multiple parsing strategies with progressive fallback
-2. Template system: 10 battle-tested schemas with field guides
+1. JSON repair: a wrapped answer, or one with a trailing comma, is still read
+2. Template system: 10 schemas with field guides
 3. Schema-guided retry: each retry gets better context about what failed
 4. Field-level validation reporting: know exactly which fields failed
 """
@@ -17,16 +17,15 @@ Key improvements over v0:
 import asyncio
 import json
 import logging
-import os
 import re
 from typing import Any, Dict, List, Optional, Tuple, Type
-from urllib.parse import urlparse
 
 import httpx
 from pydantic import BaseModel, ValidationError
 
 from .browser import BrowserManager
-from .errors import HuginnRuntimeError
+from .errors import HuginnValueError
+from .llm import ask_model
 from .models import OutputFormat
 from .scraper import Scraper
 from .utils import scrape_failure
@@ -35,12 +34,21 @@ from .web_address import own_words, shown
 logger = logging.getLogger(__name__)
 
 
-def _is_ollama_cloud_url(value: str) -> bool:
-    """Return true only for the official Ollama Cloud hostname."""
-    try:
-        return urlparse(value).hostname == "ollama.com"
-    except ValueError:
-        return False
+_JSON_TYPES: Dict[str, Any] = {
+    "string": str,
+    "integer": int,
+    "number": (int, float),
+    "boolean": bool,
+    "array": list,
+    "object": dict,
+}
+
+_JSON_SYSTEM = (
+    "You are a precise data extraction engine. You extract structured data "
+    "from web pages and return it as valid JSON. Never add markdown formatting, "
+    "never wrap in ```json blocks. Raw JSON output only."
+)
+_TEXT_SYSTEM = "You are a precise data extraction engine. You answer from the given web pages only, in plain text."
 
 
 class ExtractionResult:
@@ -63,7 +71,7 @@ class ExtractionResult:
 
 
 class Extractor:
-    """Extract structured data from web pages using LLM with guaranteed JSON."""
+    """Extract structured data from web pages with a language model."""
 
     def __init__(
         self,
@@ -102,7 +110,8 @@ class Extractor:
             prompt: Free-form extraction instruction
             schema: JSON schema dict for structured output
             system_prompt: Override system prompt for LLM
-            output_format: "json", "markdown", or "text"
+            output_format: "text" without a schema gives {"text": the answer}.
+                Everything else gives a JSON object
             template: Optional ExtractTemplate for predefined schemas
             include_raw: Whether to include raw LLM response in output
             examples: Optional list of example extraction results to guide the LLM
@@ -110,7 +119,9 @@ class Extractor:
         Returns:
             Dict with "data", "confidence", "attempts", "sources", "success",
             and optionally "validation_errors", "raw_response", and "error"
-            (set when nothing was scraped or every LLM call raised).
+            (set when nothing was scraped or no attempt gave a usable answer).
+            A source that could not be read has an "error", and one that was cut
+            to fit the model has "truncated".
         """
         all_texts: List[str] = []
         page_metadata: List[Dict] = []
@@ -129,7 +140,9 @@ class Extractor:
             if failure:
                 scrape_errors[urls[i]] = failure[1]
                 continue
-            if result.markdown:
+            if not result.markdown:
+                scrape_errors[urls[i]] = "page returned no content"
+            else:
                 all_texts.append(result.markdown)
                 page_metadata.append({
                     "url": urls[i],
@@ -141,17 +154,14 @@ class Extractor:
             return {
                 "error": "No content could be extracted from any URL",
                 "success": False,
-                "sources": [
-                    {"url": u, "error": scrape_errors.get(u, "page returned no content")}
-                    for u in urls
-                ],
+                "sources": [{"url": u, "error": scrape_errors[u]} for u in urls],
             }
 
         # Concatenate with page markers
         combined_text = self._concatenate_pages(all_texts, page_metadata, template)
 
         # Determine effective schema/system prompt from template if provided
-        effective_schema, effective_system, fields_guide, merge_strategy = self._resolve_template(
+        effective_schema, effective_system, fields_guide = self._resolve_template(
             template, schema, system_prompt
         )
 
@@ -165,9 +175,7 @@ class Extractor:
             extraction_prompt,
             effective_schema,
             effective_system,
-            combined_text,
-            merge_strategy=merge_strategy,
-            examples=examples,
+            as_text=output_format == "text",
             pydantic_model=pydantic_model,
         )
 
@@ -175,7 +183,7 @@ class Extractor:
             "data": result.data,
             "confidence": result.confidence,
             "attempts": result.attempts,
-            "sources": page_metadata,
+            "sources": page_metadata + [{"url": u, "error": scrape_errors[u]} for u in urls if u in scrape_errors],
             "success": result.confidence >= 0.3,
         }
         if result.validation_errors:
@@ -199,23 +207,16 @@ class Extractor:
             max_chars = getattr(template, "max_page_chars")
 
         parts: List[str] = []
-        total_chars = 0
-        max_total = 120_000  # Hard cap across all pages
+        left = 120_000  # Hard cap across all pages
 
         for i, (text, meta) in enumerate(zip(texts, metadata)):
-            page_text = text[:max_chars]
             marker = f"\n---\n📄 Page {i + 1}: {meta.get('title', '')}\n🔗 URL: {meta['url']}\n---\n"
-            chunk = marker + page_text
-            if total_chars + len(chunk) > max_total:
-                # Truncate last page to fit
-                remaining = max_total - total_chars - len(marker) - 100
-                if remaining > 500:
-                    page_text = page_text[:remaining]
-                    chunk = marker + page_text
-                else:
-                    break
-            parts.append(chunk)
-            total_chars += len(chunk)
+            page_text = text[: max(min(max_chars, left - len(marker)), 0)]
+            if len(page_text) < len(text):
+                meta["truncated"] = True
+            if page_text:
+                parts.append(marker + page_text)
+                left -= len(parts[-1])
 
         return "".join(parts)
 
@@ -224,21 +225,20 @@ class Extractor:
         template: Optional[Any],
         schema: Optional[Dict[str, Any]],
         system_prompt: Optional[str],
-    ) -> Tuple[Optional[Dict], Optional[str], Optional[Dict[str, str]], str]:
+    ) -> Tuple[Optional[Dict], Optional[str], Optional[Dict[str, str]]]:
         """Resolve template-provided schema/system prompt vs user overrides."""
         if template is None:
-            return schema, system_prompt, None, "concat"
+            return schema, system_prompt, None
 
         # Template attributes ( ExtractTemplate or duck-typed)
         t_schema = getattr(template, "schema", None)
         t_system = getattr(template, "system_prompt", None)
         t_guide = getattr(template, "fields_guide", None)
-        t_merge = getattr(template, "merge_strategy", "concat")
 
         # User overrides take priority
         effective_schema = schema or t_schema
         effective_system = system_prompt or t_system
-        return effective_schema, effective_system, t_guide, t_merge
+        return effective_schema, effective_system, t_guide
 
     def _build_prompt(
         self,
@@ -270,19 +270,20 @@ class Extractor:
                 parts.append(f"  • {field}: {guide}\n")
 
         # Examples: show the LLM what correct output looks like
-        if examples and schema:
-            parts.append("\n📋 EXAMPLES (output must match this JSON schema format):\n")
+        if examples:
+            parts.append("\n📋 EXAMPLES (output must have this form):\n")
             for i, ex in enumerate(examples[:3]):  # Cap at 3 examples to avoid bloat
                 parts.append(f"\nExample {i + 1}:\n```json\n{json.dumps(ex, indent=2)}\n```\n")
 
         # Constraints based on output format
         parts.append("\n⚠️ RULES:\n")
-        if output_format == "text":
+        if output_format == "text" and not schema:
             parts.append("  1. Return your extraction as plain text.\n")
             parts.append("  2. Do NOT use JSON formatting.\n")
             parts.append("  3. Do NOT invent data that is not on the page.\n")
         elif output_format == "json" or schema:
-            parts.append("  1. Return ONLY a JSON object. No markdown code blocks, no commentary.\n")
+            kind = "a JSON array" if schema and schema.get("type") == "array" else "a JSON object"
+            parts.append(f"  1. Return ONLY {kind}. No markdown code blocks, no commentary.\n")
             parts.append("  2. If a field is not found on the page, use null (not empty string).\n")
             parts.append("  3. For arrays, return [] if no items found.\n")
             parts.append("  4. Do NOT invent data that is not on the page.\n")
@@ -301,17 +302,23 @@ class Extractor:
 
         return "".join(parts)
 
+    async def extract_from_prompt(self, prompt: str, schema: Dict[str, Any], system_prompt: str) -> ExtractionResult:
+        """The JSON answer to a prompt that already holds everything the model needs."""
+        return await self._extract_with_llm(prompt, schema, system_prompt)
+
+    async def answer(self, prompt: str) -> str:
+        """The plain text answer to a prompt. Raises when the model gives none."""
+        return (await self._call_llm(prompt, None, _TEXT_SYSTEM, force_json=False))[1].strip()
+
     async def _extract_with_llm(
         self,
         prompt: str,
         schema: Optional[Dict[str, Any]],
         system_prompt: Optional[str],
-        raw_text: str,
-        merge_strategy: str = "concat",
-        examples: Optional[List[Dict[str, Any]]] = None,
+        as_text: bool = False,
         pydantic_model: Optional[Type[BaseModel]] = None,
     ) -> ExtractionResult:
-        """Call LLM for extraction with guaranteed JSON + progressive repair."""
+        """Ask the model until an answer fits, and return the best one."""
 
         beliefs: Dict[str, Any] = {}
         best_data: Dict[str, Any] = {}
@@ -320,14 +327,12 @@ class Extractor:
         last_raw_response = ""
         last_error: Optional[str] = None
         any_answer = False
+        as_text = as_text and not schema and pydantic_model is None
+        sys_msg = system_prompt or (_TEXT_SYSTEM if as_text else _JSON_SYSTEM)
+        # No retries still means one question.
+        attempts = max(self.max_retries, 1)
 
-        sys_msg = system_prompt or (
-            "You are a precise data extraction engine. You extract structured data "
-            "from web pages and return it as valid JSON. Never add markdown formatting, "
-            "never wrap in ```json blocks. Raw JSON output only."
-        )
-
-        for attempt in range(1, self.max_retries + 1):
+        for attempt in range(1, attempts + 1):
             try:
                 # Build context from previous failures
                 belief_context = ""
@@ -343,13 +348,13 @@ class Extractor:
                 full_prompt = prompt + belief_context
                 if attempt > 1:
                     full_prompt += (
-                        f"\n\n⚠️ ATTEMPT {attempt}/{self.max_retries}: "
+                        f"\n\n⚠️ ATTEMPT {attempt}/{attempts}: "
                         f"The previous response had issues. Focus on fixing: "
                         f"{', '.join(best_errors[:3]) if best_errors else 'JSON validity'}\n"
                     )
 
                 result_data, raw_response = await self._call_llm(
-                    full_prompt, schema, sys_msg, force_json=True
+                    full_prompt, schema, sys_msg, force_json=not as_text
                 )
                 last_raw_response = raw_response
                 any_answer = True
@@ -366,7 +371,7 @@ class Extractor:
                     errors = validated.get("validation_errors", [])
                     result_data = validated["data"]
                 else:
-                    confidence = 0.8 if isinstance(result_data, dict) else 0.3
+                    confidence = 0.8 if result_data else 0.0
                     errors = []
 
                 # Update beliefs
@@ -374,7 +379,7 @@ class Extractor:
                     self._update_beliefs(beliefs, result_data, attempt, confidence, errors)
 
                 # Track best
-                if confidence > best_confidence:
+                if confidence > best_confidence or not best_data:
                     best_data = result_data
                     best_confidence = confidence
                     best_errors = errors
@@ -402,11 +407,11 @@ class Extractor:
         # instead of a bare "failed" that only the server log explains.
         error = None
         if not any_answer:
-            error = f"All {self.max_retries} extraction attempts failed. Last error: {last_error}"
+            error = f"All {attempts} extraction attempts failed. Last error: {last_error}"
         result = ExtractionResult(
-            best_data if best_data else {"error": "All extraction attempts failed"},
+            best_data if any_answer else {"error": "All extraction attempts failed"},
             best_confidence,
-            self.max_retries,
+            attempts,
             best_errors,
             error=error,
         )
@@ -419,290 +424,49 @@ class Extractor:
         schema: Optional[Dict[str, Any]],
         system_prompt: Optional[str],
         force_json: bool = True,
-    ) -> Tuple[Dict[str, Any], str]:
+    ) -> Tuple[Any, str]:
         """Call the configured LLM provider. Returns (parsed_data, raw_response)."""
+        # JSON mode of the providers gives objects only.
+        json_mode = force_json and not (schema and schema.get("type") == "array")
+        raw = await ask_model(
+            prompt,
+            system=system_prompt or _JSON_SYSTEM,
+            provider=self.llm_provider,
+            model=self.llm_model,
+            as_json=json_mode,
+            client=self._http_client,
+        )
+        return (self._parse_json_response(raw) if force_json else {"text": raw.strip()}), raw
 
-        sys_msg = system_prompt or "You are a precise data extraction engine. Return valid JSON only."
-        messages = [{"role": "system", "content": sys_msg}]
-        messages.append({"role": "user", "content": prompt})
+    def _parse_json_response(self, content: str) -> Any:
+        """The JSON object or array in an answer, also with words around it or small errors.
 
-        if self.llm_provider in ("openai", "xai", "ollama"):
-            raw = await self._call_openai_compatible(messages, schema, force_json)
-        elif self.llm_provider == "anthropic":
-            raw = await self._call_anthropic(messages, schema, force_json)
-        elif self.llm_provider == "google":
-            raw = await self._call_google(messages, schema, force_json)
-        else:
-            raw = await self._call_openai_compatible(messages, schema, force_json)
-
-        parsed = self._parse_json_response(raw, schema)
-        return parsed, raw
-
-    async def _call_openai_compatible(
-        self, messages: List[Dict], schema: Optional[Dict], force_json: bool
-    ) -> str:
-        """Call OpenAI-compatible API (OpenAI, xAI, Ollama). Returns raw text."""
-
-        provider_config = {
-            "openai": {
-                "base_url": "https://api.openai.com/v1",
-                "key_env": "OPENAI_API_KEY",
-                "default_model": "gpt-4o-mini",
-            },
-            "xai": {
-                "base_url": "https://api.x.ai/v1",
-                "key_env": "XAI_API_KEY",
-                "default_model": "grok-3-mini",
-            },
-            "ollama": {
-                "base_url": os.getenv("OLLAMA_BASE_URL", "https://ollama.com/api"),
-                "key_env": "OLLAMA_API_KEY",
-                "default_model": "llama3.3",
-            },
-        }
-
-        config = provider_config.get(self.llm_provider, provider_config["openai"])
-        api_key = os.environ.get(config["key_env"], "")
-        if self.llm_provider not in ("ollama",) and not api_key:
-            # An unknown name falls back to openai, so that is the one to tell about.
-            provider = self.llm_provider if self.llm_provider in provider_config else "openai"
-            raise HuginnRuntimeError(
-                f"LLM provider '{provider}' requires {config['key_env']} environment variable. "
-                f"Set it or use --llm-provider ollama for local models."
-            )
-        model = self.llm_model or config["default_model"]
-
-        if self._http_client:
-            client = self._http_client
-            close_after = False
-        else:
-            client = httpx.AsyncClient(timeout=60)
-            close_after = True
-        try:
-            body: Dict[str, Any] = {
-                "model": model,
-                "messages": messages,
-                "temperature": 0.1,
-            }
-
-            if force_json:
-                if self.llm_provider == "ollama":
-                    body["format"] = "json"
-                else:
-                    body["response_format"] = {"type": "json_object"}
-
-            headers = {
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {api_key}",
-            }
-
-            if self.llm_provider == "ollama":
-                is_cloud = _is_ollama_cloud_url(config["base_url"])
-                if not is_cloud:
-                    headers.pop("Authorization", None)
-                client_timeout = httpx.Timeout(60, connect=10)
-                resp = await client.post(
-                    f"{config['base_url']}/chat/completions",
-                    json=body,
-                    headers=headers,
-                    timeout=client_timeout,
-                )
-            else:
-                resp = await client.post(
-                    f"{config['base_url']}/chat/completions",
-                    json=body,
-                    headers=headers,
-                    timeout=60,
-                )
-            resp.raise_for_status()
-            data = resp.json()
-            return data["choices"][0]["message"]["content"]
-        finally:
-            if close_after:
-                await client.aclose()
-
-    async def _call_anthropic(
-        self, messages: List[Dict], schema: Optional[Dict], force_json: bool
-    ) -> str:
-        """Call Anthropic Claude API. Returns raw text."""
-        try:
-            import anthropic
-            client = anthropic.AsyncAnthropic()
-            model = self.llm_model or "claude-3-5-sonnet-20241022"
-
-            system_msg = ""
-            user_messages = []
-            for msg in messages:
-                if msg["role"] == "system":
-                    system_msg = msg["content"]
-                else:
-                    user_messages.append({"role": msg["role"], "content": msg["content"]})
-
-            response = await client.messages.create(
-                model=model,
-                max_tokens=4096,
-                system=system_msg,
-                messages=user_messages,
-            )
-            return response.content[0].text
-        except ImportError:
-            raise HuginnRuntimeError("anthropic package not installed. pip install anthropic")
-
-    async def _call_google(
-        self, messages: List[Dict], schema: Optional[Dict], force_json: bool
-    ) -> str:
-        """Call Google Gemini API. Returns raw text."""
-        model = self.llm_model or "gemini-2.0-flash"
-        api_key = os.environ.get("GOOGLE_API_KEY", "")
-        if not api_key:
-            raise HuginnRuntimeError(
-                "LLM provider 'google' requires GOOGLE_API_KEY environment variable. "
-                "Set it or use --llm-provider ollama for local models."
-            )
-
-        if self._http_client:
-            client = self._http_client
-            close_after = False
-        else:
-            client = httpx.AsyncClient(timeout=60)
-            close_after = True
-        try:
-            system_instruction = None
-            contents = []
-            for msg in messages:
-                if msg["role"] == "system":
-                    system_instruction = {"parts": [{"text": msg["content"]}]}
-                else:
-                    role = "model" if msg["role"] == "assistant" else "user"
-                    contents.append({"role": role, "parts": [{"text": msg["content"]}]})
-
-            body: Dict[str, Any] = {
-                "contents": contents,
-                "generationConfig": {
-                    "temperature": 0.1,
-                    "responseMimeType": "application/json" if force_json else "text/plain",
-                },
-            }
-            if system_instruction:
-                body["systemInstruction"] = system_instruction
-
-            resp = await client.post(
-                f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key=***",
-                json=body,
-            )
-            resp.raise_for_status()
-            data = resp.json()
-            return data["candidates"][0]["content"]["parts"][0]["text"]
-        finally:
-            if close_after:
-                await client.aclose()
-
-    def _parse_json_response(
-        self,
-        content: str,
-        schema: Optional[Dict[str, Any]] = None,
-    ) -> Dict[str, Any]:
-        """Parse JSON from LLM response with progressive repair.
-
-        Strategy (fastest to slowest):
-        1. Direct JSON parse after stripping markdown wrappers
-        2. Find outermost JSON object via bracket matching
-        3. Find any JSON object by regex
-        4. Find JSON array if object not found
-        5. Repair common LLM JSON errors (trailing commas, unclosed quotes, etc.)
-        6. Last resort: wrap the whole thing in a {"raw_response": ...}
+        Raises HuginnValueError when there is none.
         """
-        if not content or not content.strip():
-            return {"raw_response": "", "parse_error": True, "error": "Empty response"}
-
-        cleaned = self._strip_markdown(content)
-
-        # Strategy 1: Direct parse
-        try:
-            return json.loads(cleaned)
-        except json.JSONDecodeError:
-            pass
-
-        # Strategy 2: Outermost object via bracket matching
-        parsed = self._find_json_object(cleaned)
-        if parsed is not None:
-            return parsed
-
-        # Strategy 3: Any JSON object by regex
-        obj_match = re.search(r'\{[\s\S]*?\}', cleaned)
-        if obj_match:
+        text = self._strip_markdown(content)
+        # In a sentence such as "see [1]: {...}" the object is meant. An answer that
+        # was cut off fails as a whole, because a part of it would look complete.
+        found = [text.find(mark) for mark in ("{", "[") if mark in text]
+        start = 0 if text.startswith("[") or not found else found[0]
+        # Not strict: models leave line breaks inside strings.
+        decoder = json.JSONDecoder(strict=False)
+        for candidate in (text[start:], self._repair_json(text[start:])):
             try:
-                return json.loads(obj_match.group(0))
+                return decoder.raw_decode(candidate)[0]
             except json.JSONDecodeError:
-                pass
-
-        # Strategy 4: JSON array
-        arr_match = re.search(r'\[[\s\S]*?\]', cleaned)
-        if arr_match:
-            try:
-                arr = json.loads(arr_match.group(0))
-                # Wrap array in object if schema expects object
-                if schema and schema.get("type") == "object":
-                    # Try to infer key from array items
-                    return {"items": arr}
-                return arr
-            except json.JSONDecodeError:
-                pass
-
-        # Strategy 5: Repair common errors
-        repaired = self._repair_json(cleaned)
-        if repaired:
-            try:
-                return json.loads(repaired)
-            except json.JSONDecodeError:
-                pass
-
-        # Strategy 6: Last resort
-        return {"raw_response": content[:2000], "parse_error": True}
+                continue
+        raise HuginnValueError("The model's answer held no complete JSON")
 
     @staticmethod
     def _strip_markdown(content: str) -> str:
         """Remove markdown code block wrappers."""
-        content = content.strip()
-        # ```json ... ```
-        if content.startswith("```json"):
-            content = content[7:]
-        elif content.startswith("```"):
-            content = content[3:]
-        if content.endswith("```"):
-            content = content[:-3]
-        return content.strip()
+        return re.sub(r"^```(?:json)?\s*|\s*```$", "", content.strip())
 
     @staticmethod
-    def _find_json_object(content: str) -> Optional[Dict[str, Any]]:
-        """Find the outermost JSON object via bracket matching."""
-        start = content.find("{")
-        if start == -1:
-            return None
-        depth = 0
-        for i in range(start, len(content)):
-            if content[i] == "{":
-                depth += 1
-            elif content[i] == "}":
-                depth -= 1
-                if depth == 0:
-                    try:
-                        return json.loads(content[start:i + 1])
-                    except json.JSONDecodeError:
-                        break
-        return None
-
-    @staticmethod
-    def _repair_json(content: str) -> Optional[str]:
-        """Repair common LLM-generated JSON errors."""
-        # Remove trailing commas before ] or }
-        content = re.sub(r',\s*([\}\]])', r'\1', content)
-        # Remove comments (some LLMs add them)
-        content = re.sub(r'//.*?\n', '\n', content)
-        content = re.sub(r'/\*.*?\*/', '', content, flags=re.DOTALL)
-        # Fix unescaped newlines in strings (common LLM bug)
-        content = re.sub(r'(?<=")([^"]*)\n([^"]*)(?=")', lambda m: m.group(1) + '\\n' + m.group(2), content)
-        return content if content.strip() else None
+    def _repair_json(content: str) -> str:
+        """Take out comments on lines of their own and commas before a closing bracket."""
+        content = re.sub(r"^\s*//.*$", "", content, flags=re.MULTILINE)
+        return re.sub(r",\s*([}\]])", r"\1", content)
 
     def _validate_schema(
         self,
@@ -713,87 +477,54 @@ class Extractor:
 
         Returns dict with "data", "confidence", and optional "validation_errors".
         """
+        errors: List[str] = []
+        self._check_value(data, schema, "", errors)
+        if schema.get("type") == "array":
+            return self._judged(data, 0.9 if data else 0.0, errors)
         if not isinstance(data, dict):
-            return {
-                "data": data,
-                "confidence": 0.2,
-                "validation_errors": ["Expected top-level JSON object"],
-            }
+            return self._judged(data, 0.2, ["Expected top-level JSON object"])
 
         properties = schema.get("properties", {})
         required = schema.get("required", [])
-        errors: List[str] = []
+        filled = {name for name, value in data.items() if value not in (None, "", [], {})}
+        given = sum(1 for name in required if data.get(name) is not None)
+        if properties and not given and not filled.intersection(properties):
+            return self._judged(data, 0.0, errors or ["No field of the schema was found"])
+        optional = properties.keys() - set(required)
+        req_ratio = given / len(required) if required else 1.0
+        opt_ratio = len(filled & optional) / max(len(optional), 1)
+        return self._judged(data, req_ratio * 0.75 + opt_ratio * 0.15 - min(len(errors) * 0.12, 0.5), errors)
 
-        type_map = {
-            "string": str,
-            "integer": int,
-            "number": (int, float),
-            "boolean": bool,
-            "array": list,
-            "object": dict,
-        }
-
-        # Required fields check
-        for field in required:
-            if field not in data or data[field] is None:
-                errors.append(f"Missing required field: '{field}'")
-
-        # Type and nested validation
-        def validate_field(name: str, value: Any, field_schema: Dict, path: str = "") -> None:
-            if value is None:
-                return
-            expected_type = field_schema.get("type")
-            if expected_type and expected_type in type_map:
-                expected = type_map[expected_type]
-                if expected_type == "number" and isinstance(value, (int, float)):
-                    pass
-                elif expected_type == "integer" and isinstance(value, int):
-                    pass
-                elif not isinstance(value, expected):
-                    errors.append(
-                        f"Field '{path}{name}' has type {type(value).__name__}, expected {expected_type}"
-                    )
-
-            # Nested object
-            if isinstance(value, dict) and expected_type == "object":
-                nested_props = field_schema.get("properties", {})
-                nested_required = field_schema.get("required", [])
-                for req_field in nested_required:
-                    if req_field not in value or value[req_field] is None:
-                        errors.append(f"Missing required field: '{path}{name}.{req_field}'")
-                for k, v in value.items():
-                    if k in nested_props:
-                        validate_field(k, v, nested_props[k], f"{path}{name}.")
-
-            # Array items
-            if isinstance(value, list) and expected_type == "array":
-                item_schema = field_schema.get("items")
-                if isinstance(item_schema, dict):
-                    for idx, item in enumerate(value):
-                        validate_field(f"[{idx}]", item, item_schema, f"{path}{name}")
-
-        for field, field_schema in properties.items():
-            if field in data:
-                validate_field(field, data[field], field_schema)
-
-        # Confidence scoring
-        filled_required = sum(1 for r in required if r in data and data[r] is not None)
-        filled_optional = sum(
-            1 for k in properties if k in data and data[k] is not None and k not in required
-        )
-
-        total_fields = len(properties)
-        req_ratio = filled_required / len(required) if required else 1.0
-        opt_ratio = filled_optional / max(total_fields - len(required), 1)
-
-        error_penalty = min(len(errors) * 0.12, 0.5)
-        confidence = max(req_ratio * 0.75 + opt_ratio * 0.15 - error_penalty, 0.0)
-        confidence = min(confidence, 1.0)
-
-        result: Dict[str, Any] = {"data": data, "confidence": confidence}
+    @staticmethod
+    def _judged(data: Any, confidence: float, errors: List[str]) -> Dict[str, Any]:
+        result: Dict[str, Any] = {"data": data, "confidence": min(max(confidence, 0.0), 1.0)}
         if errors:
             result["validation_errors"] = errors
         return result
+
+    def _check_value(self, value: Any, schema: Dict[str, Any], path: str, errors: List[str]) -> None:
+        """Add to *errors* where a value and the values inside it do not fit the schema."""
+        if value is None and path:
+            return  # Said once, as a missing field, when it is required.
+        types = schema.get("type") or []
+        types = [types] if isinstance(types, str) else types
+        known = tuple(_JSON_TYPES[t] for t in types if t in _JSON_TYPES)
+        # True is an int in Python, and no number in JSON.
+        if known and (not isinstance(value, known) or (isinstance(value, bool) and bool not in known)):
+            if path:
+                errors.append(f"Field '{path}' has type {type(value).__name__}, expected {' or '.join(types)}")
+            return
+        if isinstance(value, dict):
+            prefix = f"{path}." if path else ""
+            for name in schema.get("required", []):
+                if value.get(name) is None:
+                    errors.append(f"Missing required field: '{prefix}{name}'")
+            for name, inner in schema.get("properties", {}).items():
+                if name in value:
+                    self._check_value(value[name], inner, prefix + name, errors)
+        elif isinstance(value, list) and isinstance(schema.get("items"), dict):
+            for index, item in enumerate(value):
+                self._check_value(item, schema["items"], f"{path}[{index}]", errors)
 
     def _validate_with_pydantic(
         self,
