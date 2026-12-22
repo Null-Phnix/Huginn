@@ -3,7 +3,9 @@ Tests for Huginn Crawler — URL normalization, path filtering, BFS logic.
 """
 
 
-from huginn.crawler import Crawler, CrawlResult
+import pytest
+
+from huginn.crawler import Crawler, CrawlResult, RobotsChecker
 
 
 class TestURLNormalization:
@@ -182,13 +184,11 @@ class TestRobotsTxt:
     """Test robots.txt parsing and path checking."""
 
     def test_parse_disallow_all(self):
-        from huginn.crawler import RobotsChecker
         checker = RobotsChecker("https://example.com")
         checker.rules = checker._parse("User-agent: *\nDisallow: /")
         assert checker.is_allowed("/anything") is False
 
     def test_parse_disallow_specific_paths(self):
-        from huginn.crawler import RobotsChecker
         checker = RobotsChecker("https://example.com")
         checker.rules = checker._parse(
             "User-agent: *\nDisallow: /admin/\nDisallow: /private/\nAllow: /public/"
@@ -199,7 +199,6 @@ class TestRobotsTxt:
         assert checker.is_allowed("/about") is True
 
     def test_parse_allow_overrides_disallow(self):
-        from huginn.crawler import RobotsChecker
         checker = RobotsChecker("https://example.com")
         checker.rules = checker._parse(
             "User-agent: *\nDisallow: /admin/\nAllow: /admin/public/"
@@ -209,44 +208,37 @@ class TestRobotsTxt:
         assert checker.is_allowed("/admin/secret") is False
 
     def test_parse_no_rules_allows_all(self):
-        from huginn.crawler import RobotsChecker
         checker = RobotsChecker("https://example.com")
         checker.rules = checker._parse("# No rules\n")
         assert checker.is_allowed("/anything") is True
 
     def test_parse_ignores_comments(self):
-        from huginn.crawler import RobotsChecker
         checker = RobotsChecker("https://example.com")
         checker.rules = checker._parse("# This is a comment\nUser-agent: *\n# Another comment\nDisallow: /private/")
         assert checker.is_allowed("/private/thing") is False
         assert checker.is_allowed("/public/thing") is True
 
     def test_rules_not_fetched_allows_all(self):
-        from huginn.crawler import RobotsChecker
         checker = RobotsChecker("https://example.com")
         # rules is None by default
         assert checker.rules is None
         assert checker.is_allowed("/anything") is True
 
     def test_fetch_error_allows_all(self):
-        from huginn.crawler import RobotsChecker
         checker = RobotsChecker("https://example.com")
         # Empty rules = allow all (simulates fetch error)
         checker.rules = {"disallow": [], "allow": []}
         assert checker.is_allowed("/anything") is True
 
     def test_robots_url_construction(self):
-        from huginn.crawler import RobotsChecker
         checker = RobotsChecker("https://example.com/some/path")
         assert checker.robots_url == "https://example.com/robots.txt"
 
     def test_robots_url_trailing_slash(self):
-        from huginn.crawler import RobotsChecker
         checker = RobotsChecker("https://example.com/")
         assert checker.robots_url == "https://example.com/robots.txt"
 
     def test_parse_multiple_agents(self):
-        from huginn.crawler import RobotsChecker
         checker = RobotsChecker("https://example.com")
         checker.rules = checker._parse(
             "User-agent: GoogleBot\nDisallow: /google-only/\nUser-agent: *\nDisallow: /all/"
@@ -254,6 +246,30 @@ class TestRobotsTxt:
         assert checker.is_allowed("/all/thing") is False
         assert checker.is_allowed("/google-only/thing") is True  # Only * applies
         assert checker.is_allowed("/anything") is True
+
+    @pytest.mark.parametrize(("robots", "path", "allowed"), [
+        # Agents named one after another share the rules, in any order.
+        ("User-agent: *\nUser-agent: Foo\nDisallow: /a", "/a", False),
+        ("User-agent: Foo\nUser-agent: *\nDisallow: /a", "/a", False),
+        ("User-agent: *\n\nCrawl-delay: 5\nUser-agent: Foo\nDisallow: /a", "/a", False),
+        ("User-agent: *\nDisallow: /b\nUser-agent: Foo\nDisallow: /a", "/a", True),
+        ("User-agent: Foo\nDisallow: /a\nUser-agent: *\nDisallow: /b", "/a", True),
+        ("\ufeffuser-agent : * # all\nDISALLOW : /a # not here", "/a/b", False),
+        ("User-agent: *\nDisallow: # nothing", "/a", True),
+        ("User-agent: *\nDisallow: /*/edit", "/page/edit", False),
+        ("User-agent: *\nDisallow: /*/edit", "/edit", True),
+        ("User-agent: *\nDisallow: /*.php$", "/x/index.php", False),
+        ("User-agent: *\nDisallow: /*.php$", "/index.php?a=1", True),
+        ("User-agent: *\nDisallow: /a$", "/a", False),
+        ("User-agent: *\nDisallow: /a$", "/ab", True),
+        ("User-agent: *\nDisallow: /ab*b$", "/ab", True),
+        ("User-agent: *\nDisallow: /\nAllow: /*/open", "/x/open", True),
+        ("User-agent: *\nDisallow: /a\nAllow: /a", "/a", True),
+    ])
+    def test_rules_as_sites_write_them(self, robots, path, allowed):
+        checker = RobotsChecker("https://example.com")
+        checker.rules = checker._parse(robots)
+        assert checker.is_allowed(path) is allowed
 
 
 class TestCrawlRequestIgnoreRobots:
