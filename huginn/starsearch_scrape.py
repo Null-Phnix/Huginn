@@ -25,7 +25,7 @@ from functools import partial
 from typing import Any, Dict, List, Optional
 
 import markdownify
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Tag
 
 from . import browser_places
 from .browser_places import BrowserBusyError, is_browser_full, when_free
@@ -692,6 +692,34 @@ async def _fetch_page(
             pass
 
 
+_HEADINGS = ["h1", "h2", "h3", "h4", "h5", "h6"]
+
+
+def _is_mostly_links(tag: Tag) -> bool:
+    """True for a box that is a menu or a list of other pages, whatever its heading says."""
+    links = [link.get_text(strip=True) for link in tag.find_all("a") if not link.find_parent(_HEADINGS)]
+    headings = sum(len(heading.get_text(strip=True)) for heading in tag.find_all(_HEADINGS))
+    text = len(tag.get_text(strip=True)) - headings
+    return len(links) > 1 and sum(map(len, links)) >= 0.8 * text
+
+
+def _remove_page_frame(root: Tag, *, is_main_part: bool) -> None:
+    """Remove the headers and side boxes that belong to the site and not to the text.
+
+    In the main part of a page a <header> holds the title and the author, and an
+    <aside> a warning or a note, so only menus go there. On a page that does not
+    mark its main part, nothing tells those from the site's own, so all go.
+    """
+    for aside in root.find_all("aside"):
+        if not is_main_part or _is_mostly_links(aside):
+            aside.decompose()
+    for header in root.find_all("header"):
+        belongs_to_text = header.find(_HEADINGS) or header.find_parent("article")
+        is_menu = header.find("nav") or _is_mostly_links(header)
+        if not is_main_part or (is_menu and not belongs_to_text):
+            header.decompose()
+
+
 def _html_to_scrapedata(
     html: str,
     url: str,
@@ -762,7 +790,10 @@ def _html_to_scrapedata(
     for selector in exclude_tags or []:
         for element in content_el.select(selector):
             element.decompose()
-    for tag in content_el.find_all(["script", "style", "nav", "footer", "header", "aside"]):
+    # A part that the caller picked, or a whole page, keeps each <header> and <aside>.
+    if only_main_content and not include_tags:
+        _remove_page_frame(content_el, is_main_part=content_el is main)
+    for tag in content_el.find_all(["script", "style", "nav", "footer"]):
         tag.decompose()
     for tag in content_el.find_all(class_=is_noise_class):
         tag.decompose()

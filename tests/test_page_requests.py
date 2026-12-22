@@ -83,3 +83,46 @@ class TestPagesWithoutSpacesBetweenWords:
         service.html = EVEREST
         answer = await service("/v1/evidence", query="猫喜欢吃鱼", urls=[PAGE])
         assert answer["error_code"] == "no_evidence"
+
+
+SITE_HEADER = '<header><a href="/">Logo</a> <span>Free delivery</span><nav><a href="/shop">Shop</a></nav></header>'
+RELATED = '<aside><h3>Related</h3><ul><li><a href="/x">First story</a><li><a href="/y">Second story</a></ul></aside>'
+WARNING = "<aside><p>Warning: this deletes your data. See <a href='/help'>help</a>.</p></aside>"
+BYLINE = "<header><h1>The title</h1><p>By <a href='/ann'>Ann</a>, 3 May</p></header>"
+FOOT = "<footer>All rights reserved</footer>"
+SHAPES = {
+    "article in main": f"{SITE_HEADER}<main><article>{BYLINE}<p>Body.</p>{WARNING}</article>{RELATED}</main>{FOOT}",
+    "main without article": f"{SITE_HEADER}{RELATED}<main>{BYLINE}<p>Body.</p><div>{WARNING}</div></main>{FOOT}",
+    "article without main": f"{SITE_HEADER}<article>{BYLINE}<p>Body.</p>{WARNING}{RELATED}</article>{FOOT}",
+    "main by its role": f"{SITE_HEADER}<div role=main>{BYLINE}<p>Body.</p>{WARNING}</div>{RELATED}{FOOT}",
+    "site header inside main": f"<main>{SITE_HEADER}<article>{BYLINE}<p>Body.</p>{WARNING}</article>{RELATED}</main>",
+    "box in a box": f"<main>{BYLINE}<p>Body.</p>{WARNING}<aside><ul><li><a href=/x>First story</a>{RELATED}</ul></aside></main>",
+}
+CHROME = ("Logo", "Free delivery", "Shop", "Related", "First story", "Second story", "All rights reserved")
+
+
+class TestHeadersAndSideBoxes:
+    @pytest.mark.parametrize("shape", SHAPES)
+    async def test_warning_title_and_author_stay_and_menus_go(self, service, shape):
+        service.html = f"<body>{SHAPES[shape]}</body>"
+        text = (await service(url=PAGE))["data"]["markdown"]
+        assert [part for part in ("The title", "Ann", "3 May", "Body.", "Warning: this") if part not in text] == []
+        assert [part for part in CHROME if part in text] == []
+
+    async def test_author_line_that_is_all_links_stays(self, service):
+        service.html = "<article><header><a href=/a>Ann</a><a href=/b>Bob</a></header><p>Body.</p></article>"
+        assert "Bob" in (await service(url=PAGE))["data"]["markdown"]
+
+    async def test_page_that_marks_no_main_part_loses_its_header_and_side_box(self, service):
+        service.html = f"<body>{SITE_HEADER}{RELATED}<div>Body.</div></body>"
+        assert (await service(url=PAGE))["data"]["markdown"] == "Body."
+
+    async def test_whole_page_keeps_them_all(self, service):
+        service.html = f"<body>{SHAPES['article in main']}</body>"
+        text = (await service(url=PAGE, only_main_content=False))["data"]["markdown"]
+        assert [part for part in ("Free delivery", "The title", "Warning: this", "First story") if part not in text] == []
+
+    @pytest.mark.parametrize(("picked", "text"), [("aside", "First story"), ("header", "Free delivery")])
+    async def test_picked_element_is_given(self, service, picked, text):
+        service.html = f"<body>{SITE_HEADER}{RELATED}<div>Body.</div></body>"
+        assert text in (await service(url=PAGE, include_tags=[picked]))["data"]["markdown"]
