@@ -123,6 +123,11 @@ def _for_log(req: BaseModel, error: Exception) -> str:
     return GivenAddresses.of_request(req.model_dump()).hide_in_log(own_words_and_place(error))
 
 
+def _failure(req: BaseModel, error: Exception) -> dict:
+    """The last event of a stream that failed, without the secrets of the request."""
+    return {"success": False, "status": "failed", **_without_secrets(req, {"error": own_words(error)})}
+
+
 def _without_secrets(req: BaseModel, end: dict) -> dict:
     """How a job ended, without the secrets of its request in its error and its result. The rest is Huginn's own."""
     given = GivenAddresses.of_request(req.model_dump())
@@ -333,16 +338,17 @@ async def _stream_crawl(
             result = await _read_site(req, on_page=pages.put_nowait)
         except Exception as e:
             logger.error("Stream crawl failed: %s", _for_log(req, e))
-            return {"success": False, "status": "failed", "error": own_words(e)}
+            return _failure(req, e)
         finally:
             pages.put_nowait(None)
-        end = _crawl_end(result)
+        end = _without_secrets(req, _crawl_end(result))
+        given = GivenAddresses.of_request(req.model_dump())
         return {
             "success": end["status"] == "completed",
             **end,
             "completed": result.completed,
             "total": result.total_discovered,
-            "errors": result.errors,
+            "errors": [given.hide_in_log(error) for error in result.errors],
         }
 
     crawling = get_state().background.start(crawl())  # A stop of the service lets it close its pages.
@@ -412,4 +418,4 @@ async def stream_distill(req: DistillRequest):
 
     except Exception as e:
         logger.error("Stream extract failed: %s", _for_log(req, e))
-        yield sse_event("done", {"type": "done", "data": {"success": False, "status": "failed", "error": own_words(e)}})
+        yield sse_event("done", {"type": "done", "data": _failure(req, e)})

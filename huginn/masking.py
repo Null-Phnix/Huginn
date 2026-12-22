@@ -39,7 +39,7 @@ _SECRET_PARTS = re.compile(
 )
 
 # What stands before the secret in the value of an Authorization header.
-_SCHEME = re.compile(r"^(basic|bearer|digest|token)( |\+|%20)+", re.IGNORECASE)
+_SCHEMES = frozenset("basic bearer digest token".split())
 
 
 def _pairs(part: str) -> List[Tuple[str, str, str]]:
@@ -75,6 +75,12 @@ def _forms(value: str) -> set[str]:
     return {value, meant, unquote_plus(value)} if len(meant) >= _SHORTEST_SECRET else set()
 
 
+def _without_scheme(value: str) -> str:
+    """The credential in the value of an Authorization header, as it was given. Any other value stays whole."""
+    scheme, *credential = re.split(r"(?: |\+|%20)+", value, maxsplit=1)
+    return credential[0] if credential and unquote(scheme).lower() in _SCHEMES else value
+
+
 def _secrets_of(address: str) -> set[str]:
     """The user name, the password and each value whose name says that it is a secret, also of an address in the address."""
     found: set[str] = set()
@@ -87,17 +93,21 @@ def _secrets_of(address: str) -> set[str]:
             for name, _, value in _pairs(query) + _pairs(fragment):
                 values.append(value)
                 if _names_a_secret(name):
-                    found |= _forms(value) | _forms(_SCHEME.sub("", value))
+                    found |= _forms(value) | _forms(_without_scheme(value))
         level = [unquote(value) for value in values if value]
     return found
 
 
 def _secrets_of_webhook(address: str) -> set[str]:
-    """All that stands behind the site, the path of it, and each part of both. Any of them can be the key."""
+    """All that stands behind the site, the path of it, and each part of both. Any of them can be the key.
+
+    With its first slash a path is no word, so "/services" goes where "services" can stay.
+    """
     _, path, query, fragment = cut(address)
     behind = path + query + fragment
     values = [value if sign else name for name, sign, value in _pairs(query) + _pairs(fragment)]
-    return set().union(*map(_forms, [address if behind.strip("/") else "", behind.strip("/"), path.strip("/"), *path.split("/"), *values]))
+    whole = [text for one in (behind, path) for text in (one, one.rstrip("/"), one.strip("/"))]
+    return set().union(*map(_forms, [address if behind.strip("/") else "", *whole, *path.split("/"), *values]))
 
 
 def _looks_like_a_word(part: str) -> bool:
@@ -156,8 +166,9 @@ class GivenAddresses:
     address loses all values. Any other value, such as the words of a search, is what the page is about,
     so it stays in the text.
 
-    The path of a webhook goes too, and each of its parts with 8 characters or more. In what a page says,
-    a part stays when it looks like a word, because "services" or "completed" is seldom a key.
+    The path of a webhook goes too, when it has 8 characters or more with its first slash, and each such part
+    of it. In what a page says, a part that stands alone stays when it looks like a word, because "services" or
+    "completed" is seldom a key.
 
     hide() is for what a user or a page wrote. The other methods know a record of Huginn. They keep its names
     and its own words, also when a secret is the same word.
@@ -269,10 +280,17 @@ class GivenAddresses:
 
     def hide_in_log(self, text: str) -> str:
         """The text of an error or a summary. It is not what a page says, so an address in it loses all values."""
+        return self._without_secrets(self._with_shown_addresses(text), self._in_logs)
+
+    def hide_in_name(self, text: str) -> str:
+        """A name that the caller chose. An address in it loses all values, and a word of a webhook's path can stay."""
+        return self._without_secrets(self._with_shown_addresses(text), self._cores)
+
+    def _with_shown_addresses(self, text: str) -> str:
         for address, shown in self._shown.items():
             for before, after in {address: shown, json.dumps(address)[1:-1]: json.dumps(shown)[1:-1]}.items():
                 text = text.replace(before, after)
-        return self._without_secrets(text, self._in_logs)
+        return text
 
     def _hide_in_dict(self, found: Dict[Any, Any]) -> Dict[Any, Any]:
         hidden: Dict[Any, Any] = {}
@@ -291,7 +309,7 @@ class GivenAddresses:
             text = self._login.sub("", text)
         ways = {way for secret, core in cores.items() if core in text for way in self._ways(secret)}
         for way in sorted(ways, key=len, reverse=True):
-            text = text.replace(way, MASK)
+            text = text.replace(way, f"/{MASK}" if way.startswith("/") else MASK)
         return text
 
 

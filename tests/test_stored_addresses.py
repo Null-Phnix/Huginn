@@ -138,7 +138,9 @@ async def test_a_schedule_shows_no_secret_and_starts_its_job_with_all_of_them(tm
         monkeypatch.setattr("huginn.webhook.send_webhook", AsyncMock(return_value=True))
         await get_state().job_store.update_schedule(made.json()["id"], next_run=datetime(2020, 1, 1, tzinfo=timezone.utc))
         assert await schedules.tick() == [made.json()["id"]]
+        stored = await get_state().job_store.get_schedule(made.json()["id"])
     started.assert_awaited_once_with("crawl", request)
+    assert stored["webhook_url"] == HOOK
     for answer in answers:
         assert answer.status_code == 200 and "shop.example/list?token=***" in answer.text
         assert "https://hooks.example/***" in answer.text

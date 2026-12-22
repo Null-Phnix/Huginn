@@ -21,7 +21,7 @@ def _response(schedule: dict) -> ScheduleResponse:
     given = GivenAddresses.of_request(schedule["request"], webhook=webhook)
     return ScheduleResponse(
         **{name: value for name, value in schedule.items() if name not in ("request", "name", "webhook_url", "last_error")},
-        name=given.hide(schedule["name"]),
+        name=given.hide_in_name(schedule["name"]),
         last_error=error and given.hide_in_log(error),
         webhook_url=webhook and without_path(webhook),
         request_json=json.dumps(given.hide_request(schedule["request"])),

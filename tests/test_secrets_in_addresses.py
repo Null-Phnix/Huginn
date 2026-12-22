@@ -540,7 +540,12 @@ async def test_secret_of_a_webhook_goes_from_what_a_job_reads(client, site):  # 
     ("notify/abcdeFgh", "abcdeFgh", "***", "***"),
     ("notify/abcdefghijklmnop", "abcdefghijklmnop", "***", "***"),
     ("services/completed", "The services completed", "The services completed", "The *** ***"),
-    ("services", "/services", "/services", "/***"),
+    ("services", "/services, https://hooks.example/services and our services", "/***, *** and our services",
+     "/***, https://hooks.example/*** and our ***"),
+    ("abcdefgh", "POST /abcdefgh", "POST /***", "POST /***"),
+    ("abcdefgh/", "POST /abcdefgh or hooks.example/abcdefgh/", "POST /*** or hooks.example/***", "POST /*** or hooks.example/***"),
+    ("abc1234", "POST /abc1234", "POST /***", "POST /***"),
+    ("abcdefgh?wait=1", "POST /abcdefgh?wait=1 or /abcdefgh", "POST /*** or /***", "POST /*** or /***"),
     ("a/%41bcdefg1", "%41bcdefg1 or Abcdefg1", "*** or ***", "*** or ***"),
     ("T1/B2/k3?x=1", "https://hooks.example/T1/B2/k3 and T1/B2/k3?x=1 and T1", "https://hooks.example/*** and *** and T1", "https://hooks.example/*** and *** and T1"),
     ("send?k=abcdefg1&hidden-one#part-of-1", "abcdefg1 hidden-one part-of-1", "*** hidden-one ***", "*** *** ***"),
@@ -563,7 +568,22 @@ async def test_key_of_a_webhook_goes_from_the_log(client, monkeypatch, caplog, s
     answer = await client.post("/v1/crawl", json={"url": HOME, "stream": stream, "webhook_url": "https://hooks.example/notify/abcdefgh"})
     if not stream:
         await ended(client, f"/v1/crawl/{answer.json()['id']}")
-    assert "failed: No *** here" in caplog.text and "abcdefgh" not in caplog.text
+    assert "failed: No *** here" in caplog.text and "abcdefgh" not in caplog.text + (answer.text if stream else "")
+    assert not stream or '"error": "No *** here"' in answer.text
+
+
+async def test_key_of_an_address_goes_from_the_failure_of_an_extraction_that_is_streamed(client, monkeypatch, caplog):  # noqa: F811
+    monkeypatch.setattr("huginn.tasks.Extractor.read_page", AsyncMock(side_effect=HuginnValueError("No abcdefgh here")))
+    answer = await client.post("/v1/extract", json={"urls": [f"{HOME}?token=abcdefgh"], "prompt": "the title", "stream": True})
+    done = json.loads(answer.text.strip().rpartition("data: ")[2])
+    assert "No *** here" in json.dumps(done) and "abcdefgh" not in json.dumps(done) + caplog.text
+
+
+async def test_key_of_a_webhook_goes_from_the_errors_of_a_crawl_that_is_streamed(client, site):  # noqa: F811
+    site.answers[HOME] = {"status_code": 404, "error": "No abcdefgh here"}
+    body = {"url": HOME, "limit": 1, "stream": True, "webhook_url": "https://hooks.example/notify/abcdefgh"}
+    answer = await client.post("/v1/crawl", json=body)
+    assert answer.text.count("No *** here") == 2 and "abcdefgh" not in answer.text  # As the error and among the errors.
 
 
 @pytest.mark.parametrize(("address", "shown", "said", "left"), [
@@ -578,6 +598,8 @@ async def test_key_of_a_webhook_goes_from_the_log(client, monkeypatch, caplog, s
     (f"{HOME}?token=a%252Fb%252Fc", f"{HOME}?token=***", "a%2Fb%2Fc or a%252Fb%252Fc", "*** or ***"),
     (f"{HOME}?token=%61%62%63", f"{HOME}?token=***", "abc or %61%62%63", "abc or %61%62%63"),
     (f"{HOME}?authorization=Bearer%20a%252Fb%252Fc", f"{HOME}?authorization=***", "a%2Fb%2Fc or a%252Fb%252Fc", "*** or ***"),
+    (f"{HOME}?authorization=%42earer%20abcdefgh", f"{HOME}?authorization=***", "abcdefgh", "***"),
+    (f"{HOME}?authorization=Bearer+%2561bcdefgh", f"{HOME}?authorization=***", "%61bcdefgh", "***"),
     ("https://a.example:99999/?token=abcdefgh", "https://a.example:99999/?token=***", "abcdefgh", "***"),
 ])
 def test_names_are_looked_for_in_the_query_and_the_fragment_only(address, shown, said, left):
@@ -623,6 +645,12 @@ async def test_watch_shows_no_secret_of_its_webhook_or_in_its_selectors(client, 
         assert f"{HOME}items/***?key=***" in answer.text
         assert "long-secret" not in answer.text and "other-secret" not in answer.text
     assert (await watcher.get_watch_store().get(page)).selectors == [selector]
+
+
+async def test_name_of_a_schedule_loses_the_values_of_an_address_in_it_and_keeps_its_words(client):  # noqa: F811
+    page, hook = f"{HOME}page?token=abc", "https://hooks.example/services/completed"
+    body = {"name": f"Fetch {page} for completed orders", "job_type": "crawl", "interval_seconds": 86400, "webhook_url": hook, "request": {"url": page}}
+    assert (await client.post("/v1/schedule", json=body)).json()["name"] == f"Fetch {HOME}page?token=*** for completed orders"
 
 
 async def test_schedule_that_cannot_start_tells_its_webhook_no_secret(client, monkeypatch, caplog):  # noqa: F811

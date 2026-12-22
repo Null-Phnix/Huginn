@@ -22,6 +22,7 @@ from huginn.searcher import Searcher
 from huginn.session_downloads import daemon_category
 from huginn.starsearch_scrape import StarSearchEmptyPageError, StarSearchProtocolError
 from huginn.web_address import (
+    cut,
     has_default_port,
     origin,
     own_words,
@@ -33,6 +34,19 @@ from huginn.web_address import (
 from tests.test_fetch_redirects_and_selectors import REQUESTED, _session, daemon  # noqa: F401
 
 SIGNED = "https://files.example/a//b@v2/report?token=Secret#Secret"
+
+
+@pytest.mark.parametrize(("address", "parts"), [
+    ("https://ann:pw@a.example/b//c?d=//e#f", ("https://ann:pw@a.example", "/b//c", "?d=//e", "#f")),
+    ("//a.example/b", ("//a.example", "/b", "", "")),
+    ("https://a.example?b", ("https://a.example", "", "?b", "")),
+    ("items//detail?x=1", ("", "items//detail", "?x=1", "")),
+    ("/in//b#c", ("", "/in//b", "", "#c")),
+    (" http://[a.example:port/b", (" http://[a.example:port", "/b", "", "")),
+    ("", ("", "", "", "")),
+])
+def test_address_is_cut_where_its_parts_begin(address, parts):
+    assert cut(address) == parts and "".join(parts) == address
 
 
 @pytest.mark.parametrize(

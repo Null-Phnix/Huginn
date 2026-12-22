@@ -73,11 +73,10 @@ def cut(address: str) -> tuple[str, str, str, str]:
     """
     rest, hash_mark, fragment = address.partition("#")
     rest, mark, query = rest.partition("?")
-    scheme, slashes, after = rest.partition("//")
-    if not slashes or "/" in scheme:
-        scheme, slashes, after = "", "", rest
-    host, slash, path = after.partition("/") if slashes else ("", "", after)
-    return scheme + slashes + host, slash + path, mark + query, hash_mark + fragment
+    has_site = re.match(r"\s*(?:[\w+.-]+:)?//", rest)  # Not in "items//detail", which is a path.
+    end = has_site.end() if has_site else 0
+    host, slash, path = rest[end:].partition("/") if has_site else ("", "", rest)
+    return rest[:end] + host, slash + path, mark + query, hash_mark + fragment
 
 
 def joined(base: str, link: Any) -> str:
