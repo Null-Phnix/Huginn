@@ -1129,6 +1129,7 @@ class Scraper:
 
     async def _formats_of_page(self, page: Any, request: _Request, status: int) -> ScrapeData:
         content = await self.browser.extract_content(page)
+        await self._refuse_private_page(content.get("url"))  # It can have moved away again since.
         result = ScrapeData(metadata={
             "url": content.get("url", request.url),
             "title": content.get("title", ""),
