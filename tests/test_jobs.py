@@ -181,7 +181,7 @@ def private_webhooks(monkeypatch):
 
 @pytest.fixture
 def clock(monkeypatch):
-    """The clock of the scheduler and the job store. It goes on, and a test can set it ahead."""
+    """The clock of the scheduler, the job store and the jobs. It goes on, and a test can set it ahead."""
 
     class Clock(real_time.datetime):
         ahead = real_time.timedelta(0)
@@ -192,6 +192,7 @@ def clock(monkeypatch):
 
     monkeypatch.setattr("huginn.scheduler.datetime", Clock)
     monkeypatch.setattr("huginn.job_store.datetime", Clock)
+    monkeypatch.setattr("huginn.tasks.datetime", Clock)
     return Clock
 
 
@@ -285,7 +286,25 @@ async def test_link_that_redirects_out_of_the_crawl_gives_nothing(client, site, 
     site.answers[f"{HOME}go"] = {"url": landed, "redirected": True}
     crawl = await ended(client, await start(client, "/v1/crawl", url=HOME, exclude_paths=["/skip"]))
     assert [page["metadata"]["url"] for page in crawl["data"]] == [HOME, f"{HOME}a"]
+    assert (crawl["partial"], crawl["warnings"]) == (True, [f"{HOME}go: redirected out of the crawl, to {landed}"])
     assert f"{HOME}behind" not in site.read
+
+
+@pytest.mark.parametrize("landed", ["https://www.site.example/x", f"{HOME}files/x.pdf"])
+async def test_link_that_redirects_within_the_site_is_kept(client, site, landed):
+    site.links[HOME] = [f"{HOME}go"]
+    site.answers[f"{HOME}go"] = {"url": landed, "redirected": True}
+    crawl = await ended(client, await start(client, "/v1/crawl", url=HOME))
+    assert (crawl["completed"], crawl["partial"]) == (2, False)
+
+
+@pytest.mark.parametrize(("first", "second"), [
+    (HOME, "https://www.site.example/a"), ("https://www.site.example/", f"{HOME}a"),
+])
+async def test_host_with_and_without_www_is_one_site(client, site, first, second):
+    site.links = {first: [second, "https://www.other.example/"], second: []}
+    await ended(client, await start(client, "/v1/crawl", url=first))
+    assert site.read == [first, second]
 
 
 @pytest.mark.parametrize(("start_page", "kept"), [(HOME, [HOME]), (f"{HOME}go", [])])
@@ -301,9 +320,16 @@ async def test_redirect_opens_no_way_past_robots_txt(client, site, monkeypatch, 
     site.links = {HOME: [f"{HOME}go"], f"{HOME}go": [f"{HOME}behind", "https://www.site.example/behind"]}
     site.answers[f"{HOME}go"] = {"url": landed, "redirected": True}
     crawl = await ended(client, await start(client, "/v1/crawl", url=start_page, allow_external_links=True))
-    assert crawl["warnings"] == [f"{landed}: blocked by robots.txt"]
+    assert crawl["warnings"] == [f"{HOME}go: redirected to {landed}, which robots.txt blocks"]
     assert [page["metadata"]["url"] for page in crawl["data"] or []] == kept
     assert site.read == [*kept, f"{HOME}go"]
+
+
+async def test_own_site_goes_before_other_sites(client, site):
+    own, other = f"{HOME}a-longer-address-than-the-other", "https://o.example/"
+    site.links = {HOME: [other, own], other: [], own: []}
+    await ended(client, await start(client, "/v1/crawl", url=HOME, limit=2, allow_external_links=True))
+    assert site.read == [HOME, own]
 
 
 async def test_crawl_passes_the_scrape_options_on(client, site):
@@ -655,22 +681,23 @@ async def test_paused_schedule_rests_until_it_is_resumed(client, site, clock):
     await soon(site.started.wait())
 
 
-@pytest.mark.parametrize("act", ["pause", "delete"])
-async def test_schedule_that_is_stopped_during_a_tick_does_not_fire(client, clock, monkeypatch, act):
+@pytest.mark.parametrize("acts", [["pause"], ["pause", "resume"], ["delete"]])
+async def test_schedule_that_is_stopped_during_a_tick_does_not_fire(client, clock, monkeypatch, acts):
     victim = await add_schedule(client)
     first = await add_schedule(client, job_type="flock", request={"urls": [HOME]})
     start_flock = scheduler._HANDLERS["flock"]
 
     async def stop_the_other(job_type, request):
         path = f"/v1/schedule/{victim['id']}"
-        await (client.post(f"{path}/pause") if act == "pause" else client.delete(path))
+        for act in acts:
+            await (client.delete(path) if act == "delete" else client.post(f"{path}/{act}"))
         return await start_flock(job_type, request)
 
     monkeypatch.setitem(scheduler._HANDLERS, "flock", stop_the_other)
     clock.ahead = real_time.timedelta(days=1)
     assert await get_state().scheduler.tick() == [first["id"]]
-    left = {schedule["id"]: schedule["next_run"] for schedule in (await client.get("/v1/schedule")).json()}
-    assert left.get(victim["id"]) is None
+    [job] = (await client.get("/v1/jobs")).json()["jobs"]
+    assert job["type"] == "flock"
 
 
 async def test_slow_webhook_does_not_hold_up_the_tick(client, clock, receiver, private_webhooks):
@@ -826,6 +853,23 @@ async def test_job_that_a_stop_or_a_crash_cut_off_has_failed(config, site, tmp_p
     for told in (told_at_the_stop, told_at_the_start):
         assert (told["event"], told["job_id"]) == ("job.failed", job.rsplit("/", 1)[-1])
         assert (told["status"], told["error"]) == ("failed", crawl["error"])
+
+
+async def test_start_tells_no_webhook_of_a_job_from_long_ago(config, site, tmp_path, clock, receiver, private_webhooks):
+    site.gate.clear()
+    async with running(config) as client:
+        old = await start(client, "/v1/crawl", url=HOME, webhook_url=receiver.hook)
+        clock.ahead = real_time.timedelta(hours=25)
+        new = await start(client, "/v1/crawl", url=HOME, webhook_url=receiver.hook)
+        shutil.copy(config.db_path, tmp_path / "at-the-crash.db")
+    while not receiver.got.empty():
+        receiver.got.get_nowait()  # Told at the stop.
+
+    config.db_path = str(tmp_path / "at-the-crash.db")
+    async with running(config) as client:
+        assert [(await client.get(job)).json()["status"] for job in (old, new)] == ["failed", "failed"]
+    assert receiver.got.get_nowait()["job_id"] == new.rsplit("/", 1)[-1]
+    assert receiver.got.empty()
 
 
 async def test_schedule_outlives_a_restart(config, site, clock, receiver, private_webhooks, quick_scheduler):

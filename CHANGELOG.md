@@ -75,11 +75,12 @@
 
 ### Fixed
 - **Schedules fire.** None ever did, and `GET /v1/schedule` failed as soon as one existed. A schedule made with `enabled: false` is stored, `sweep` works as a `job_type`, and a long job no longer holds up the other schedules. Pause and resume a schedule from an older version once, to give it a next run. Resume answers 400 when the schedule can never run.
-- **Webhooks arrive** when a crawl, an extraction or a batch job ends. The first two never sent one, and a batch with one ended as `failed`. They also arrive for a job that a stop or a crash of the service cut off: at the stop, or at the next start.
+- **Webhooks arrive** when a crawl, an extraction or a batch job ends. The first two never sent one, and a batch with one ended as `failed`. They also arrive for a job that did not end by itself. A stop of the service waits up to 5 seconds for them, and one that its receiver does not take in that time is not sent again. For a job that a crash cut off they are sent at the next start, when the job is less than 24 hours old.
 - **A crawl keeps to its `limit`.** It could read twice as many pages. `max_depth: 0` reads only the start page.
 - A cancelled crawl, and a stream whose client left, stop reading at once.
 - A crawl goes on when its start address redirects, for example to `www`. It stopped after one page.
-- A linked page that redirects off the site or into an excluded path is left out of a crawl. `robots.txt` counts for the address a redirect leads to as well.
+- A linked page that redirects off the site or into an excluded path is left out of a crawl, and `warnings` names it with the address it led to. `robots.txt` counts for that address as well.
+- A host with and without a leading `www.` is one site for a crawl. Each still has its own `robots.txt`.
 - `robots.txt` rules count when several agents share them, and when they hold `*`, `$` or a comment.
 - Cancelling a job that is over no longer hides its result. A job that a stop or a restart cut off is `failed`, and no longer runs for ever.
 - Finished jobs are deleted one hour after they end, as was always meant. Older ones go at the first start of this version.

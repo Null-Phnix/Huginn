@@ -91,6 +91,7 @@ class TestScheduler:
         await js.delete_schedule("test-1")
         schedules = await js.list_schedules()
         assert len(schedules) == 0
+        await js.close()
 
 
 # ─── Webhook Tests ──────────────────────────────────────────────────

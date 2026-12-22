@@ -8,6 +8,7 @@ shared state through get_state() instead of module-level globals.
 import asyncio
 import json
 import logging
+from datetime import datetime, timedelta, timezone
 from typing import AsyncIterator, Awaitable, Callable, Optional
 
 from pydantic import BaseModel
@@ -74,12 +75,23 @@ async def stop_jobs() -> None:
 
 
 async def end_interrupted_jobs() -> None:
-    """End the jobs that a crash cut off, and tell their webhooks. Only for the start of the service."""
+    """End the jobs that a crash cut off, and tell the webhooks of those made in the last 24 hours.
+
+    Only for the start of the service.
+    """
     state = get_state()
+    yesterday = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
+    untold = 0
     for job in await state.job_store.fail_interrupted_jobs():
         webhook_url = json.loads(job["request_json"]).get("webhook_url")
-        if webhook_url:
-            state.background.start(_tell_webhook(webhook_url, job["id"]))
+        if not webhook_url:
+            continue
+        if job["created_at"] < yesterday:
+            untold += 1
+            continue
+        state.background.start(_tell_webhook(webhook_url, job["id"]))
+    if untold:
+        logger.warning("%s interrupted jobs were too old to tell their webhooks", untold)
 
 
 async def _run_job(job_id: str, webhook_url: Optional[str], work: Callable[[], Awaitable[dict]]) -> None:
