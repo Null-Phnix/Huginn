@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import aiosqlite
 
-from .database import open_database
+from .database import note_old_secrets, open_database
 from .masking import GivenAddresses, without_values
 
 logger = logging.getLogger(__name__)
@@ -104,6 +104,8 @@ class ReplayLog:
             "SELECT id, url, request_json, error, response_summary FROM scrape_replay_log WHERE masked < ? LIMIT ?",
             (_MASKED, _OLD_AT_ONCE),
         ):
+            if not done:
+                await note_old_secrets(self._db)
             await self._db.executemany(
                 "UPDATE scrape_replay_log SET url = ?, request_json = ?, error = ?, response_summary = ?, masked = ? WHERE id = ?",
                 [

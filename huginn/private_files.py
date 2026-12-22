@@ -3,12 +3,13 @@
 Schedules hold headers and cookies as they were given, because each run sends them.
 """
 
+import contextlib
 import logging
 import os
 import re
 import shlex
 import stat
-from typing import Optional, Union
+from typing import Optional, Tuple, Union
 
 from .errors import HuginnRuntimeError
 
@@ -56,51 +57,38 @@ def make_own_folder(path: Union[str, "os.PathLike[str]"]) -> None:
     )
 
 
-def keep_private(db_path: str) -> None:
-    """Let only the owner read a database. SQLite gives the files that it makes beside it the same permissions."""
+def keep_private(db_path: str) -> Optional[Tuple[int, int]]:
+    """Make the database when it is missing, and let only its owner read it. Returns which file it is.
+
+    Raises HuginnRuntimeError when it is anything but a regular file of this user. This does not stop somebody who can
+    write to the folder: that is what the closed folder is for.
+    """
     if db_path == ":memory:":
-        return
+        return None
     try:
         os.close(os.open(db_path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600))
-        return
     except FileExistsError:
-        if not os.path.exists(db_path):
-            raise HuginnRuntimeError(f"The database {db_path} is a link to a file that does not exist. Remove the link, or make that file") from None
-    for path in (db_path, f"{db_path}-wal", f"{db_path}-shm", f"{db_path}-journal"):
-        _close_to_others(path)
+        pass
+    for beside in ("-wal", "-shm", "-journal"):  # SQLite gives them the permissions of the database.
+        with contextlib.suppress(FileNotFoundError):
+            _close_to_others(f"{db_path}{beside}")
+    return _close_to_others(db_path)
 
 
-def _close_to_others(path: str) -> None:
-    """Take the access of other users away from a file of ours. Any other stays as it is, and the log says so."""
-    if os.name == "nt":  # It has no such permissions.
-        return
-    try:
-        if not stat.S_IMODE(os.stat(path).st_mode) & 0o077:
-            return  # Also so that it is not opened: closing it would end the locks that SQLite has on it.
-        why = _change_ours(path)
-    except FileNotFoundError:
-        return
-    except OSError as exc:
-        why = type(exc).__name__
-    if why:
-        logger.warning("Other users of this machine may read %s, and its permissions could not be changed (%s)", path, why)
-
-
-def _change_ours(path: str) -> Optional[str]:
-    """Close a file that belongs to this user. Otherwise returns why not.
-
-    What is looked at is what is changed, also when somebody puts a link in its place meanwhile.
-    """
-    if os.path.islink(path):
-        return "it is a link"
-    opened = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    try:
-        found = os.fstat(opened)
-        if not stat.S_ISREG(found.st_mode):
-            return "it is no regular file"
+def _close_to_others(path: str) -> Tuple[int, int]:
+    found = os.lstat(path)
+    if not stat.S_ISREG(found.st_mode):
+        what = "a link" if stat.S_ISLNK(found.st_mode) else "no regular file"
+        raise HuginnRuntimeError(f"{path} is {what}. Huginn keeps its data only in a file of its own")
+    if os.name != "nt":  # Windows has no such owner and permissions.
         if found.st_uid != os.geteuid():
-            return "it belongs to another user"
-        os.fchmod(opened, 0o600)
-        return None
-    finally:
-        os.close(opened)
+            raise HuginnRuntimeError(
+                f"{path} belongs to the user with the number {found.st_uid}, and Huginn runs as {os.geteuid()}. "
+                "Run it as that user, or give the file to this one with chown"
+            )
+        if found.st_mode & 0o077:
+            try:
+                os.chmod(path, 0o600)
+            except OSError as exc:  # Some drives have no permissions.
+                logger.warning("Other users of this machine may read %s, and its permissions could not be changed (%s)", path, type(exc).__name__)
+    return found.st_dev, found.st_ino

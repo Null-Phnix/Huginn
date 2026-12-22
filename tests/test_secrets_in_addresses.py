@@ -8,11 +8,14 @@ import html
 import json
 import sqlite3
 from pathlib import Path
+from unittest.mock import AsyncMock
 from urllib.parse import quote
 
+import aiosqlite
 import pytest
 
 from huginn import job_store, memory, watcher
+from huginn.errors import HuginnRuntimeError
 from huginn.job_store import JobStore
 from huginn.masking import GivenAddresses, without_values
 from huginn.researcher import Citation, ResearchReport
@@ -210,22 +213,138 @@ async def _old_job(config, url, size=100):  # noqa: F811
 
 
 @pytest.mark.parametrize("request_json", [
-    '[{"url": "%s"}]', '{"url": "%s"', '"%s"', "no JSON, but %s", '{"url": "%s", "deep": ' + "[" * 100_000,
-], ids=["list", "cut", "text", "words", "deep"])
+    "json_array(json_object('url', :url))", "'{\"url\": \"' || :url", "json_quote(:url)", "'no JSON, but ' || :url",
+    "'{\"url\": \"' || replace(:url, '/', '\\u002f')", "'{\"url\": \"' || :url || '\", \"deep\": ' || replace(hex(zeroblob(50000)), '0', '[')",
+    "X'FF'", "CAST(X'FF' AS TEXT)", "replace(hex(zeroblob(200000)), '0', 'a')",
+], ids=["list", "cut", "text", "words", "escaped", "deep", "bytes", "no UTF-8", "one long word"])
 async def test_request_that_cannot_be_read_is_not_kept(config, site, request_json):  # noqa: F811
-    job_id = await _old_job(config, PAGE)
+    """Nobody knows its secrets, so its result goes too. The jobs after it are converted."""
+    broken, whole = [await _old_job(config, PAGE) for _ in range(2)]
     with sqlite3.connect(config.db_path) as db:
-        db.execute("UPDATE jobs SET request_json = ?, error = ?", (request_json % PAGE, f"No answer from {PAGE}"))
+        db.execute("UPDATE jobs SET masked = 0, error = 'No answer from ' || :url", {"url": PAGE})
+        db.execute(f"UPDATE jobs SET request_json = {request_json} WHERE id = :id", {"url": PAGE, "id": broken})
         db.execute("UPDATE jobs SET result_json = replace(result_json, 'TOKEN-IN-TEXT', 'PAGE-TOKEN')")
     store = JobStore(config.db_path)
     await store.init()
     before = await store.list_jobs()
     await store.close()
     async with running(config) as client:  # noqa: F811
-        answers = [(await client.get(path)).text for path in ("/v1/jobs", f"/v1/batch/scrape/{job_id}")]
-    assert "could not be read" in answers[0] and "could hold secrets" in answers[1]
+        answers = [(await client.get(path)).text for path in ("/v1/jobs", f"/v1/batch/scrape/{broken}", f"/v1/batch/scrape/{whole}")]
+    assert "could not be read" in answers[0] and "could hold secrets" in answers[1] and "Bread ***" in answers[2]
     assert secrets_in(f"{before}{answers}") == []
     assert secrets_in(Path(config.db_path).read_bytes().decode("latin-1")) == []
+
+
+@pytest.mark.parametrize("column", ["result_json", "error"])
+@pytest.mark.parametrize("value", ["X'FF'", "CAST(X'FF' AS TEXT)"])
+async def test_text_of_an_older_version_that_is_none_does_not_stop_the_start(config, site, column, value):  # noqa: F811
+    await _old_job(config, PAGE)
+    with sqlite3.connect(config.db_path) as db:
+        db.execute(f"UPDATE jobs SET {column} = {value}")
+    async with running(config) as client:  # noqa: F811
+        assert (await client.get("/v1/jobs")).status_code == 200
+
+
+async def test_full_disk_in_the_middle_costs_no_result(config, site, monkeypatch):  # noqa: F811
+    """Whatever ends a start, a job is as it was, or whole and without its secrets."""
+    jobs = [await _old_job(config, PAGE) for _ in range(3)]
+    with sqlite3.connect(config.db_path) as db:
+        db.execute("UPDATE jobs SET masked = 0")
+
+    def rows():
+        with sqlite3.connect(config.db_path) as db:
+            return db.execute("SELECT * FROM jobs ORDER BY rowid").fetchall()
+
+    before, execute, done = rows(), aiosqlite.Connection.execute, []
+
+    async def full_at_the_second(self, sql, *given):
+        done.extend([sql] if sql.startswith("UPDATE jobs") else [])
+        if len(done) > 1:
+            raise sqlite3.OperationalError("database or disk is full")
+        return await execute(self, sql, *given)
+
+    with monkeypatch.context() as full:
+        full.setattr(aiosqlite.Connection, "execute", full_at_the_second)
+        with pytest.raises(HuginnRuntimeError, match="cannot be used"):
+            async with running(config):  # noqa: F811
+                pytest.fail("The server started")
+    assert rows()[1:] == before[1:] and secrets_in(str(rows()[0])) == []
+    async with running(config) as client:  # noqa: F811
+        answers = [(await client.get(f"/v1/batch/scrape/{job_id}")).json() for job_id in jobs]
+    assert all(answer["status"] == "completed" and answer["data"] for answer in answers) and secrets_in(str(answers)) == []
+
+
+def _left_behind(config):  # noqa: F811
+    """What version 1.4.0 leaves in the free parts of the file when it deletes a job."""
+    with sqlite3.connect(config.db_path) as db:
+        db.execute("PRAGMA secure_delete = OFF")
+        db.execute("CREATE TABLE more AS SELECT ? AS text", (f"{PAGE} " * 1000,))
+        db.execute("DROP TABLE more")
+
+
+def _in_the_file(config):  # noqa: F811
+    return secrets_in(Path(config.db_path).read_bytes().decode("latin-1"))
+
+
+@pytest.fixture
+def written_anew(monkeypatch):
+    """The statements that write the file anew. While `full` is set they find no room for that."""
+    execute, seen = aiosqlite.Connection.execute, []
+
+    async def look(self, sql, *given):
+        if sql == "VACUUM":
+            seen.append(sql)
+            if look.full:
+                raise sqlite3.OperationalError("database or disk is full")
+        return await execute(self, sql, *given)
+
+    look.full = False
+    monkeypatch.setattr(aiosqlite.Connection, "execute", look)
+    return look, seen
+
+
+@pytest.mark.parametrize("old", [
+    "UPDATE jobs SET masked = 0",
+    "INSERT INTO scrape_replay_log (id, url, created_at) VALUES ('old', 'https://site.example/', '9999')",
+], ids=["a job", "an entry of the replay log"])
+async def test_file_is_written_anew_once_and_again_after_an_older_version(config, site, written_anew, old):  # noqa: F811
+    _, seen = written_anew
+    for times in (1, 2):
+        await _old_job(config, PAGE)
+        with sqlite3.connect(config.db_path) as db:
+            db.execute("UPDATE jobs SET masked = 1, request_json = '{}', result_json = NULL")
+            db.execute(old)
+        _left_behind(config)
+        assert _in_the_file(config)
+        seen.clear()
+        for _ in range(3):
+            async with running(config):  # noqa: F811
+                assert _in_the_file(config) == []
+        assert seen == ["VACUUM"], times
+        with sqlite3.connect(config.db_path) as db:
+            db.execute("DELETE FROM scrape_replay_log")
+
+
+@pytest.mark.parametrize("cut_off", [False, True])
+async def test_file_that_could_not_be_written_anew_is_so_at_the_next_start(config, site, written_anew, monkeypatch, caplog, cut_off):  # noqa: F811
+    look, _ = written_anew
+    await _old_job(config, PAGE)
+    _left_behind(config)
+    look.full = True
+    if cut_off:
+        with monkeypatch.context() as ended:
+            ended.setattr(JobStore, "forget_old_secrets", AsyncMock(side_effect=OSError))
+            with pytest.raises(HuginnRuntimeError):
+                async with running(config):  # noqa: F811
+                    pytest.fail("The server started")
+    else:
+        async with running(config) as client:  # noqa: F811
+            assert (await client.get("/v1/jobs")).status_code == 200
+        assert "can still hold secrets of old jobs" in caplog.text
+    assert _in_the_file(config)
+    look.full = False
+    async with running(config):  # noqa: F811
+        assert _in_the_file(config) == []
 
 
 async def test_large_result_of_an_older_version_goes_only_when_it_holds_a_secret(config, site, monkeypatch):  # noqa: F811

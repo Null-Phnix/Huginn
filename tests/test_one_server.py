@@ -94,13 +94,21 @@ def test_a_second_server_is_refused_and_leaves_the_jobs_alone(tmp_path, huginn):
 
 
 def test_two_ways_to_the_same_database_are_one_lock(tmp_path):
-    (tmp_path / "link.db").symlink_to(tmp_path / "huginn.db")
-    lock = data_lock.lock_database(str(tmp_path / "huginn.db"))
+    (tmp_path / "data").mkdir()
+    (tmp_path / "link").symlink_to("data")
+    lock = data_lock.lock_database(str(tmp_path / "data" / "huginn.db"))
     try:
         with pytest.raises(HuginnRuntimeError, match="Another Huginn runs"):
-            data_lock.lock_database(str(tmp_path / "link.db"))
+            data_lock.lock_database(str(tmp_path / "link" / "huginn.db"))
     finally:
         os.close(lock)
+
+
+def test_pipe_in_the_place_of_the_lock_stops_the_start(tmp_path, huginn):
+    os.mkfifo(tmp_path / "huginn.db.lock")
+    server = huginn("serve", "--port", free_port())
+    _, log = server.communicate(timeout=20)
+    assert server.returncode == 3 and "huginn.db.lock is no regular file" in log
 
 
 def test_a_drive_without_locks_is_used_with_a_warning(tmp_path, monkeypatch, caplog):

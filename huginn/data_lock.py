@@ -6,6 +6,7 @@ the same database those would be the jobs that the first one runs right now.
 
 import logging
 import os
+import stat
 from typing import Optional
 
 from .errors import HuginnRuntimeError
@@ -25,10 +26,14 @@ def lock_database(db_path: str) -> Optional[int]:
     Raises HuginnRuntimeError when another server has it. None where files cannot be locked.
     The command line does not ask for the lock: it may read beside a server.
     """
-    path = f"{os.path.realpath(db_path)}.lock"  # One lock for the file, by whatever link it is reached.
+    path = f"{db_path}.lock"
     make_folder(os.path.dirname(path))
     # Reading is enough for a lock, so a file made by another user, such as root in a container, will do.
-    file = os.open(path, os.O_RDONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o644)
+    # Without blocking, because opening a pipe would wait for its other end.
+    file = os.open(path, os.O_RDONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0), 0o644)
+    if not stat.S_ISREG(os.fstat(file).st_mode):
+        os.close(file)
+        raise HuginnRuntimeError(f"{path} is no regular file, so it cannot lock the database. Remove it")
     try:
         if fcntl is None:
             raise OSError("this system has no flock")

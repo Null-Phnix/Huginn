@@ -71,6 +71,7 @@ async def _start(state: AppState, config: HuginnConfig) -> None:
         # The replay log shares the same data directory.
         state.replay_log = ReplayLog(config.db_path)
         await state.replay_log.init()
+        await state.job_store.forget_old_secrets()
     except (OSError, sqlite3.Error) as exc:
         why = getattr(exc, "sqlite_errorname", None) or own_words(exc)
         raise HuginnRuntimeError(f"The data folder {config.data_dir} or its database cannot be used ({why})") from exc

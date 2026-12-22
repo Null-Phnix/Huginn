@@ -7,14 +7,13 @@ Stores job state, results, and metadata.
 
 import json
 import logging
-import sqlite3
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, List, Optional
 
 import aiosqlite
 
-from .database import open_database
+from .database import forget_old_secrets, note_old_secrets, open_database
 from .masking import GivenAddresses, without_webhook
 
 logger = logging.getLogger(__name__)
@@ -139,6 +138,8 @@ class JobStore:
         One at a time, so that a start that is cut off goes on from there at the next one.
         """
         old = await self._db.execute_fetchall("SELECT rowid FROM jobs WHERE masked = 0")
+        if old:
+            await note_old_secrets(self._db)
         for (rowid,) in old:
             [job] = await self._db.execute_fetchall(
                 f"SELECT id, request_json, result_json, error, status, {_UNFINISHED} AS goes_on FROM jobs WHERE rowid = ?", (rowid,)
@@ -147,13 +148,12 @@ class JobStore:
                 "UPDATE jobs SET request_json = ?, result_json = ?, error = ?, status = ?, masked = 1 WHERE rowid = ?",
                 (*self._converted(dict(job)), rowid),
             )
-        if not old:
-            return
-        logger.info("Looked for secrets in %s stored jobs and took them out", len(old))
-        try:
-            await self._db.execute("VACUUM")  # An older version leaves what it deletes or changes in the free parts of the file.
-        except sqlite3.OperationalError as exc:  # Such as a disk that has no room for a copy.
-            logger.warning("The free parts of the database can still hold secrets of old jobs (%s)", exc.sqlite_errorname)
+        if old:
+            logger.info("Looked for secrets in %s stored jobs and took them out", len(old))
+
+    async def forget_old_secrets(self) -> None:
+        """See database.forget_old_secrets(). For the server, after everything of an older version is converted."""
+        await forget_old_secrets(self._db)
 
     @staticmethod
     def _converted(job: dict) -> tuple:
