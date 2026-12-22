@@ -129,6 +129,21 @@ _PRESS_SCRIPT = r"""((selector, key) => {
   send('keyup');
   return outcome;
 })"""
+# The keys that the daemon's press_key knows.
+_REAL_KEYS = frozenset({"Enter", "Tab", "Escape", "Backspace", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"})
+# Before a real key: remember what the page does with it. Enter in a field of a form sends
+# the form, unless the page answers the key itself or the form cannot be sent.
+_WATCH_KEY_SCRIPT = """(() => {
+  const seen = window[Symbol.for('press')] = {outcome: 'pressed'};
+  const key = (event) => {
+    const sends = event.key === 'Enter' && !event.defaultPrevented
+      && event.target.matches('input:not([type=button], [type=reset])') && event.target.form;
+    seen.outcome = sends ? 'refused' : 'pressed';
+  };
+  window.addEventListener('keydown', key, {once: true});
+  window.addEventListener('keypress', key, {once: true});
+  window.addEventListener('submit', (event) => { seen.outcome = event.defaultPrevented ? 'answered' : 'sent'; }, {once: true});
+})()"""
 _PRESS_NOTES = {
     "events": "The press action gave the page its key events from a script. The browser itself did nothing with "
     "the key, such as write a letter or move to the next field.",
@@ -590,10 +605,26 @@ async def _fetch_page(
         reply = await send({"v": 1, "cmd": "evaluate", "sid": sid, "script": "performance.timeOrigin"})
         return (reply.get("result") or {}).get("value") if reply.get("ok") else None
 
+    async def knows(feature: str) -> bool:
+        status = await send({"v": 1, "cmd": "status"})
+        return feature in ((status.get("result") or {}).get("features") or [])
+
+    async def press_real_key(selector: Optional[str], key: str) -> str:
+        await command("evaluate", script=_WATCH_KEY_SCRIPT)
+        await command("press_key", key=key, **({"selector": selector} if selector else {}))
+        reply = await send(
+            {"v": 1, "cmd": "evaluate", "sid": sid, "script": "window[Symbol.for('press')]?.outcome"}
+        )
+        # No answer when the next page is already there or on its way.
+        return (reply.get("result") or {}).get("value") or "sent"
+
     async def press(selector: Optional[str], key: str) -> None:
         before = await page_birth()
-        reply = await command("evaluate", script=f"{_PRESS_SCRIPT}({json.dumps(selector)}, {json.dumps(key)})")
-        outcome = (reply.get("result") or {}).get("value")
+        if key in _REAL_KEYS and await knows("press_key"):
+            outcome = await press_real_key(selector, key)
+        else:  # An older daemon, or a key that press_key does not have.
+            reply = await command("evaluate", script=f"{_PRESS_SCRIPT}({json.dumps(selector)}, {json.dumps(key)})")
+            outcome = (reply.get("result") or {}).get("value")
         if outcome == "sent":
             for _ in range(_FORM_ANSWER_LOOKS):
                 if await page_birth() not in (None, before):

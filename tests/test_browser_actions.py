@@ -86,6 +86,11 @@ async def scrape(chromium, monkeypatch):
         if name == "navigate":
             answer = await page.goto(asked["url"], timeout=asked["timeout_s"] * 1000)
             return {"url": page.url, "status": answer.status}
+        if name == "status":
+            return {"features": run.features}
+        if name == "press_key":
+            await page.focus(asked["selector"])
+            await page.keyboard.press(asked["key"])
         if name == "evaluate":
             return {"value": await page.evaluate(asked["script"])}
         if name == "wait_for":
@@ -127,6 +132,7 @@ async def scrape(chromium, monkeypatch):
         async def run(url, **options):
             return (await client.post("/v1/scrape", json={"url": url, **options}, timeout=60)).json()
 
+        run.features = []  # A daemon from before press_key.
         yield run
     server.close()
     reset_state()
@@ -143,7 +149,9 @@ async def scrape(chromium, monkeypatch):
         ("script sends", "Script sent it"),
     ],
 )
-async def test_enter_does_what_it_does_for_a_visitor(scrape, site, page, text):
+@pytest.mark.parametrize("features", [[], ["press_key"]], ids=["older daemon", "real key"])
+async def test_enter_does_what_it_does_for_a_visitor(scrape, site, page, text, features):
+    scrape.features = features
     answer = await scrape(f"{site.url}?page={page}", actions=[press("Enter")])
     assert answer["success"], answer
     assert text in answer["data"]["markdown"]
@@ -165,6 +173,22 @@ async def test_key_that_did_nothing_is_said(scrape, site, page, key, warning):
     answer = await scrape(f"{site.url}?page={page}", actions=[press(key)])
     assert "Start" in answer["data"]["markdown"]
     assert any(warning in line for line in answer["warnings"]), answer["warnings"]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("page", ["two fields and no button", "button switched off", "empty field"])
+async def test_form_that_a_real_enter_cannot_send_is_said(scrape, site, page):
+    scrape.features = ["press_key"]
+    answer = await scrape(f"{site.url}?page={page}", actions=[press("Enter")])
+    assert "Start" in answer["data"]["markdown"]
+    assert any("did not send the form" in line for line in answer["warnings"]), answer["warnings"]
+
+
+@pytest.mark.integration
+async def test_real_key_does_what_the_key_does(scrape, site):
+    scrape.features = ["press_key"]
+    answer = await scrape(f"{site.url}?page=no button", actions=[press("ArrowRight"), press("Backspace"), press("Enter")])
+    assert "Found q=ish" in answer["data"]["markdown"]
 
 
 @pytest.mark.integration
