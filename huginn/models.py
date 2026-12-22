@@ -1397,7 +1397,6 @@ class DomainCircuit(BaseModel):
     total_successes: int
     last_failure_time: float
     last_success_time: float
-    failure_rate_5m: float
     retry_after_seconds: float
 
 
