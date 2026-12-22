@@ -9,6 +9,8 @@ from enum import Enum
 from typing import Annotated, Any, Dict, List, Literal, Optional, Union
 
 from pydantic import (
+    AliasChoices,
+    AliasGenerator,
     BaseModel,
     ConfigDict,
     Field,
@@ -16,6 +18,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from pydantic.alias_generators import to_camel
 
 # ─── Enums ───────────────────────────────────────────────────────────────────
 
@@ -122,7 +125,34 @@ class ProxyMode(str, Enum):
 
 # ─── Shared Models ─────────────────────────────────────────────────────────────
 
-class Action(BaseModel):
+class RequestModel(BaseModel):
+    """What a caller sends. A field Huginn does not know is an error that names it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class FirecrawlOptions(RequestModel):
+    """Takes each field by its own name, or in camelCase as a client made for Firecrawl writes it."""
+
+    model_config = ConfigDict(
+        populate_by_name=True,
+        alias_generator=AliasGenerator(
+            validation_alias=lambda name: AliasChoices(name, to_camel(name))
+        ),
+    )
+
+
+class FirecrawlRequest(FirecrawlOptions):
+    """The body of a route that Firecrawl has too."""
+
+    # Firecrawl's own clients put their name and version in every request.
+    # Left out of dumps, so that it does not split the page cache.
+    origin: Optional[str] = Field(
+        None, exclude=True, description="The name a Firecrawl client gives itself. Has no effect."
+    )
+
+
+class Action(FirecrawlOptions):
     """Browser action to execute before extraction."""
     type: ActionType
     selector: Optional[str] = None
@@ -134,27 +164,25 @@ class Action(BaseModel):
     timeout: Optional[int] = None  # ms for wait_for_selector
 
 
-class Location(BaseModel):
+class Location(FirecrawlOptions):
     """Geographic location for proxy."""
     country: Optional[str] = None
     languages: Optional[List[str]] = None
 
 
-class DistillOptions(BaseModel):
+class DistillOptions(FirecrawlOptions):
     """LLM extraction options."""
 
     prompt: Optional[str] = None
-    schema_: Optional[Dict[str, Any]] = Field(None)
+    schema_: Optional[Dict[str, Any]] = Field(None, validation_alias=AliasChoices("schema_", "schema"))
     system_prompt: Optional[str] = Field(None)
     examples: Optional[List[Dict[str, Any]]] = Field(
         None, max_length=3, description="Example extraction results to guide the LLM (max 3)"
     )
 
 
-class ScrapeOptions(BaseModel):
+class ScrapeOptions(FirecrawlOptions):
     """Options passed to scrape during crawl."""
-
-    model_config = ConfigDict(populate_by_name=True)
 
     formats: List[OutputFormat] = Field(default_factory=lambda: [OutputFormat.MARKDOWN])
     only_main_content: bool = Field(True)
@@ -189,10 +217,8 @@ Question = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1,
 PageVersion = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
 
 
-class ScrapeRequest(BaseModel):
+class ScrapeRequest(FirecrawlRequest):
     """POST /v1/scrape request body."""
-
-    model_config = ConfigDict(populate_by_name=True)
 
     url: str
     formats: List[OutputFormat] = Field(default_factory=lambda: [OutputFormat.MARKDOWN])
@@ -348,10 +374,8 @@ class ScrapeResponse(BaseModel):
 
 # ─── Crawl Endpoint ───────────────────────────────────────────────────────────
 
-class CrawlRequest(BaseModel):
+class CrawlRequest(FirecrawlRequest):
     """POST /v1/crawl request body."""
-
-    model_config = ConfigDict(populate_by_name=True)
 
     url: str
     max_depth: Optional[int] = Field(None)
@@ -405,10 +429,8 @@ class CrawlStatusResponse(BaseModel):
 
 # ─── Map Endpoint ─────────────────────────────────────────────────────────────
 
-class MapRequest(BaseModel):
+class MapRequest(FirecrawlRequest):
     """POST /v1/map request body."""
-
-    model_config = ConfigDict(populate_by_name=True)
 
     url: str
     search: Optional[str] = None
@@ -456,7 +478,7 @@ class CrawlGraph(BaseModel):
     total_crawled: int = 0
 
 
-class GraphRequest(BaseModel):
+class GraphRequest(RequestModel):
     """POST /v1/graph request body — BFS site graph mapping."""
     url: str
     include_subdomains: bool = Field(False)
@@ -474,12 +496,16 @@ class GraphResponse(BaseModel):
 
 # ─── Distill Endpoint ─────────────────────────────────────────────────────────
 
-class DistillRequest(BaseModel):
+class DistillRequest(FirecrawlRequest):
     """POST /v1/distill request body — structured data extraction from URLs."""
 
     urls: List[str] = Field(default_factory=list)
     prompt: Optional[str] = None
-    schema_: Optional[Dict[str, Any]] = Field(None, description="JSON schema for structured extraction")
+    schema_: Optional[Dict[str, Any]] = Field(
+        None,
+        validation_alias=AliasChoices("schema_", "schema"),
+        description="JSON schema for structured extraction. The name schema works too.",
+    )
     system_prompt: Optional[str] = Field(None, description="Custom system prompt for LLM")
     examples: Optional[List[Dict[str, Any]]] = Field(
         None, max_length=3, description="Example extraction results to guide the LLM (max 3)"
@@ -542,7 +568,7 @@ class StreamDistillResponse(BaseModel):
     error: Optional[str] = None
 
 
-class SearchOptions(BaseModel):
+class SearchOptions(FirecrawlOptions):
     """Search-specific options."""
 
     limit: int = 5
@@ -570,7 +596,7 @@ class SearchOptions(BaseModel):
     )
 
 
-class SearchRequest(BaseModel):
+class SearchRequest(FirecrawlRequest):
     """POST /v1/search request body."""
 
     query: str
@@ -688,10 +714,8 @@ class SearchResponse(BaseModel):
 
 # ─── Batch Scrape Endpoint ─────────────────────────────────────────────────────
 
-class FlockRequest(BaseModel):
+class FlockRequest(FirecrawlRequest):
     """POST /v1/batch/scrape request body."""
-
-    model_config = ConfigDict(populate_by_name=True)
 
     urls: List[str] = Field(..., min_length=1, max_length=50)
     formats: List[OutputFormat] = Field(default_factory=lambda: [OutputFormat.MARKDOWN])
@@ -733,18 +757,64 @@ class FlockResponse(BaseModel):
     warnings: Optional[List[str]] = Field(default_factory=list)
 
 
+class FlockStartResponse(BaseModel):
+    """POST /v1/batch/scrape response (async job started)."""
+
+    success: bool
+    id: str
+    url: str = Field(description="Where to read the job")
+
+
+class FlockStatusResponse(BaseModel):
+    """GET /v1/batch/scrape/{id} response."""
+
+    success: bool
+    id: str
+    status: JobStatus
+    completed: int = 0
+    total: Optional[int] = None
+    data: Optional[List[FlockResultItem]] = None
+    partial: bool = Field(False, description="True when some URLs failed but partial results are returned")
+    error: Optional[str] = None
+
+
+class FlockCancelResponse(BaseModel):
+    """DELETE /v1/batch/scrape/{id} response."""
+
+    success: bool
+    id: str
+    status: Literal["cancelled"]
+
+
 # ─── Job Management ──────────────────────────────────────────────────────────
 
 class JobInfo(BaseModel):
-    """Job status info."""
+    """A stored job, as GET /v1/jobs lists it. The times are ISO 8601 text."""
+
     id: str
-    type: str  # "crawl" or "extract"
+    type: str = Field(description="sweep, extract or flock")
     status: JobStatus
-    created_at: datetime
-    updated_at: datetime
+    request_json: str = Field(description="The request that started the job, as JSON text")
+    result_json: Optional[str] = Field(None, description="What the job gave, as JSON text")
+    error: Optional[str] = None
+    created_at: str
+    updated_at: str
+    expires_at: Optional[str] = None
     completed: int = 0
     total: Optional[int] = None
-    error: Optional[str] = None
+
+
+class JobListResponse(BaseModel):
+    """GET /v1/jobs response."""
+
+    success: bool
+    jobs: List[JobInfo]
+
+
+class SuccessResponse(BaseModel):
+    """The answer of a route that changes something and has nothing more to say."""
+
+    success: bool
 
 
 # ─── Schedule Model ─────────────────────────────────────────────────────────────
@@ -779,7 +849,7 @@ class Schedule(BaseModel):
         return "active"
 
 
-class ScheduleRequest(BaseModel):
+class ScheduleRequest(RequestModel):
     """POST /v1/schedule request body."""
 
     name: str = Field(..., description="Human-readable name for this schedule")
@@ -810,7 +880,7 @@ class ScheduleResponse(BaseModel):
 
 # ─── Research Endpoint ───────────────────────────────────────────────────────────
 
-class EvidenceRequest(BaseModel):
+class EvidenceRequest(RequestModel):
     """POST /v1/evidence request body."""
 
     query: Question = Field(..., description="The question to find evidence for.")
@@ -879,7 +949,7 @@ class EvidenceResponse(BaseModel):
     retry_after_seconds: Optional[int] = Field(None, description="When to try again, if that is known.")
 
 
-class ResearchRequest(BaseModel):
+class ResearchRequest(RequestModel):
     """POST /v1/research request."""
     query: str = Field(..., description="The research question or topic")
     depth: int = Field(3, ge=1, le=5, description="Research depth (iterations)")
@@ -960,7 +1030,7 @@ class BrowserContextMode(str, Enum):
     OPEN_OR_CREATE = "open_or_create"
 
 
-class BrowserSessionCreateRequest(BaseModel):
+class BrowserSessionCreateRequest(RequestModel):
     locale: str = Field("en-US", min_length=2, max_length=32)
     human_level: int = Field(1, ge=0, le=3)
     max_idle_s: int = Field(900, ge=30, le=3600)
@@ -989,7 +1059,7 @@ class BrowserSessionCreateRequest(BaseModel):
     context_mode: BrowserContextMode = BrowserContextMode.OPEN_OR_CREATE
 
 
-class BrowserSessionCommandRequest(BaseModel):
+class BrowserSessionCommandRequest(RequestModel):
     command: BrowserCommand
     url: Optional[str] = Field(None, max_length=8192)
     selector: Optional[str] = Field(None, max_length=4096)
@@ -1140,7 +1210,7 @@ class BrowserContextDeleteResponse(BaseModel):
     status: Literal["deleted"] = "deleted"
 
 
-class BrowserContextPruneRequest(BaseModel):
+class BrowserContextPruneRequest(RequestModel):
     dry_run: bool = Field(
         True,
         description="Safe default: report eligible inactive contexts without deleting them",
@@ -1167,7 +1237,7 @@ class BrowserContextPruneResponse(BaseModel):
     remaining_over_limit: int = Field(ge=0)
 
 
-class BrowserContextRecoverRequest(BaseModel):
+class BrowserContextRecoverRequest(RequestModel):
     confirm: bool = Field(
         False,
         description="Must be true; recovery performs daemon-side process and profile-lock checks",
@@ -1184,7 +1254,7 @@ class BrowserContextRecoverResponse(BaseModel):
 
 # ─── Page Watch / Change Detection ─────────────────────────────────────────────
 
-class WatchRequest(BaseModel):
+class WatchRequest(RequestModel):
     """POST /v1/watch request."""
     url: str = Field(..., description="URL to watch for changes")
     selectors: Optional[List[str]] = Field(
@@ -1235,6 +1305,246 @@ class WatchStatusResponse(BaseModel):
     latest_hash: Optional[str] = None
     history: List[WatchSnapshot] = Field(default_factory=list)
     error: Optional[str] = None
+
+
+class UnwatchResponse(BaseModel):
+    """DELETE /v1/watch/{url} response."""
+
+    success: bool
+    url: str
+
+
+class WatchedPage(BaseModel):
+    """One page in GET /v1/watches. The times are ISO 8601 text."""
+
+    url: str
+    domain: str
+    snapshot_count: int
+    webhook_url: Optional[str] = None
+    selectors: List[str]
+    last_check: Optional[str] = None
+    last_change: Optional[str] = None
+    change_count: int
+    enabled: bool
+    created_at: str
+    latest_hash: Optional[str] = None
+
+
+class WatchListResponse(BaseModel):
+    """GET /v1/watches response."""
+
+    success: bool
+    count: int
+    watches: List[WatchedPage]
+
+
+# ─── Health ──────────────────────────────────────────────────────────────────
+
+class DomainCircuitCounts(BaseModel):
+    """How many hosts have a circuit, without their names."""
+
+    tracked: int
+    open: int
+    half_open: int
+
+
+class HealthResponse(BaseModel):
+    """GET /health response."""
+
+    status: Literal["ok", "degraded"]
+    version: str
+    browser: Literal["running", "stopped"]
+    scheduler: Literal["running", "stopped"]
+    starsearch: Dict[str, Any]
+    egress: Dict[str, Any]
+    domain_circuits: DomainCircuitCounts
+
+
+class DomainCircuit(BaseModel):
+    """The circuit of one host. Its two `_time` fields are seconds on the server's own clock, not dates."""
+
+    state: Literal["closed", "open", "half_open"]
+    refusing_requests: bool
+    consecutive_failures: int
+    total_failures: int
+    total_successes: int
+    last_failure_time: float
+    last_success_time: float
+    failure_rate_5m: float
+    retry_after_seconds: float
+
+
+class DetailedHealthResponse(BaseModel):
+    """GET /health/detailed response."""
+
+    status: Literal["ok"]
+    version: str
+    browser: Literal["running", "stopped"]
+    scheduler: Literal["running", "stopped"]
+    circuit_breaker: Dict[str, DomainCircuit]
+    cache: Dict[str, Any]
+    starsearch: Dict[str, Any]
+    egress: Dict[str, Any]
+
+
+class ReadinessResponse(BaseModel):
+    """GET /health/ready response."""
+
+    ready: Literal[True]
+    starsearch: Dict[str, Any]
+    egress: Dict[str, Any]
+
+
+class LivenessResponse(BaseModel):
+    """GET /health/live response."""
+
+    alive: Literal[True]
+
+
+class RefusingDomain(BaseModel):
+    """A host Huginn does not ask for now."""
+
+    domain: str
+    state: Literal["open", "half_open"]
+    retry_after_seconds: float
+
+
+class CircuitBreakersResponse(BaseModel):
+    """GET /v1/circuit-breakers response."""
+
+    success: bool
+    open: List[RefusingDomain]
+    domains: Dict[str, DomainCircuit]
+
+
+class CircuitResetResponse(BaseModel):
+    """POST /v1/circuit-breakers/reset response."""
+
+    success: bool
+    reset: List[str] = Field(description="The hosts whose circuit was cleared")
+
+
+class EndpointStats(BaseModel):
+    """One endpoint in GET /v1/metrics."""
+
+    count: int
+    avg_latency_ms: float
+    success_rate: float
+
+
+# ─── Templates ───────────────────────────────────────────────────────────────
+
+class TemplateInfo(BaseModel):
+    """An extraction template."""
+
+    # "schema" is a method of BaseModel, so the field needs another name here.
+    schema_: Dict[str, Any] = Field(alias="schema")
+    name: str
+    description: str
+    fields_guide: Dict[str, str]
+    merge_strategy: str
+    max_page_chars: int
+
+
+class TemplateListResponse(BaseModel):
+    """GET /v1/templates response."""
+
+    success: bool
+    templates: List[TemplateInfo]
+    count: int
+
+
+class TemplateResponse(TemplateInfo):
+    """GET /v1/templates/{name} response."""
+
+    success: bool
+    system_prompt: str
+
+
+# ─── Research Memory ─────────────────────────────────────────────────────────
+
+class MemoryItem(BaseModel):
+    """One remembered text that is near the question."""
+
+    id: str
+    text: str
+    metadata: Optional[Dict[str, Any]] = None
+    distance: float
+    relevance: float
+
+
+class MemoryQueryResponse(BaseModel):
+    """GET /v1/memory/query response."""
+
+    success: bool
+    query: str
+    count: int
+    results: List[MemoryItem]
+
+
+class MemoryReportsResponse(BaseModel):
+    """GET /v1/memory/reports response."""
+
+    success: bool
+    reports: List[Dict[str, Any]]
+    count: int
+
+
+class RelatedTopicsResponse(BaseModel):
+    """GET /v1/memory/related response."""
+
+    success: bool
+    topic: str
+    related: List[str]
+    count: int
+
+
+# ─── Replay Log ──────────────────────────────────────────────────────────────
+
+class ReplayEntry(BaseModel):
+    """One scrape in the replay log."""
+
+    id: str
+    url: str
+    method: str
+    status: str
+    error: Optional[str] = None
+    duration_ms: Optional[int] = None
+    request_json: Optional[str] = Field(None, description="The request, as JSON text")
+    response_summary: Optional[str] = None
+    http_status: Optional[int] = None
+    created_at: str = Field(description="ISO 8601")
+
+
+class ReplayListResponse(BaseModel):
+    """GET /v1/replay response."""
+
+    success: bool
+    count: int
+    entries: List[ReplayEntry]
+
+
+class ReplayEntryResponse(BaseModel):
+    """GET /v1/replay/{id} response."""
+
+    success: bool
+    entry: ReplayEntry
+
+
+class ReplayStatsResponse(BaseModel):
+    """GET /v1/replay/stats response."""
+
+    success: bool
+    total: int
+    by_status: Dict[str, int]
+    by_method: Dict[str, int]
+
+
+class ReplayCleanupResponse(BaseModel):
+    """DELETE /v1/replay/cleanup response."""
+
+    success: bool
+    deleted: int
 
 
 # ─── Backward Compatibility Aliases ──────────────────────────────────────────

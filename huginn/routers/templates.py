@@ -5,6 +5,7 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException
 
 from ..config import HuginnConfig
+from ..models import TemplateListResponse, TemplateResponse
 
 logger = logging.getLogger(__name__)
 
@@ -12,7 +13,7 @@ logger = logging.getLogger(__name__)
 def create_templates_router(config: HuginnConfig, verify_api_key) -> APIRouter:
     router = APIRouter()
 
-    @router.get("/v1/templates", tags=["Templates"])
+    @router.get("/v1/templates", response_model=TemplateListResponse, tags=["Templates"])
     async def list_templates_api(auth=Depends(verify_api_key)):
         """List all available extraction template with schemas."""
         from ..templates import get_all_templates
@@ -28,7 +29,7 @@ def create_templates_router(config: HuginnConfig, verify_api_key) -> APIRouter:
             })
         return {"success": True, "templates": result, "count": len(result)}
 
-    @router.get("/v1/templates/{template_name}", tags=["Templates"])
+    @router.get("/v1/templates/{template_name}", response_model=TemplateResponse, tags=["Templates"])
     async def get_template_api(template_name: str, auth=Depends(verify_api_key)):
         """Get a single template's full details."""
         from ..templates import get_template

@@ -32,6 +32,10 @@
 - Errors carry only text that Huginn wrote, and an HTTP status or a known browser code. Text from a library or a page is no longer repeated, so do not match on old messages. Use `error_code`.
 - An address with a user name or password in it is refused.
 - `/v1/circuit-breakers/reset` refuses an unknown or empty field. It used to reset every host.
+- **A field Huginn does not know is refused** with HTTP 422, and the error names it. It was ignored without a word, also inside `scrape_options`, `search_options`, `actions` and `location`.
+- The routes that Firecrawl has too, and their native names, take every field in camelCase as well, such as `maxDepth` and `scrapeOptions`. Most of those were ignored. `schema` works beside `schema_`.
+- The `jobs` tool of the bundled MCP server needs `job_type` beside `job_id`.
+- Huginn needs pydantic 2.7 or newer.
 - More than 3 extraction examples are refused. The rest used to be ignored.
 - `huginn scrape` exits 1 when the page gave nothing of what was asked for, also for an HTTP error such as 404. `huginn screenshot` exits 1 when it fails. Notes such as "Wrote ..." go to standard error, so standard output is JSON alone.
 - `requirements.txt` installs the `dev` extra too. `mcp` stays below version 2, which renamed a class the MCP server uses.
@@ -44,6 +48,10 @@
 - **Brave is asked only by name.** It hides the addresses of its results on purpose, so it never gave one. The answer is now `links_hidden` in place of "no web results", and it does not count against the engine. Huginn does not follow the hidden links.
 
 ### Fixed
+- **Python SDK**: most options never reached the server, such as `max_depth`, `include_tags`, `scrape_options`, `search_options`, `render_mode` and the schema of `distill`. They do now. `search_options` and `scrape_options` can be a dict, as the guide shows.
+- Python SDK: `HuginnSync.sweep_stream` works, and `HuginnSync.flock` no longer uses `ignore_invalid_urls` as `only_main_content`. `distill` with a Pydantic model gives that model back. A refused stream raises `HuginnError` with the reason.
+- **Bundled MCP server**: `sweep` and `distill` failed as soon as they looked at their job. `jobs` can read one job. The installed `huginn-mcp` command starts.
+- The OpenAPI files describe the answer of every route.
 - A very long introduction without a full stop no longer runs into the info table below it, and Chinese and Japanese sentences count as sentences when a text is cut.
 - **One slow page held up an answer**: `/v1/evidence` read its pages in groups, so a page that failed was replaced only when the whole group was done. It is now replaced at once. When a page has not loaded after 8 seconds, one more is opened beside it, and the first to give evidence are taken. A page that was left is named in `skipped`, and loads on into the cache.
 - The status of a page is the one the site sent. A missing page or a bot check no longer counts as a success.
