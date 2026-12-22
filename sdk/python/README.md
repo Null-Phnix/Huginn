@@ -2,9 +2,16 @@
 
 Async Python client for the [Huginn](https://github.com/Null-Phnix/Huginn) autonomous web scraping API.
 
+The client is not on PyPI. Install it from a clone. It shares its models with the
+`huginn` package, so install that first:
+
 ```bash
-pip install huginn-client
+git clone https://github.com/Null-Phnix/Huginn.git
+cd Huginn
+pip install -e . -e sdk/python
 ```
+
+It needs a running server: see the [quick start](../../docs/QUICKSTART.md).
 
 ## Quick Start
 
@@ -87,6 +94,8 @@ for link in result.links:
 
 ### seek(query) — Web search with scraping
 
+Needs StarSearch on the server, which is not public yet.
+
 ```python
 results = await client.seek(
     "Python async tutorial",
@@ -150,6 +159,8 @@ result = await client.flock([
 for item in result.data:
     print(f"{item.url}: {'OK' if item.success else item.error}")
 ```
+
+There is no method for `POST /v1/evidence` yet. Call it over HTTP.
 
 ## Error Handling
 

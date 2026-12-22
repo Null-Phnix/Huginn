@@ -1,30 +1,61 @@
-# Legacy Python MCP compatibility adapter
+# Python MCP server
 
-This directory is retained for compatibility tests and older clients that use
-the six native Huginn tool names (`probe`, `sweep`, `chart`, `seek`, `distill`,
-and `flock`). It is not the production agent surface.
+A small stdio MCP server for Huginn with seven tools: `probe`, `sweep`, `chart`,
+`seek`, `distill`, `flock` and `jobs`.
 
-Register only the Node [`blackreach-mcp`](https://github.com/Null-Phnix/blackreach-mcp)
-adapter in Hermes, Claude, Codex, or another MCP host. That adapter exposes the
+The full suite uses another adapter, `blackreach-mcp`. **It is not public yet.**
+Until it is, this server is the way to connect an agent.
+
+## Use it
+
+Install Huginn first ([quick start](../docs/QUICKSTART.md)), with the `dev`
+extra, which brings the `mcp` package:
+
+```bash
+uv sync --locked --extra dev
+uv run huginn serve
+```
+
+Then register the server in your MCP host:
+
+```json
+{
+  "mcpServers": {
+    "huginn": {
+      "command": "/path/to/Huginn/.venv/bin/python",
+      "args": ["/path/to/Huginn/mcp_server/server.py"]
+    }
+  }
+}
+```
+
+| Setting | Default |
+|---|---|
+| `HUGINN_BASE_URL` | `http://localhost:7432` |
+| `HUGINN_API_KEY` | Empty. Then the key file is read |
+| `HUGINN_API_KEY_FILE` | `~/.config/huginn/api-key` |
+| `HUGINN_POLL_INTERVAL` | `2` seconds between two looks at a job |
+| `HUGINN_POLL_TIMEOUT` | `300` seconds to wait for a job |
+
+`seek` needs StarSearch, which is not public yet either. `distill` needs a model
+key on the Huginn server. There is no tool for `/v1/evidence`; call it over HTTP.
+
+## With `blackreach-mcp`
+
+When you have `blackreach-mcp`, register only that one. It exposes the
 stable suite schemas, durable job IDs, screenshots, authenticated browser
 sessions, and goal-driven Blackreach jobs while keeping Huginn as the single
 deterministic data plane.
 
-Do not register this server beside `blackreach-mcp`: doing so creates duplicate
-tool surfaces with different timeout and error semantics. The copied
-`blackreach_http_server.py` runtime has been deliberately retired because it
-used machine-specific paths, conflicted with Huginn's port, and bypassed the
-current service boundary.
+Do not register this server beside `blackreach-mcp`: two sets of tools for one
+service have different timeouts and errors. `blackreach_http_server.py` is an old
+entry point that only prints what to start instead.
 
-For the supported architecture, configuration, and runbook, see
+The suite is described in
 [`Blackreach/docs/WEB_TOOL_SUITE.md`](https://github.com/Null-Phnix/Blackreach/blob/main/docs/WEB_TOOL_SUITE.md).
 
-Compatibility development checks can still run with:
+## Test it
 
 ```bash
-python -m pytest tests/test_mcp_server.py
-python mcp_server/server.py
+uv run pytest tests/test_mcp_server.py
 ```
-
-`server.py` reads the Huginn bearer key from `HUGINN_API_KEY_FILE` (default
-`~/.config/huginn/api-key`) and talks only to the loopback Huginn API.

@@ -4,13 +4,16 @@
 
 [![Version](https://img.shields.io/badge/version-1.3.0-7c3aed?style=flat-square&labelColor=07061a)](https://github.com/Null-Phnix/Huginn)
 [![Python](https://img.shields.io/badge/python-3.10%2B-4ade80?style=flat-square&labelColor=07061a)](https://www.python.org/)
-[![Tests](https://img.shields.io/badge/tests-877_passing-22d3ee?style=flat-square&labelColor=07061a)](tests/)
+[![Tests](https://github.com/Null-Phnix/Huginn/actions/workflows/tests.yml/badge.svg)](https://github.com/Null-Phnix/Huginn/actions/workflows/tests.yml)
 [![License](https://img.shields.io/badge/license-MIT-facc15?style=flat-square&labelColor=07061a)](LICENSE)
 
 **Local-first search, scraping, crawling, extraction, browser-session, and job API.**
 
 > Huginn is the data plane in the Blackreach/StarSearch suite. See the
 > [suite architecture and honest replacement boundary](https://github.com/Null-Phnix/Blackreach/blob/main/docs/WEB_TOOL_SUITE.md).
+>
+> **StarSearch and `blackreach-mcp` are not public yet.** Huginn runs without
+> them, on Playwright. See [what works without StarSearch](#without-starsearch).
 
 ---
 
@@ -21,6 +24,8 @@
 - [Honest Boundaries](#honest-boundaries)
 - [Near-Term Direction](#near-term-direction)
 - [Quick Start](#quick-start)
+- [Without StarSearch](#without-starsearch)
+- [With StarSearch](#with-starsearch)
 - [Replacement Boundary](#replacement-boundary)
 - [Architecture](#architecture)
 - [Benchmarks](#benchmarks)
@@ -37,9 +42,9 @@
 
 Huginn started as **BlackCrawl** — a stripped-down Blackreach focused on structured data extraction. I needed to scrape mythology texts for Bifrost (my knowledge base project) and Firecrawl wanted $0.005 per page. For a 10,000-page crawl that's $50. Per crawl. I do this weekly.
 
-The rebrand to Huginn wasn't just a name change — it established a clean product boundary. Blackreach owns goal-driven browsing; Huginn owns deterministic web operations, durable jobs, caching, and policy. StarSearch owns browser execution. `blackreach-mcp` is the one adapter agents should register.
+The rebrand to Huginn wasn't just a name change — it established a clean product boundary. Blackreach owns goal-driven browsing; Huginn owns deterministic web operations, durable jobs, caching, and policy. StarSearch owns browser execution. `blackreach-mcp` is the one adapter agents should register in the full suite.
 
-Blackreach handles "go find me state space model papers from 2024." Huginn handles "scrape this product page and give me structured JSON with price, availability, and specs." Production explicitly selects StarSearch and fails closed if it is unavailable. Playwright remains an opt-in development compatibility path, not a silent production fallback.
+Blackreach handles "go find me state space model papers from 2024." Huginn handles "scrape this product page and give me structured JSON with price, availability, and specs." The Docker Compose service selects StarSearch and fails closed if it is unavailable. A direct install uses Playwright unless you set `HUGINN_BROWSER_BACKEND=starsearch`.
 
 ---
 
@@ -47,15 +52,16 @@ Blackreach handles "go find me state space model papers from 2024." Huginn handl
 
 | Feature | What It Does |
 |---------|-------------|
-| **Search** | Keyless browser-rendered search through StarSearch |
-| **Scrape** | URL → Markdown, HTML, links, screenshot, actions, and metadata |
+| **Search** | Keyless browser-rendered search. Needs StarSearch |
+| **Evidence** | A question → quoted passages from several pages, each with its address. No model |
+| **Scrape** | URL or PDF → Markdown, HTML, links, screenshot, actions, and metadata |
 | **Crawl** | Entire sites recursively with depth limits, dedup, robots.txt respect |
 | **Map** | Site structure → sitemap-like URL lists with BFS graph (nodes + edges) |
 | **Extract** | Structured data via LLM-guided templates (10 built-in schemas) |
 | **Research** | Multi-hop deep dives with ChromaDB vector memory persistence |
 | **Watch** | Page change detection with webhook notifications |
 | **Batch/jobs** | Durable IDs, polling, cancellation, replay, and persisted state |
-| **Browser sessions** | Authenticated StarSearch lifecycle, named persistent profiles, and typed commands |
+| **Browser sessions** | Authenticated StarSearch lifecycle, named persistent profiles, typed commands, and file downloads. Needs StarSearch |
 | **Stream/cache** | SSE/NDJSON progress, success-only caching, and request tracing |
 
 ---
@@ -65,12 +71,12 @@ Blackreach handles "go find me state space model papers from 2024." Huginn handl
 - StarSearch changes browser identity signals; it does not create a new IP, residential egress, or geographic location.
 - `direct` egress is the default. Real rotation requires explicitly configured proxy endpoints; unhealthy endpoints cool down and no proxy policy silently falls back to direct.
 - Browser sessions are local, authenticated, capacity-limited StarSearch sessions. Named contexts preserve Chromium profile state on this host, but runtime session IDs do not survive restart. This is not managed multi-host Browserbase, public live view, or durable remote CDP.
-- Downloads stay in StarSearch, in a folder of the session's own, and are removed when the session closes. A download is named by the id Chromium gave it, in StarSearch and in Huginn. Huginn streams a file in 8 MB pieces and checks the id, offset and size of each, so it never holds a whole file. A download that is not complete is a 409 `download_incomplete`. The file name a page suggested comes only with the visit's answer (`result.download.began`): Huginn passes it on as JSON and never uses it as a path or in a header. Downloads need StarSearch commit 307c10d (forge change 991) or newer; with a daemon that has no download commands a session that asks for them is closed at once with `starsearch_downloads_unsupported`.
+- Downloads stay in StarSearch, in a folder of the session's own, and are removed when the session closes. A download is named by the id Chromium gave it, in StarSearch and in Huginn. Huginn streams a file in 8 MB pieces and checks the id, offset and size of each, so it never holds a whole file. A download that is not complete is a 409 `download_incomplete`. The file name a page suggested comes only with the visit's answer (`result.download.began`): Huginn passes it on as JSON and never uses it as a path or in a header. Downloads need a StarSearch that has the download commands. With an older one, a session that asks for downloads is closed at once with `starsearch_downloads_unsupported`.
 - Browser-origin access is disabled by default. Set `HUGINN_CORS_ORIGINS` to a comma-separated allowlist only for a trusted UI; wildcard CORS requires API authentication.
-- The production image does not install Playwright Chromium; StarSearch is the sole browser runtime. A compatibility image must be built explicitly with `HUGINN_INSTALL_PLAYWRIGHT_BROWSER=1` and still requires `HUGINN_ALLOW_PLAYWRIGHT_FALLBACK=true` at runtime.
-- Structured LLM extraction still needs a configured local or hosted model. Search, scrape, crawl, screenshots, and browser commands do not need an LLM key.
+- The Docker image does not install Playwright Chromium; StarSearch is its only browser. A compatibility image must be built explicitly with `HUGINN_INSTALL_PLAYWRIGHT_BROWSER=1` and still requires `HUGINN_ALLOW_PLAYWRIGHT_FALLBACK=true` at runtime. The Compose file sets that to `false`, so the change needs a Compose override.
+- Structured LLM extraction needs a configured model and its key. Search, scrape, crawl, screenshots, and browser commands do not need an LLM key.
 - Every StarSearch browser session is forced through a private loopback gateway that resolves, validates, and connects to the exact destination address. Redirects and subresources remain revalidated. This is application/process-level enforcement, not a kernel namespace or cgroup policy against arbitrary future raw-socket browser features.
-- Keyless search renders both Bing and Brave Search through StarSearch. Health scoring and a bounded circuit breaker choose between them; this improves engine resilience but does not create independent network egress because both still use one configured provider lease across SERP fallback and optional result scraping. Exhausted configured inventory fails closed before search.
+- Keyless search renders DuckDuckGo, Bing and Brave Search through StarSearch. Health scoring and a bounded circuit breaker choose between them; this improves engine resilience but does not create independent network egress because all of them use one configured provider lease across SERP fallback and optional result scraping. Exhausted configured inventory fails closed before search.
 
 ## Near-Term Direction
 
@@ -83,9 +89,64 @@ Blackreach handles "go find me state space model papers from 2024." Huginn handl
 
 ## Quick Start
 
+This needs no StarSearch, no Docker and no model key. It needs Python 3.11.5 or
+newer and [uv](https://docs.astral.sh/uv/).
+
 ```bash
-# After installing the StarSearch service and local secret files documented in
-# Blackreach/docs/WEB_TOOL_SUITE.md:
+git clone https://github.com/Null-Phnix/Huginn.git
+cd Huginn
+uv sync --locked
+uv run playwright install chromium
+uv run huginn serve
+```
+
+In a second terminal:
+
+```bash
+curl http://127.0.0.1:7432/health/ready
+curl -X POST http://127.0.0.1:7432/v1/scrape \
+  -H "Content-Type: application/json" \
+  -d '{"url": "https://example.com", "formats": ["markdown"]}'
+```
+
+Without an API key every caller on this machine is let in. Set `HUGINN_API_KEY`,
+or `HUGINN_API_KEY_FILE`, before you listen on anything but `127.0.0.1`.
+[docs/QUICKSTART.md](docs/QUICKSTART.md) has the longer version.
+
+## Without StarSearch
+
+StarSearch is the browser daemon Huginn was built around. It is not public yet.
+
+| Works without it | Needs it |
+|---|---|
+| `/v1/scrape`, `/v1/crawl`, `/v1/map`, `/v1/graph`, `/v1/batch/scrape`, with Playwright | `/v1/search`, `/v1/seek` and the search engine scores |
+| PDFs, reading in parts, passages for a question | `/v1/browser/*`: sessions, persistent contexts, downloads |
+| `/v1/evidence` with `urls`. Without `urls` it searches only Wikipedia, PubMed and Stack Exchange | `/v1/evidence` with results from a web search engine |
+| `/v1/extract`, with a model key | `render_mode: "starsearch"` |
+| Watch, schedule, jobs, templates, replay | The Docker Compose service |
+
+A search without StarSearch answers `search_engines_unavailable`. A browser
+session answers 503. `/v1/research` needs a model key. It does not use
+`/v1/search`: it opens Google and Bing result pages in the browser, and either
+can answer Playwright with a bot check. Give it `urls` when you know them.
+
+## With StarSearch
+
+Make these three files before the first start. Without `llm.env` Compose stops.
+When one of the others is missing, Docker makes a folder of that name and Huginn
+does not start:
+
+| File | Holds | Other place |
+|---|---|---|
+| `$HOME/.config/huginn/api-key` | The key callers have to send | `HUGINN_API_KEY_FILE` |
+| `$HOME/.config/starsearch/tcp-token` | The token of the StarSearch daemon | `STARSEARCH_TCP_TOKEN_FILE` |
+| `$HOME/.config/huginn/llm.env` | The model key, such as `XAI_API_KEY=...`. May be empty | `HUGINN_LLM_ENV_FILE` |
+
+The first two must be regular files with mode `0600`, owned by the user in
+`HUGINN_SECRET_OWNER_UID` (1000 when unset). Run Compose as the user who owns
+them: with `sudo`, `$HOME` is another folder.
+
+```bash
 docker compose up -d --build
 curl --fail http://127.0.0.1:7432/health/ready
 ```
@@ -118,7 +179,7 @@ curl http://127.0.0.1:7432/v1/search/engines \
 curl -X POST http://127.0.0.1:7432/v1/browser/sessions \
   -H "Authorization: Bearer $(<~/.config/huginn/api-key)" \
   -H "Content-Type: application/json" \
-  -d '{"context_id":"hermes-research","context_mode":"open_or_create","allowed_domains":["example.com"],"allow_evaluate":false,"allow_cookie_access":false}'
+  -d '{"context_id":"my-research","context_mode":"open_or_create","allowed_domains":["example.com"],"allow_evaluate":false,"allow_cookie_access":false}'
 
 # Keep the files a page downloads. Downloads are off unless a session asks, and
 # need the API key: a session's files go back only to the key that opened it.
@@ -142,7 +203,7 @@ curl -X POST http://127.0.0.1:7432/v1/browser/contexts/prune \
   -d '{"dry_run":true}'
 
 # Recover a quarantined profile only after StarSearch proves no process owns it.
-curl -X POST http://127.0.0.1:7432/v1/browser/contexts/hermes-research/recover \
+curl -X POST http://127.0.0.1:7432/v1/browser/contexts/my-research/recover \
   -H "Authorization: Bearer $(<~/.config/huginn/api-key)" \
   -H "Content-Type: application/json" \
   -d '{"confirm":true}'
@@ -173,7 +234,7 @@ is nested separately and never presented as proof of network enforcement.
 | **Deterministic web work** | Huginn REST/jobs/cache/streaming | Useful Firecrawl-style operations, not full wire compatibility |
 | **Browser execution** | StarSearch local pool | No managed multi-host fleet or public live-view/CDP service |
 | **Proxying** | Direct or configured static endpoints | No bundled residential/mobile proxy network |
-| **Agent access** | One `blackreach-mcp` stdio adapter | Clients should not register legacy per-repo MCP servers |
+| **Agent access** | One `blackreach-mcp` stdio adapter | Not public yet. Until then, use the [bundled MCP server](mcp_server/README.md) |
 | **Operations** | Loopback services, bearer auth, metrics, persisted SQLite | Operator owns capacity, egress, upgrades, and recovery |
 
 ---
@@ -233,17 +294,22 @@ huginn config                   # Show current config
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
-| `/health`, `/health/ready` | GET | Liveness/readiness and StarSearch capacity |
+| `/health`, `/health/ready`, `/health/live` | GET | Health, readiness (503 when not ready) and liveness |
 | `/health/detailed`, `/v1/metrics` | GET | Authenticated egress, pool, and operation detail |
 | `/v1/search` | POST | Browser-rendered keyless search. `search_options` takes `country`, `language` and `tbs` (a time range). An engine that can keep to them goes first, and `metadata.ignored_filters` names each one the results do not keep to. When an automatic search finds nothing, look in `metadata.attempts` instead |
-| `/v1/search/engines` | GET | Live Bing/Brave health scores and circuit state |
+| `/v1/search/engines` | GET | Live health scores and circuit state of DuckDuckGo, Bing and Brave |
 | `/v1/scrape` | POST | Scrape one URL with formats/actions/screenshot. `max_chars` and `start_char` read a long page in parts, and `page_version` from the last part makes sure the page is still the same; `query` returns only the passages that fit a question. PDFs are read as text. When Stack Exchange, PubMed or PMC refuses the browser, markdown comes from the site's own free API and `metadata.official_source` names it. A request with a proxy, cookies, headers, actions, element selectors or change tracking gets the refusal |
 | `/v1/crawl` | POST | Start a durable crawl job |
 | `/v1/crawl/{id}` | GET/DELETE | Poll or delete a crawl job |
+| `/v1/crawl/{id}/cancel` | POST | Cancel a crawl job |
+| `/v1/map` | POST | List the URLs of a site |
 | `/v1/extract` | POST | Start structured extraction |
+| `/v1/extract/{id}` | GET | Poll an extraction job |
 | `/v1/evidence` | POST | Search, read the best pages, and return only the passages that fit a question, each with its address. `urls` reads given pages instead of searching. When the engines fail or their results do not fit, Wikipedia, PubMed and Stack Exchange are searched instead, and `searched` says so. No model |
 | `/v1/batch/scrape` | POST | Start a durable batch scrape |
+| `/v1/batch/scrape/{id}` | GET/DELETE | Poll or delete a batch job |
 | `/v1/browser/sessions` | POST/GET | Create or list authenticated browser sessions |
+| `/v1/browser/sessions/{id}` | GET/DELETE | Read or close one browser session |
 | `/v1/browser/sessions/{id}/commands` | POST | Execute a typed StarSearch command. A `navigate` that turns into a file download returns `result.download.began`: the downloads that began in the tab right after the visit, each with `id` and `suggested_filename`. It shows what began, not which download the visit started: a script on the page can add to it. `suggested_filename` is text from a page. In a session with downloads off it is a 403 `downloads_disabled`. When StarSearch could not read what began it is a 409 `ambiguous_download` |
 | `/v1/browser/sessions/{id}/downloads` | GET | The session's downloads: `id`, `size` and `complete`. No file names: a name comes only with `began`. Needs a session opened with `allow_downloads: true` |
 | `/v1/browser/sessions/{id}/downloads/file?download_id=` | GET | One complete download as `application/octet-stream`, streamed from StarSearch in checked 8 MB pieces. The header names the file by its id. A download that is not complete yet is a 409 `download_incomplete` |
@@ -260,7 +326,7 @@ huginn config                   # Show current config
 | `/v1/sweep` | POST | Native crawl route with SSE/NDJSON support |
 | `/v1/flock` | POST | Native batch operation |
 | `/v1/distill` | POST | Structured LLM extraction with templates |
-| `/v1/seek` | POST | Health-selected Bing/Brave search through StarSearch |
+| `/v1/seek` | POST | Native search route behind `/v1/search` |
 | `/v1/chart`, `/v1/graph` | POST | Site map and BFS graph |
 | `/v1/research` | POST | Deep multi-hop research with memory |
 
@@ -283,7 +349,23 @@ huginn config                   # Show current config
 | `/v1/watch/{url}` | GET | Watch status |
 | `/v1/watch/{url}/check` | POST | Manual check |
 | `/v1/watch/{url}` | DELETE | Stop watching |
-| `/v1/schedule` | POST | Cron/interval scheduling |
+| `/v1/watches` | GET | List all watches |
+| `/v1/schedule` | POST/GET | Create or list cron and interval schedules |
+| `/v1/schedule/{id}` | GET/DELETE | Read or delete a schedule |
+| `/v1/schedule/{id}/pause`, `/v1/schedule/{id}/resume` | POST | Pause or resume a schedule |
+
+### Jobs, Replay & Circuit Breakers
+
+| Endpoint | Method | Description |
+|----------|--------|-------------|
+| `/v1/jobs` | GET | List jobs |
+| `/v1/jobs/{id}` | DELETE | Delete a job |
+| `/v1/replay`, `/v1/replay/{id}`, `/v1/replay/stats` | GET | The log of past scrapes |
+| `/v1/replay/cleanup` | DELETE | Delete old entries of that log |
+| `/v1/circuit-breakers` | GET | Hosts Huginn has stopped asking for a while, and when it tries again |
+| `/v1/circuit-breakers/reset` | POST | Reset one host with `{"domain": "..."}`, or all with `{}` |
+
+The full schema is in [docs/openapi.yaml](docs/openapi.yaml), and at `/docs` on a running server.
 
 ---
 
@@ -308,36 +390,42 @@ huginn config                   # Show current config
 
 ## Installation
 
+Huginn is not on PyPI. The package named `huginn` there is another project.
+
 ```bash
 git clone https://github.com/Null-Phnix/Huginn.git
 cd Huginn
 uv sync --locked --extra dev
-
-# Development-only Playwright compatibility backend
 uv run playwright install chromium
 ```
 
-The production suite uses the repository Docker Compose service plus the
-authenticated StarSearch daemon. Its image build consumes `uv.lock` with
-`--locked`, so dependency drift fails the build. Follow the complete install order in
-`Blackreach/docs/WEB_TOOL_SUITE.md`; installing this package alone does not
-create a proxy network or a browser pool.
+`uv.lock` covers Python 3.11.5 and newer. Python 3.10 works with
+`pip install -e .`, but gets a `soupsieve` with known faults, because no fixed
+version runs there.
+
+The Docker image is built from the same lock file with `--locked`, so a build
+fails when `pyproject.toml` and the lock differ.
 
 ## Environment
 
-The checked-in [`.env.example`](.env.example) is authoritative. Important
-production settings are:
+[`.env.example`](.env.example) lists the settings. `huginn serve` also reads a
+`.env` file. The most used ones are:
 
-| Variable | Production value/purpose |
+| Variable | Purpose |
 |---|---|
 | `HUGINN_HOST` | `127.0.0.1`; opt into wider exposure deliberately |
-| `HUGINN_API_KEY_FILE` | Bearer key file; must be regular, non-symlinked, owner-only (`0600` or stricter) |
+| `HUGINN_PORT` | `7432` |
+| `HUGINN_API_KEY` | Bearer key callers have to send. Empty means no check |
+| `HUGINN_API_KEY_FILE` | The same key from a file, and it wins over `HUGINN_API_KEY`. Bearer key file; must be regular, non-symlinked, owner-only (`0600` or stricter) |
 | `HUGINN_SECRET_OWNER_UID` | Explicit owner UID for a host secret bind-mounted into the root-run Compose container; omit for direct installs |
-| `HUGINN_DATA_DIR` | Persistent state root; Compose uses `/data` |
-| `HUGINN_BROWSER_BACKEND` | `starsearch` |
+| `HUGINN_DATA_DIR` | Persistent state root. `~/.huginn` by default; Compose uses `/data` |
+| `HUGINN_BROWSER_BACKEND` | `playwright` by default; Compose sets `starsearch` |
 | `HUGINN_STARSEARCH_TCP` | Authenticated daemon address, normally `127.0.0.1:7676` |
 | `HUGINN_STARSEARCH_TOKEN_FILE` | StarSearch TCP bearer-token file; same regular-file, owner, and mode checks apply |
-| `HUGINN_ALLOW_PLAYWRIGHT_FALLBACK` | `false` in production |
+| `HUGINN_ALLOW_PLAYWRIGHT_FALLBACK` | `false` by default. With the StarSearch backend, `true` lets Playwright step in |
+| `HUGINN_LLM_PROVIDER`, `HUGINN_LLM_MODEL` | `openai` (default), `anthropic`, `google`, `xai` or `ollama`, and the model. Used by extraction, research and summaries |
+| `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY`, `XAI_API_KEY`, `OLLAMA_API_KEY` | The key of that provider |
+| `HUGINN_RATE_LIMIT`, `HUGINN_LOG_LEVEL` | `100/minute` and `INFO` |
 | `HUGINN_CORS_ORIGINS` | Empty by default; comma-separated trusted browser origins |
 | `HUGINN_PROXY_PROVIDER` | `direct` or `static`; direct means host egress |
 | `HUGINN_PROXY_URLS_FILE` | Secret proxy-endpoint file; same regular-file, owner, and mode checks apply |
