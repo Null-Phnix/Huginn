@@ -18,7 +18,7 @@ import asyncio
 import os
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from mcp.server.fastmcp import Context, FastMCP
@@ -101,7 +101,7 @@ async def _poll_job(
 
     while time.monotonic() < deadline:
         job = await _get_json(path)
-        status = str(job.get("status", job.get("data", {}).get("status", ""))).lower()
+        status = str(job["status"]).lower()
 
         if ctx is not None:
             ctx.debug(f"Job {path} status: {status}")
@@ -404,23 +404,38 @@ async def flock(
 # ─── Tool: jobs ────────────────────────────────────────────────────────────────
 
 
+# Where to read a job, by the type that the job list gives it.
+_JOB_PATHS = {
+    "sweep": "/v1/sweep",
+    "extract": "/v1/distill",
+    "flock": "/v1/batch/scrape",
+}
+
+
 @mcp.tool(
     name="jobs",
-    description="List recent Huginn jobs or get details for a specific job.",
+    description=(
+        "List recent Huginn jobs, or read one job. "
+        "To read one, pass its id and its type, both as the list gives them."
+    ),
 )
 async def list_jobs(
     job_id: str | None = None,
+    job_type: Literal["sweep", "extract", "flock"] | None = None,
     ctx: Context | None = None,
 ) -> dict[str, Any]:
     """
     List jobs or get a specific job.
 
     Args:
-        job_id: If provided, get details for this job. Otherwise list recent jobs.
+        job_id:   If provided, get this job. Otherwise list recent jobs.
+        job_type: The type of that job. Each type has its own endpoint.
     """
-    if job_id:
-        return await _get_json(f"/v1/jobs/{job_id}")
-    return await _get_json("/v1/jobs")
+    if not job_id:
+        return await _get_json("/v1/jobs")
+    if job_type is None:
+        raise ValueError("Pass job_type too: sweep, extract or flock. The job list names it as type.")
+    return await _get_json(f"{_JOB_PATHS[job_type]}/{job_id}")
 
 
 # ─── Main Entry Point ──────────────────────────────────────────────────────────
