@@ -6,7 +6,6 @@ import time
 from unittest.mock import MagicMock
 
 import pytest
-import uvicorn
 from httpx import ASGITransport, AsyncClient
 
 from huginn import browser_places, scraper, starsearch_scrape
@@ -22,6 +21,7 @@ from huginn.search_queue import SearchQueue
 from huginn.searcher import SearchEngineHealthRegistry, Searcher
 from huginn.state import get_state, reset_state
 from huginn.utils import _map_exception_to_error_code
+from tests.real_server import real_server
 from tests.test_starsearch_scrape import egress
 
 PAGE = "https://cats.example/purr"
@@ -194,19 +194,13 @@ async def until(happened):
 
 @pytest.fixture
 async def service(daemon, monkeypatch):
-    """The real server on a port of its own, because only a socket can hang up."""
     monkeypatch.setattr("huginn.security.validate_public_url", _any_address)
     monkeypatch.setattr("huginn.scraper.validate_public_url", _any_address)
     monkeypatch.setattr("huginn.cache.get_cached_scrape_result", _nothing)
-    server = uvicorn.Server(uvicorn.Config(create_app(), host="127.0.0.1", port=0, log_level="error", lifespan="off"))
+    app = create_app()
     get_state().browser = MagicMock(backend="starsearch", allow_playwright_fallback=False, allow_private_network=False)
-    running = asyncio.create_task(server.serve())
-    await until(lambda: server.started)
-    port = server.servers[0].sockets[0].getsockname()[1]
-    async with AsyncClient(base_url=f"http://127.0.0.1:{port}") as client:
+    async with real_server(app) as client:
         yield client
-    server.should_exit = True
-    await running
     reset_state()
 
 
@@ -222,6 +216,28 @@ class TestCaller:
         await asyncio.sleep(1)  # Longer than the pause before another try.
         assert daemon.open == 0
         assert len(daemon.asked_for) == 1
+
+    @pytest.mark.parametrize("path", ["/v1/search", "/v1/seek", "/v1/evidence"])
+    async def test_search_ends_with_its_caller(self, service, daemon, monkeypatch, path):
+        official = []
+
+        async def ask_official_sources(query, pages):
+            official.append(query)
+
+        monkeypatch.setattr("huginn.routers.evidence._ask_official_sources", ask_official_sources)
+        monkeypatch.setattr("huginn.searcher.SEARCH_ENGINE_HEALTH", SearchEngineHealthRegistry())
+        monkeypatch.setattr("huginn.search_queue.SEARCH_QUEUE", SearchQueue(SearchConfig(gap_seconds=0)))
+        daemon.stuck = asyncio.Event()
+        asking = asyncio.create_task(service.post(path, json={"query": "cats purr"}))
+        await daemon.began.wait()
+        asking.cancel()
+        await asyncio.sleep(1)  # Longer than it takes to notice.
+        daemon.never_loads = True
+        daemon.stuck.set()
+        await asyncio.sleep(1)  # Long enough to ask another engine.
+        assert daemon.open == 0
+        assert len(daemon.asked_for) == 1
+        assert official == []
 
     async def test_page_whose_turn_does_not_come_is_a_timeout(self, service, daemon, monkeypatch):
         monkeypatch.setattr(scraper, "get_domain_rate_limiter", taken_turns)

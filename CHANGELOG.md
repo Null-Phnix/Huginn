@@ -131,6 +131,7 @@
 - `timeout` is for the whole scrape: every try, the waits between them and the wait for a free browser. It counted for each try, so 4 seconds could become 13. `/v1/scrape` and `/v1/evidence` also count the polite wait for the site, and stop when the caller hangs up.
 - A Huginn that stops in the middle of a page no longer holds a browser session for an hour. While every session is taken, a scrape or a search now waits in StarSearch's own line.
 - `wait_for: "load"` waits for the page to load in the Playwright browser. It was taken for a CSS selector there.
+- A search or a research run stops when its caller hangs up. It used to go on and visit pages for nobody. Callers that share the same search still get their answer.
 
 ### Removed
 - **`failure_rate_5m` in the circuit breaker's numbers.** It was always 0, because nothing was ever counted for it.

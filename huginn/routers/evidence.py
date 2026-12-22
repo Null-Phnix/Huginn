@@ -22,6 +22,7 @@ from ..models import (
 from ..state import limiter
 from ..utils import get_proxy_provider
 from ..web_address import own_words, web_parts, without_credentials
+from .caller import while_caller_waits
 from .scrape import _do_scrape
 from .search import _do_search
 
@@ -174,7 +175,7 @@ def create_evidence_router(config: HuginnConfig, verify_api_key) -> APIRouter:
         if req.urls is not None:
             wanted, pages = len(req.urls), _Pages([Candidate(url) for url in dict.fromkeys(req.urls)])
         else:
-            wanted, pages = req.max_sources, await _find_pages(req, config)
+            wanted, pages = req.max_sources, await while_caller_waits(request, _find_pages(req, config))
             if not pages.candidates:
                 return _answer(
                     req,
