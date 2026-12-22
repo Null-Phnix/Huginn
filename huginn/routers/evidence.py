@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, Request
 from .. import official
 from ..browser_places import BrowserBusyError, shared_places
 from ..config import HuginnConfig
-from ..evidence import Candidate, gather, spread_over_sites
+from ..evidence import MAX_PER_SITE, Candidate, gather, spread_over_sites
 from ..models import (
     EvidenceRequest,
     EvidenceResponse,
@@ -42,6 +42,7 @@ class _Pages:
     searched: Optional[str] = None
     not_read: list[SkippedSource] = field(default_factory=list)  # Results of the search that were left out.
     warnings: list[str] = field(default_factory=list)
+    per_site: int = MAX_PER_SITE
     cached: bool = False
     error: Optional[str] = None
     error_code: Optional[str] = None
@@ -64,7 +65,7 @@ async def _find_pages(req: EvidenceRequest, config: HuginnConfig) -> _Pages:
             await _ask_official_sources(req.query, pages)
         else:
             pages.error = f"{pages.error}. The official sources are not searched when a proxy is set"
-    pages.candidates = spread_over_sites(pages.candidates)
+    pages.candidates = spread_over_sites(pages.candidates, pages.per_site)
     return pages
 
 
@@ -116,11 +117,24 @@ async def _ask_official_sources(question: str, pages: _Pages) -> None:
         if pages.error_code == "no_fitting_results":
             pages.error_code = "official_sources_unavailable"
     else:
-        pages.candidates = [Candidate(hit.url, hit.title) for hit in found.hits]
+        pages.candidates = [Candidate(hit.url, hit.title, hit.names) for hit in found.hits]
+        pages.per_site = MAX_PER_SITE + len(found.names)  # The page about a name is no second opinion.
         pages.warnings = [f"An official source was left out. {failed}" for failed in found.failed]
-        if not found.hits:
+        if found.hits:
+            pages.warnings.insert(0, _not_from_the_web(pages, found.searched))
+        else:
             pages.error = f"{pages.error}. The official sources have none either"
     pages.searched = "official_sources"
+
+
+def _not_from_the_web(pages: _Pages, searched: tuple[str, ...]) -> str:
+    """What a reader has to know about pages that no web search chose."""
+    found_nothing = pages.error_code == "no_fitting_results"
+    reason = "The web search found no page that fits" if found_nothing else "Web search is not available right now"
+    warning = f"{reason}. Searched instead: {', '.join(searched)}. Better pages may exist."
+    if pages.retry_after:
+        warning += f" Web search can be tried again in {pages.retry_after} seconds."
+    return warning
 
 
 def _answer(req: EvidenceRequest, pages: _Pages, **fields: Any) -> EvidenceResponse:
@@ -184,10 +198,12 @@ def create_evidence_router(config: HuginnConfig, verify_api_key) -> APIRouter:
             return await _do_scrape(request, page, config)
 
         with shared_places() as reader:
-            sources, skipped = await gather(pages.candidates, fetch, wanted, distinct=req.urls is None)
+            sources, skipped = await gather(pages.candidates, fetch, wanted, per_site=pages.per_site if req.urls is None else None)
         skipped = pages.not_read + skipped
         if not sources:
             return _no_evidence(req, pages, skipped, reader.refused)
-        return _answer(req, pages, success=True, sources=sources, skipped=skipped)
+        return _answer(
+            req, pages, success=True, sources=sources, skipped=skipped, retry_after_seconds=pages.retry_after
+        )
 
     return router

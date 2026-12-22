@@ -6,13 +6,24 @@ from pathlib import Path
 import pytest
 
 from huginn import official
-from huginn.question import Kind, is_about, kind_of, names_in, search_words, stem
+from huginn.question import (
+    Kind,
+    is_about,
+    is_named_in,
+    kind_of,
+    language_of,
+    names_apart,
+    names_in,
+    names_to_look_up,
+    search_words,
+    stem,
+)
 from tests.test_official import NOTHING_FOUND
 
 REPLIES = json.loads((Path(__file__).parent / "data" / "wikipedia_search.json").read_text())["replies"]
 
-# Pages that hold the answer. One of them has to be among the first two, because
-# evidence reads no more than two pages of one site.
+# Pages that hold the answer. One of them has to be among the first two, because evidence
+# reads no more than two pages of one site, and one more for each of several names.
 RIGHT_PAGES = {
     "When was the James Webb Space Telescope launched?": ["James Webb Space Telescope"],
     "On what date did Apollo 11 land on the Moon?": ["Apollo 11"],
@@ -46,12 +57,13 @@ RIGHT_PAGES = {
 
 
 @pytest.mark.parametrize("question", RIGHT_PAGES)
-async def test_right_page_is_among_the_first_two(api, question):
+async def test_right_page_is_among_those_that_are_read(api, question):
     api.update(NOTHING_FOUND)
     found = REPLIES[" ".join(search_words(question))]
     api["wikipedia"] = {"pages": [{**page, "key": page["title"].replace(" ", "_")} for page in found]}
-    first_two = [hit.title for hit in (await official.search(question)).hits[:2]]
-    assert set(first_two) & set(RIGHT_PAGES[question])
+    answer = await official.search(question)
+    read = [hit.title for hit in answer.hits[:2 + len(answer.names)]]
+    assert set(read) & set(RIGHT_PAGES[question])
 
 
 class TestWords:
@@ -97,6 +109,65 @@ class TestWords:
     def test_names_and_numbers(self):
         assert names_in("How tall was Napoleon in 1804 compared with others?") == ["Napoleon", "1804"]
         assert names_in("Did vitamin B help Napoleon?") == ["Napoleon"]
+
+
+class TestLanguage:
+    @pytest.mark.parametrize(
+        ("question", "language", "words"),
+        [
+            ("In welchem Jahr wurde der Kölner Dom fertiggestellt?", "de", "Kölner Dom"),
+            ("Was ist Photosynthese?", "de", "Photosynthese"),
+            ("En quelle année la tour Eiffel a-t-elle été construite ?", "fr", "tour Eiffel"),
+            ("¿En qué año murió Cervantes?", "es", "Cervantes"),
+            ("Quando è nato Leonardo da Vinci?", "it", "Leonardo Vinci"),
+            ("Quando nasceu Camões?", "pt", "Camões"),
+            ("Hoe hoog is de Domtoren in Utrecht?", "nl", "Domtoren Utrecht"),
+            ("Who wrote Cien años de soledad?", "en", "wrote Cien años de soledad"),
+            ("tour de france winner", "en", "tour de france winner"),
+            ("population of rio de janeiro", "en", "population rio de janeiro"),
+            ("How long do die attach processes take?", "en", "attach processes"),
+            ("1984", "en", "1984"),
+        ],
+    )
+    def test_language_and_the_words_that_are_left(self, question, language, words):
+        assert (language_of(question), " ".join(search_words(question))) == (language, words)
+
+
+class TestNames:
+    @pytest.mark.parametrize(
+        ("question", "names"),
+        [
+            ("Who was born first, Marie Curie or Albert Einstein?", ["Marie Curie", "Albert Einstein"]),
+            ("When was the Bank of England founded?", ["Bank of England"]),
+            ("Was World War I longer than World War II?", ["World War I", "World War II"]),
+            ("How does asyncio.TaskGroup work in Python?", ["asyncio.TaskGroup in Python"]),
+            ("What happened in 1989?", []),
+            ("WHAT IS THE CAPITAL OF PERU", []),
+            ("how many bones does an adult have", []),
+        ],
+    )
+    def test_things_a_question_names(self, question, names):
+        assert names_apart(question) == names
+
+    def test_german_nouns_are_not_looked_up_one_by_one(self):
+        assert names_to_look_up("Welche Stadt hat mehr Einwohner, Köln oder Bonn?") == []
+        both = ["Marie Curie", "Albert Einstein"]
+        assert names_to_look_up("Wer wurde zuerst geboren, Marie Curie oder Albert Einstein?") == both
+
+    @pytest.mark.parametrize(
+        ("names", "text", "named"),
+        [
+            (["Kölner Dom"], "Wolf Schneider was a journalist", False),
+            (["Kölner Dom"], "Die Türme des Doms", True),
+            (["Marie Curie", "Albert Einstein"], "Einstein was born in Ulm", True),
+            (["Erdogan"], "Recep Tayyip Erdoğan", True),
+            (["Apollo 11"], "Chapter 11", False),
+            (["US"], "The United States has 50 states", True),
+            ([], "anything", True),
+        ],
+    )
+    def test_page_has_to_hold_one_of_the_names(self, names, text, named):
+        assert is_named_in(names, text) is named
 
 
 class TestKind:

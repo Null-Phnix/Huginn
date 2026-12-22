@@ -5396,7 +5396,7 @@
             "minimum": 500.0,
             "title": "Chars Per Source",
             "description": "The size of the text of one page. Link addresses are left out, so they take no room.",
-            "default": 2500
+            "default": 5000
           },
           "timeout_per_page": {
             "type": "integer",
@@ -5477,7 +5477,7 @@
             },
             "type": "array",
             "title": "Warnings",
-            "description": "What is missing although the call succeeded, such as an official source that failed."
+            "description": "What is missing although the call succeeded: that no web search was used and what was searched instead, or an official source that failed."
           },
           "error": {
             "anyOf": [
@@ -5511,7 +5511,7 @@
               }
             ],
             "title": "Retry After Seconds",
-            "description": "When to try again, if that is known."
+            "description": "When to try again, if that is known. Beside a success: when web search can be tried again."
           }
         },
         "type": "object",

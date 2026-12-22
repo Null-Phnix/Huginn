@@ -16,7 +16,7 @@ import os
 import re
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from email.utils import parsedate_to_datetime
 from functools import partial
 from html import unescape
@@ -30,7 +30,17 @@ from bs4 import BeautifulSoup
 
 from . import __version__
 from .page_content import make_links_absolute
-from .question import Kind, is_about, kind_of, names_in, search_words
+from .question import (
+    Kind,
+    is_about,
+    kind_of,
+    language_of,
+    names_apart,
+    names_in,
+    names_to_look_up,
+    search_words,
+    stems,
+)
 from .web_address import has_default_port, own_words
 
 logger = logging.getLogger(__name__)
@@ -39,8 +49,14 @@ _TIMEOUT = 15.0
 _STACK_API = "https://api.stackexchange.com/2.3"
 _NCBI_API = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
 _PMC_API = "https://www.ncbi.nlm.nih.gov/research/bionlp/RESTful/pmcoa.cgi/BioC_json"
-_WIKIPEDIA_API = "https://en.wikipedia.org/w/rest.php/v1/search/page"
-_LIST_OF_MEANINGS = "Topics referred to by the same term"  # Such a page holds links and no facts.
+# The Wikipedias that are searched, by the start of their address.
+_WIKIPEDIAS = {
+    "en": "English", "de": "German", "fr": "French", "es": "Spanish", "it": "Italian", "pt": "Portuguese", "nl": "Dutch",
+}
+# How each of them describes a page that lists the meanings of a word. It holds links and no facts.
+_LIST_OF_MEANINGS = re.compile(
+    "Topics referred to by the same term|Begriffsklärung|homonymie|d[ei]sambigua|doorverwijspagina", re.I
+)
 _PATH_MARKS = "/:,;@!$&()*+='"  # These may stand in a path as they are.
 _MAX_ANSWERS = 5
 # One more try after a refusal that can pass. A host that asks for a longer wait
@@ -101,6 +117,7 @@ class Hit:
     title: str
     snippet: str
     description: str = ""  # What the page is about, in the source's own words.
+    names: tuple[str, ...] = ()  # What the question names. A page that holds none of it is about something else.
 
 
 def _user_agent() -> str:
@@ -438,19 +455,21 @@ async def _search_pubmed(query: str, limit: int) -> list[Hit]:
 # ── Wikipedia ────────────────────────────────────────────────────────────────
 
 
-async def _search_wikipedia(query: str, limit: int) -> list[Hit]:
-    found = await _get_with_retry(lambda: _get(_WIKIPEDIA_API, {"q": query, "limit": limit}), "wikipedia")
+async def _search_wikipedia(language: str, query: str, limit: int) -> list[Hit]:
+    site = f"https://{language}.wikipedia.org"
+    search = f"{site}/w/rest.php/v1/search/page"
+    found = await _get_with_retry(lambda: _get(search, {"q": query, "limit": limit}), "wikipedia")
     hits = [
         Hit(
             # A title may hold a question mark or a percent sign.
-            f"https://en.wikipedia.org/wiki/{quote(_page_key(page), safe=_PATH_MARKS)}",
+            f"{site}/wiki/{quote(_page_key(page), safe=_PATH_MARKS)}",
             _field(page, "title", str),
             _plain(_field(page, "excerpt", str, "")),
             _field(page, "description", str, ""),
         )
         for page in _field(found.json(), "pages", list)
     ]
-    return [hit for hit in hits if hit.description != _LIST_OF_MEANINGS]
+    return [hit for hit in hits if not _LIST_OF_MEANINGS.search(hit.description)]
 
 
 def _page_key(page: Any) -> str:
@@ -496,15 +515,17 @@ class Found:
 
     hits: list[Hit]
     failed: tuple[str, ...] = ()  # The name of each source that failed, with the reason.
+    searched: tuple[str, ...] = ()  # The name of each source that was asked.
+    names: tuple[str, ...] = ()  # The things a question is about, when there are several.
 
 
 @dataclass(frozen=True)
 class _Source:
     name: str
     search: Callable[[str, int], Awaitable[list[Hit]]]
+    knows_names: bool = False  # It has a page for each thing, so a name alone finds the right one.
 
 
-_WIKIPEDIA = _Source("Wikipedia", _search_wikipedia)
 _PUBMED = _Source("PubMed", _search_pubmed)
 # An address without a key may ask Stack Exchange 300 times a day, so a search
 # asks only the sites that hold most answers.
@@ -527,14 +548,22 @@ def _sources_for(question: str) -> list[_Source]:
     Each source answers anything with something: Stack Overflow has a post that
     holds "tall" and "mount".
     """
-    kind = kind_of(question)
+    kind, wikipedia = kind_of(question), _wikipedia_for(question)
     if kind is Kind.PROGRAMMING:
         sites = _STACK_SOURCES[::-1] if _ABOUT_A_UNIX_SYSTEM.search(question) else _STACK_SOURCES
-        return [*sites, _WIKIPEDIA]
+        return [*sites, wikipedia]
     if kind is Kind.MEDICAL:
-        both = [_WIKIPEDIA, _PUBMED]
+        both = [wikipedia, _PUBMED]
         return both[::-1] if _ASKS_FOR_A_STUDY.match(question) else both
-    return [_WIKIPEDIA]
+    return [wikipedia]
+
+
+def _wikipedia_for(question: str) -> _Source:
+    language = language_of(question)
+    name = f"{_WIKIPEDIAS[language]} Wikipedia"
+    # "Go" and "Python" name too much to say which page a programmer needs.
+    knows_names = kind_of(question) is not Kind.PROGRAMMING
+    return _Source(name, partial(_search_wikipedia, language), knows_names)
 
 
 async def _fitting(source: _Source, words: list[str], limit: int) -> list[Hit]:
@@ -543,15 +572,36 @@ async def _fitting(source: _Source, words: list[str], limit: int) -> list[Hit]:
     return [hit for hit in hits if is_about(words, hit.title, hit.snippet, hit.description)]
 
 
-async def _ask(source: _Source, question: str, limit: int) -> list[Hit]:
+async def _ask(source: _Source, question: str, limit: int) -> Found:
+    """What one source has about a question. The best page is first, then one for each of several names."""
     words, names = search_words(question), names_in(question)
     hits = await _fitting(source, words, limit)
-    # "Go" and "Python" name too much to say which page a programmer needs.
-    another_try = source is _WIKIPEDIA and kind_of(question) is not Kind.PROGRAMMING
-    if hits or not another_try or names in ([], words):
-        return hits
-    # Wikipedia wants a page to hold every word. The names say which page it is.
-    return await _fitting(source, names, limit)
+    if not source.knows_names:
+        return Found(hits)
+    if not hits and names not in ([], words):
+        # Wikipedia wants a page to hold every word. The names say which page it is.
+        hits = await _fitting(source, names, limit)
+    hits = [replace(hit, names=tuple(names_apart(question))) for hit in hits]
+    several = names_to_look_up(question)
+    if not several:
+        return Found(hits)
+    pages, failed = await _page_for_each(several, hits, source, limit)
+    return Found([*hits[:1], *pages, *hits[1:]], failed, names=tuple(several))
+
+
+async def _page_for_each(
+    names: list[str], hits: list[Hit], source: _Source, limit: int
+) -> tuple[list[Hit], tuple[str, ...]]:
+    """A page about each of these names: one of *hits* with that title, or else the best from a search for it."""
+    pages: list[Hit] = []
+    failed: list[str] = []
+    for name in names:
+        titled = [hit for hit in hits if stems(name) == stems(hit.title)]
+        try:
+            pages += (titled or await _fitting(source, name.split(), limit))[:1]
+        except OfficialSourceError as exc:  # The pages about the other names still help.
+            failed.append(f"{source.name}, asked for {name}: {own_words(exc)}")
+    return pages, tuple(failed)
 
 
 async def search(query: str, limit: int = 5) -> Found:
@@ -569,16 +619,22 @@ async def search(query: str, limit: int = 5) -> Found:
     sources = _sources_for(query)
     answers = await asyncio.gather(*(_ask(source, query, limit) for source in sources), return_exceptions=True)
     given = [answer for answer in answers if not isinstance(answer, BaseException)]
-    failed = tuple(
+    failed = [
         f"{source.name}: {own_words(answer)}" for source, answer in zip(sources, answers) if isinstance(answer, BaseException)
-    )
+    ]
+    failed += [failure for answer in given for failure in answer.failed]
     if failed:
         logger.warning("Official sources failed: %s", "; ".join(failed))
-    if failed and not any(given):
+    if failed and not any(answer.hits for answer in given):
         who = "The other official sources have nothing that fits, and these failed" if given else "Every official source failed"
         raise OfficialSourceError(f"{who} ({'; '.join(failed)})")
     best: dict[str, Hit] = {}
-    for hit in (hit for turn in zip_longest(*given) for hit in turn if hit):
+    for hit in (hit for turn in zip_longest(*(answer.hits for answer in given)) for hit in turn if hit):
         # A question and its answers are separate results with one address. The first keeps its place.
         best.setdefault(hit.url, hit)
-    return Found(list(best.values())[:limit], failed)
+    return Found(
+        list(best.values())[:limit],
+        tuple(failed),
+        searched=tuple(source.name for source in sources),
+        names=tuple(name for answer in given for name in answer.names),
+    )

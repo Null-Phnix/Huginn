@@ -825,7 +825,7 @@ class EvidenceRequest(BaseModel):
         5, ge=1, le=10, strict=True, description="How many readable pages to return from a search. Does not limit urls."
     )
     chars_per_source: int = Field(
-        2_500, ge=500, le=20_000, description="The size of the text of one page. Link addresses are left out, so they take no room."
+        5_000, ge=500, le=20_000, description="The size of the text of one page. Link addresses are left out, so they take no room."
     )
     timeout_per_page: int = Field(20_000, ge=1_000, le=120_000, description="Milliseconds.")
     engine: Literal["auto", "bing", "brave", "duckduckgo"] = "auto"
@@ -872,11 +872,17 @@ class EvidenceResponse(BaseModel):
     )
     search_cached: bool = Field(False, description="The same search was just made, so its results were used again.")
     warnings: List[str] = Field(
-        default_factory=list, description="What is missing although the call succeeded, such as an official source that failed."
+        default_factory=list,
+        description=(
+            "What is missing although the call succeeded: that no web search was used and what was searched instead, "
+            "or an official source that failed."
+        ),
     )
     error: Optional[str] = None
     error_code: Optional[str] = None
-    retry_after_seconds: Optional[int] = Field(None, description="When to try again, if that is known.")
+    retry_after_seconds: Optional[int] = Field(
+        None, description="When to try again, if that is known. Beside a success: when web search can be tried again."
+    )
 
 
 class ResearchRequest(BaseModel):

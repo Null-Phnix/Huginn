@@ -15,6 +15,7 @@ from typing import Any, Optional
 from urllib.parse import urlsplit
 
 from .models import EvidenceSource, ScrapeResponse, SkippedSource
+from .question import is_named_in
 from .web_address import shown, without_credentials
 
 # Two pages of one site rarely disagree, so more of them is not a comparison.
@@ -32,6 +33,7 @@ _left_running: set[asyncio.Task[Any]] = set()  # The event loop alone does not k
 class Candidate:
     url: str
     title: str = ""
+    names: tuple[str, ...] = ()  # The page has to hold a word of one of these. Empty when any page will do.
 
 
 def _page(url: str) -> str:
@@ -46,13 +48,13 @@ def _site(url: str) -> str:
         return url  # A broken address. Reading it fails, and says so.
 
 
-def spread_over_sites(candidates: list[Candidate]) -> list[Candidate]:
+def spread_over_sites(candidates: list[Candidate], per_site: int = MAX_PER_SITE) -> list[Candidate]:
     """Drop repeated pages, and all but the first few results of each site."""
     seen: Counter[str] = Counter()
     kept = {}
     for candidate in candidates:
         site = _site(candidate.url)
-        if _page(candidate.url) not in kept and seen[site] < MAX_PER_SITE:
+        if _page(candidate.url) not in kept and seen[site] < per_site:
             seen[site] += 1
             kept[_page(candidate.url)] = candidate
     return list(kept.values())
@@ -70,10 +72,13 @@ def _as_source(candidate: Candidate, response: ScrapeResponse) -> EvidenceSource
     # Text with no list of passages was not chosen for the question.
     if not (response.data.markdown or "").strip() or not reading.get("passages"):
         return _skip(candidate, "No passage on the page fits the question")
+    title = metadata.get("title") or candidate.title
+    if not is_named_in(candidate.names, f"{title} {response.data.markdown}"):
+        return _skip(candidate, f"Neither its title nor its passages name {' or '.join(candidate.names)}")
     version = reading.get("page_version")
     return EvidenceSource(
         url=metadata.get("url") or candidate.url,
-        title=metadata.get("title") or candidate.title,
+        title=title,
         text=response.data.markdown,
         passages=reading["passages"],
         page_version=version if isinstance(version, str) and version.strip() else None,
@@ -88,12 +93,12 @@ async def _read(candidate: Candidate, fetch: Fetch) -> EvidenceSource | SkippedS
         return _skip(candidate, type(exc).__name__)
 
 
-def _repeats(source: EvidenceSource, kept: list[EvidenceSource]) -> Optional[str]:
+def _repeats(source: EvidenceSource, kept: list[EvidenceSource], per_site: int) -> Optional[str]:
     """Why a page adds nothing to the ones already kept. Two addresses can lead to one page."""
     if any(_page(source.url) == _page(other.url) for other in kept):
         return f"It leads to {shown(source.url)}, which is already a source"
-    if sum(_site(other.url) == _site(source.url) for other in kept) >= MAX_PER_SITE:
-        return f"There are already {MAX_PER_SITE} sources from this site"
+    if sum(_site(other.url) == _site(source.url) for other in kept) >= per_site:
+        return f"There are already {per_site} sources from this site"
     return None
 
 
@@ -114,7 +119,7 @@ def _start(candidate: Candidate, fetch: Fetch) -> _Reading:
 
 
 def _choose(
-    readings: list[_Reading], wanted: int, distinct: bool
+    readings: list[_Reading], wanted: int, per_site: Optional[int]
 ) -> tuple[list[EvidenceSource], list[SkippedSource]]:
     """The first *wanted* sources among the pages read so far, and the pages that gave none."""
     sources: list[EvidenceSource] = []
@@ -127,7 +132,7 @@ def _choose(
             skipped.append(result)
         elif len(sources) == wanted:
             skipped.append(_skip(reading.candidate, "Enough other pages had already been read"))
-        elif distinct and (reason := _repeats(result, sources)):
+        elif per_site and (reason := _repeats(result, sources, per_site)):
             skipped.append(_skip(reading.candidate, reason))
         else:
             sources.append(result)
@@ -145,21 +150,21 @@ def _leave_running(readings: list[_Reading]) -> list[SkippedSource]:
 
 
 async def gather(
-    candidates: list[Candidate], fetch: Fetch, wanted: int, *, distinct: bool = False
+    candidates: list[Candidate], fetch: Fetch, wanted: int, *, per_site: Optional[int] = None
 ) -> tuple[list[EvidenceSource], list[SkippedSource]]:
     """Read candidates in order until *wanted* of them gave evidence.
 
     A later page is opened only to replace one that failed, or to stand in for
     one that is slow. The first *wanted* to give evidence are taken, and they
-    keep the order of the candidates. With *distinct*, a page that was reached
-    before, or one more page of a site, is replaced too.
+    keep the order of the candidates. With *per_site*, a page that was reached
+    before, or one more page of a site than that, is replaced too.
     """
     waiting = list(candidates)
     readings: list[_Reading] = []
     clock = asyncio.get_running_loop().time
     try:
         while True:
-            sources, skipped = _choose(readings, wanted, distinct)
+            sources, skipped = _choose(readings, wanted, per_site)
             missing = wanted - len(sources)
             running = [reading for reading in readings if reading.running]
             on_time = [reading for reading in running if clock() < reading.slow_from]
