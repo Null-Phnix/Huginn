@@ -11,6 +11,7 @@
 - An engine that answers with a bot check or HTTP 429 is left alone for 5 minutes at once, and twice as long each time it happens again, up to one hour. It was 30 seconds, after two failures.
 - An engine is asked once in each turn. A failed page was asked for three times within two seconds before.
 - `/v1/research` waits for the same queue before it reads Bing.
+- **Brave is asked only by name.** It hides the addresses of its results on purpose, so it never gave one. The answer is now `links_hidden` in place of "no web results", and it does not count against the engine. Huginn does not follow the hidden links.
 
 ### Fixed
 - **A full browser is no fault of a site or an engine.** When every StarSearch session is taken, a page read or a search waits and tries again within its own time, also with `max_retries: 0`. It pauses no engine, opens no circuit and slows down no site. If the browser stays full the answer is `browser_busy` with `retry_after_seconds`.

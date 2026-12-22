@@ -217,7 +217,7 @@ class HuginnClient:
         """Search the web and scrape results.
 
         The engine is health-scored (latency + success) and selected by score;
-        with fallback_chain=True it tries bing/brave/duckduckgo in that score
+        with fallback_chain=True it tries bing/duckduckgo in that score
         order until one yields results.
         """
         payload: dict[str, Any] = {"query": query, "fallbackChain": fallback_chain}

@@ -9,6 +9,7 @@ import pytest
 from huginn import starsearch_scrape
 from huginn.models import ScrapeData
 from huginn.proxy import ProxyEndpoint, StaticProxyProvider
+from huginn.routers import search as search_router
 from huginn.searcher import (
     SearchEngineHealthRegistry,
     Searcher,
@@ -215,7 +216,7 @@ class TestSearchEngineHealth:
     def test_score_reorders_after_failure(self):
         health = SearchEngineHealthRegistry(failure_threshold=2, cooldown_seconds=30)
         ordered, opened = health.select()
-        assert ordered == ["duckduckgo", "bing", "brave"]
+        assert ordered == ["duckduckgo", "bing"]
         assert opened == []
 
         health.record_failure("duckduckgo", 2000, "timeout")
@@ -228,7 +229,8 @@ class TestSearchEngineHealth:
         health.record_failure("duckduckgo", 100, "timeout")
         health.record_failure("duckduckgo", 100, "timeout")
         ordered, opened = health.select()
-        assert ordered == ["bing", "brave"]
+        assert ordered == ["bing"]
+        assert health.select(requested="brave") == (["brave"], [])
         assert opened == ["duckduckgo"]
         assert health.snapshot()["duckduckgo"].status == "open"
 
@@ -340,7 +342,7 @@ async def test_search_proxy_failure_never_retries_direct(monkeypatch):
     )
 
     assert await searcher.search("prometheus", scrape_results=False) == []
-    assert [name for name, _ in calls] == ["duckduckgo", "bing", "brave"]
+    assert [name for name, _ in calls] == ["duckduckgo", "bing"]
     assert all(proxy == endpoint.as_browser_proxy() for _, proxy in calls)
     assert provider.status()["endpoints"][0]["healthy"] is False
 
@@ -604,21 +606,21 @@ async def test_engine_that_answers_another_question_is_passed_over(monkeypatch):
 
 @pytest.mark.parametrize(("good", "low"), [(1, True), (2, True), (3, False)])
 async def test_three_fitting_results_in_ten_are_enough(monkeypatch, good, low):
-    answers = {"duckduckgo": GOOD * good + JUNK[:1] * (10 - good), "bing": [], "brave": []}
+    answers = {"duckduckgo": GOOD * good + JUNK[:1] * (10 - good), "bing": []}
     searcher, _ = await _search(monkeypatch, answers)
     assert searcher.last_metadata.low_relevance is low
 
 
-@pytest.mark.parametrize("better", ["bing", "brave"])
+@pytest.mark.parametrize("better", ["bing", "duckduckgo"])
 async def test_best_of_the_poor_results_is_kept(monkeypatch, better):
-    answers = {"duckduckgo": JUNK, "bing": JUNK, "brave": JUNK, better: GOOD * 2 + JUNK}
+    answers = {"duckduckgo": JUNK, "bing": JUNK, better: GOOD * 2 + JUNK}
     searcher, results = await _search(monkeypatch, answers)
     assert results[0].metadata["engine"] == better
     assert searcher.last_metadata.low_relevance is True
 
 
 async def test_poor_results_are_marked_when_there_is_nothing_better(monkeypatch):
-    searcher, results = await _search(monkeypatch, {"duckduckgo": JUNK, "bing": JUNK, "brave": []})
+    searcher, results = await _search(monkeypatch, {"duckduckgo": JUNK, "bing": JUNK})
     assert results[0].metadata["engine"] == "duckduckgo"
     assert searcher.last_metadata.selected_engine == "duckduckgo"
     assert searcher.last_metadata.low_relevance is True
@@ -656,6 +658,25 @@ def test_broken_address_does_not_lose_the_other_results():
     card = '<div class="snippet" data-type="web"><a class="l1" href="{}"><div class="title">T</div></a></div>'
     html = card.format("https://[broken") + card.format("https://example.com/a")
     assert [r["link"] for r in starsearch_scrape._parse_brave_serp(html, 5)] == ["https://example.com/a"]
+
+
+async def test_brave_that_hides_every_link_says_so_and_keeps_its_health(monkeypatch):
+    card = '<div class="snippet" data-type="web"><a class="l1" href="/go/v1#x{}"><div class="title">T</div></a></div>'
+    asked = []
+
+    async def fetch(addr, url, **_):
+        asked.append(url)
+        return card.format(1) + card.format(2), None, {}
+
+    health = SearchEngineHealthRegistry(failure_threshold=1)
+    monkeypatch.setenv("HUGINN_STARSEARCH_TCP", "127.0.0.1:1")
+    monkeypatch.setattr(starsearch_scrape, "_fetch_page", fetch)
+    searcher = Searcher(browser=None, health_registry=health)
+    assert await searcher.search(QUESTION, engine="brave") == []
+    answer = search_router._nothing_found(searcher.last_metadata)
+    assert (answer.success, answer.error_code, answer.error[:12]) == (False, "links_hidden", "Links hidden")
+    assert len(asked) == 1  # No hidden link is followed.
+    assert health.snapshot()["brave"].status == "untried"
 
 
 def test_brave_result_hidden_behind_its_redirect_is_dropped():

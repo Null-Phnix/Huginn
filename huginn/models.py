@@ -555,7 +555,7 @@ class SearchOptions(BaseModel):
     engine: Literal["auto", "bing", "brave", "duckduckgo"] = Field(
         "auto",
         description=(
-            "StarSearch-rendered engine. 'auto' selects by live health score; "
+            "StarSearch-rendered engine. 'auto' selects bing or duckduckgo by live health score; "
             "an explicit engine fails closed without silently changing destinations."
         ),
     )

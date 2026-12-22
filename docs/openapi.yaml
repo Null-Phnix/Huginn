@@ -4782,8 +4782,9 @@ components:
           - brave
           - duckduckgo
           title: Engine
-          description: StarSearch-rendered engine. 'auto' selects by live health score;
-            an explicit engine fails closed without silently changing destinations.
+          description: StarSearch-rendered engine. 'auto' selects bing or duckduckgo
+            by live health score; an explicit engine fails closed without silently
+            changing destinations.
           default: auto
       type: object
       title: SearchOptions

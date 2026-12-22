@@ -94,6 +94,10 @@ def _nothing_found(metadata: SearchMetadata) -> SearchResponse:
             retry_after_seconds=min((a.error.retry_after_seconds or 1) for a in failures),
             metadata=metadata,
         )
+    if failures and failures[0].error.code == "links_hidden":
+        return SearchResponse(
+            success=False, error=failures[0].error.message, error_code="links_hidden", metadata=metadata
+        )
     return SearchResponse(
         success=False,
         error="No StarSearch-rendered search engine returned results",

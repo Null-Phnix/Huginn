@@ -1,6 +1,6 @@
 """Huginn Searcher — resilient keyless search through StarSearch.
 
-Production search renders independent Bing, Brave, and DuckDuckGo search
+Production search renders independent Bing and DuckDuckGo search
 pages in the shared StarSearch browser runtime. A process-local health
 registry scores latency and success, opens bounded circuits after repeated
 failures, and makes every engine selection/failure visible in the API
@@ -41,6 +41,8 @@ from .web_address import own_words
 logger = logging.getLogger(__name__)
 
 STARSEARCH_ENGINE_NAMES = ("bing", "brave", "duckduckgo")
+# Brave hides the addresses of its results, so it is asked only by name.
+_AUTOMATIC_ENGINES = ("bing", "duckduckgo")
 # What an engine answers when it wants fewer requests.
 _REFUSALS = frozenset({"captcha_detected", "rate_limited"})
 _LONGEST_PAUSE = 3600.0
@@ -82,8 +84,7 @@ class SearchEngineHealthRegistry:
         self.cooldown_seconds = cooldown_seconds
         self.block_pause_seconds = block_pause_seconds
         # DuckDuckGo starts first. On 2026-12-16 it answered whole questions
-        # while Bing matched one word of them and Brave hid its links. Measured
-        # health takes over from here.
+        # while Bing matched one word of them. Measured health takes over from here.
         self._states = {
             "bing": _EngineState(success_ema=0.88, latency_ema_ms=1900.0),
             "brave": _EngineState(success_ema=0.88, latency_ema_ms=1900.0),
@@ -111,7 +112,7 @@ class SearchEngineHealthRegistry:
         missing = shortfalls or {}
         now = time.monotonic()
         with self._lock:
-            names = [requested] if requested != "auto" else list(STARSEARCH_ENGINE_NAMES)
+            names = [requested] if requested != "auto" else list(_AUTOMATIC_ENGINES)
             eligible = [name for name in names if self._states[name].circuit_open_until <= now]
             opened = [name for name in names if self._states[name].circuit_open_until > now]
             eligible.sort(key=lambda name: (missing.get(name, 0), -self._score(self._states[name])))
@@ -382,7 +383,8 @@ class Searcher:
             country: Two-letter code of the country whose results come first
             language: Language code, used together with a country
                 (``last_metadata`` names the filters the engine cannot keep to)
-            engine: ``auto``, ``bing``, ``brave``, or ``duckduckgo``
+            engine: ``auto`` for Bing and DuckDuckGo, or the name of one engine:
+                ``bing``, ``brave`` or ``duckduckgo``
             scrape_results: Whether to scrape result URLs (disable for fast search-only)
 
         Raises SearchBusyError when nothing was found and an engine had no turn
@@ -523,6 +525,10 @@ class Searcher:
             fits = fitting_share(request.query, results) >= _FITTING_SHARE
         except BrowserBusyError as full:
             raise _NoBrowserError(full) from full
+        except starsearch_scrape.LinksHiddenError as hidden:
+            # The engine works as it means to, so its health stays as it is.
+            error = SearchEngineError(code="links_hidden", message=own_words(hidden), retryable=False)
+            raise _FailedAttemptError(error, latency_ms=_since(started)) from hidden
         except Exception as exc:
             self._report_proxy_failure(exc)
             logger.warning("StarSearch->%s search failed: %s", engine, text_of(exc))

@@ -70,7 +70,7 @@ Blackreach handles "go find me state space model papers from 2024." Huginn handl
 - The production image does not install Playwright Chromium; StarSearch is the sole browser runtime. A compatibility image must be built explicitly with `HUGINN_INSTALL_PLAYWRIGHT_BROWSER=1` and still requires `HUGINN_ALLOW_PLAYWRIGHT_FALLBACK=true` at runtime.
 - Structured LLM extraction still needs a configured local or hosted model. Search, scrape, crawl, screenshots, and browser commands do not need an LLM key.
 - Every StarSearch browser session is forced through a private loopback gateway that resolves, validates, and connects to the exact destination address. Redirects and subresources remain revalidated. This is application/process-level enforcement, not a kernel namespace or cgroup policy against arbitrary future raw-socket browser features.
-- Keyless search renders both Bing and Brave Search through StarSearch. Health scoring and a bounded circuit breaker choose between them; this improves engine resilience but does not create independent network egress because both still use one configured provider lease across SERP fallback and optional result scraping. Exhausted configured inventory fails closed before search.
+- Keyless search renders Bing and DuckDuckGo through StarSearch. Brave is asked only by name (`engine: "brave"`): it hides the addresses of its results on purpose, Huginn does not follow the hidden links, and the answer is `links_hidden`. Health scoring and a bounded circuit breaker choose between them; this improves engine resilience but does not create independent network egress because both still use one configured provider lease across SERP fallback and optional result scraping. Exhausted configured inventory fails closed before search.
 
 ## Near-Term Direction
 
@@ -236,7 +236,7 @@ huginn config                   # Show current config
 | `/health`, `/health/ready` | GET | Liveness/readiness and StarSearch capacity |
 | `/health/detailed`, `/v1/metrics` | GET | Authenticated egress, pool, and operation detail |
 | `/v1/search` | POST | Browser-rendered keyless search. `search_options` takes `country`, `language` and `tbs` (a time range). An engine that can keep to them goes first, and `metadata.ignored_filters` names each one the results do not keep to. When an automatic search finds nothing, look in `metadata.attempts` instead. All callers share one queue: an engine gets one search at a time, with a pause after each. The same search within some minutes is answered from memory (`metadata.cached`). When no engine has a turn in time the answer is `search_busy` with `retry_after_seconds`, never an empty list. `metadata.fit` of a result says whether it fits the question (`full`, `partial` or `none`), and the page of a result with `none` is not read. `browser_busy` means that every session of the local browser stayed taken |
-| `/v1/search/engines` | GET | Live Bing/Brave health scores and circuit state |
+| `/v1/search/engines` | GET | Live health scores and circuit state of each search engine |
 | `/v1/scrape` | POST | Scrape one URL with formats/actions/screenshot. `max_chars` and `start_char` read a long page in parts, and `page_version` from the last part makes sure the page is still the same; `query` returns only the passages that fit a question. PDFs are read as text. When Stack Exchange, PubMed or PMC refuses the browser, markdown comes from the site's own free API and `metadata.official_source` names it. A request with a proxy, cookies, headers, actions, element selectors or change tracking gets the refusal |
 | `/v1/crawl` | POST | Start a durable crawl job |
 | `/v1/crawl/{id}` | GET/DELETE | Poll or delete a crawl job |
@@ -260,7 +260,7 @@ huginn config                   # Show current config
 | `/v1/sweep` | POST | Native crawl route with SSE/NDJSON support |
 | `/v1/flock` | POST | Native batch operation |
 | `/v1/distill` | POST | Structured LLM extraction with templates |
-| `/v1/seek` | POST | Health-selected Bing/Brave search through StarSearch |
+| `/v1/seek` | POST | Health-selected Bing or DuckDuckGo search through StarSearch |
 | `/v1/chart`, `/v1/graph` | POST | Site map and BFS graph |
 | `/v1/research` | POST | Deep multi-hop research with memory |
 

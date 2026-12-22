@@ -98,6 +98,10 @@ class SearchBlockedError(RuntimeError):
     """A search engine refused: a bot check, or too many requests. It is not asked again."""
 
 
+class LinksHiddenError(HuginnRuntimeError):
+    """A search engine showed results without the addresses of their pages."""
+
+
 def _http_status(value: Any) -> Optional[int]:
     """Check a reported HTTP status. None means the browser did not know it.
 
@@ -1012,10 +1016,13 @@ def _parse_brave_serp(html: str, limit: int) -> List[Dict[str, str]]:
     Brave changes generated Svelte class suffixes frequently, so the parser
     deliberately anchors on the stable ``data-type=web`` result boundary and
     semantic title/content classes instead of build-specific class names.
+
+    Raises LinksHiddenError when there are results and each one hides its page.
     """
     soup = BeautifulSoup(html, "html.parser")
     out: List[Dict[str, str]] = []
     seen: set[str] = set()
+    hidden = 0
     for card in soup.select("div.snippet[data-type='web']"):
         anchor = card.select_one("a[href].l1") or card.select_one("a[href]")
         if not anchor:
@@ -1024,9 +1031,12 @@ def _parse_brave_serp(html: str, limit: int) -> List[Dict[str, str]]:
             anchor.get("href", ""),
             base_url="https://search.brave.com/search",
         )
-        # Brave may hide the destination behind its own /go/ redirect. That is
-        # no address a caller can use or cite.
-        if not link or link in seen or urllib.parse.urlsplit(link).hostname == "search.brave.com":
+        if not link or link in seen:
+            continue
+        # Brave hides the page behind a redirect of its own on purpose. It is no
+        # address a caller can use or cite, and Huginn does not follow it.
+        if urllib.parse.urlsplit(link).hostname == "search.brave.com":
+            hidden += 1
             continue
         seen.add(link)
         title_el = card.select_one(".search-snippet-title") or card.select_one(".title")
@@ -1045,6 +1055,8 @@ def _parse_brave_serp(html: str, limit: int) -> List[Dict[str, str]]:
         )
         if len(out) >= limit:
             break
+    if hidden and not out:
+        raise LinksHiddenError("Links hidden: brave shows results without the addresses of their pages")
     return out
 
 
