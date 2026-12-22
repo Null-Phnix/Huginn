@@ -365,6 +365,14 @@ async def test_selector_that_is_not_valid_is_refused_before_the_visit(service, o
     assert (await service(url=PAGE, include_tags=["p"]))["data"]["markdown"] == "Still read"
 
 
+async def test_invalid_selector_is_not_tried_in_a_second_browser(service):
+    get_state().browser.allow_playwright_fallback = True
+    service.html = starsearch_scrape.InvalidSelectorError("wait_for")
+    answer = await service(url=PAGE, wait_for="div[[")
+    assert answer["error_code"] == "bad_request"
+    assert service.visits == [PAGE]
+
+
 async def test_command_comes_with_the_text_that_introduces_it(service):
     near = "To remove a branch from a remote repository on the command line, the branch must be merged in the remote repository."
     service.html = (

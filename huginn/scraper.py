@@ -758,6 +758,8 @@ class Scraper:
                     raise
                 empty_status = empty.status if (empty.status or 0) >= 400 else None
                 logger.warning(f"{text_of(empty)}, falling back to Playwright")
+            except InvalidSelectorError:
+                raise  # It is as wrong in another browser.
             except FileDownloadError as download:
                 # Playwright would be offered the same file, so no other browser
                 # is tried. A direct download that failed before is named too.
