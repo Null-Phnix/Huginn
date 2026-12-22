@@ -1,116 +1,60 @@
-# Contributing to Blackreach
+# Contributing to Huginn
 
-Thank you for your interest in contributing to Blackreach! This document explains how to get started, how to run the tests, and how to submit changes.
+## Set up
 
----
-
-## Setting Up the Development Environment
-
-1. **Clone the repository**
-
-   ```bash
-   git clone https://github.com/phnix/blackreach
-   cd blackreach
-   ```
-
-2. **Install in editable mode with dev dependencies**
-
-   ```bash
-   pip install -e ".[dev]"
-   ```
-
-3. **Install the Playwright browser**
-
-   ```bash
-   playwright install chromium
-   ```
-
-4. **Verify the installation**
-
-   ```bash
-   blackreach --version
-   pytest tests/ -q --tb=short -x --ignore=tests/test_integration.py --ignore=tests/test_agent_e2e.py
-   ```
-
----
-
-## Running Tests
-
-Run the full unit test suite:
+You need Python 3.11.5 or newer and [uv](https://docs.astral.sh/uv/).
 
 ```bash
-pytest tests/ -q --tb=short
+git clone https://github.com/Null-Phnix/Huginn.git
+cd Huginn
+uv sync --locked --extra dev
+uv run playwright install chromium
+uv run huginn --version
 ```
 
-Run with coverage:
+StarSearch, the browser daemon, is not public yet. The tests do not need it:
+they use a fake one.
+
+## Run the checks
+
+These are the checks CI runs, on Python 3.11 and 3.13:
 
 ```bash
-pytest tests/ --cov=blackreach --cov-report=term-missing -q
+uv run ruff check .
+uv run pytest --timeout=30 -x -q --tb=short --ignore=tests/test_integration.py
+uv run python scripts/generate_openapi.py
+git diff --exit-code -- docs/openapi.json docs/openapi.yaml
 ```
 
-Skip slow integration tests (which require a live browser):
+Run `pytest` without a path. It then takes both `tests/` and `huginn/tests/`.
+Tests marked `network` are left out. Run them with `uv run pytest -m network`.
 
-```bash
-pytest tests/ -q --ignore=tests/test_integration.py \
-    --ignore=tests/test_agent_e2e.py \
-    --ignore=tests/test_integration_browser.py \
-    --ignore=tests/test_integration_agent.py
-```
+One file: `uv run pytest tests/test_browser.py -v`
 
-Run a single test file:
+When you change an endpoint or a model, commit the two generated OpenAPI files
+too.
 
-```bash
-pytest tests/test_browser.py -v
-```
+## Change a dependency
 
----
+Edit `pyproject.toml`, then run `uv lock` and commit `uv.lock`. CI and the
+Docker image refuse a lock file that does not fit.
 
-## Code Style
+## Open a pull request
 
-Blackreach uses **black** for formatting and **ruff** for linting.
+1. Fork the repository and make a branch from `main`.
+2. Add or change tests for the code you touch.
+3. Run the checks above.
+4. Open the pull request against `main` and fill in the template.
 
-Format code:
+Keep one concern to one pull request.
 
-```bash
-black blackreach/ tests/
-```
+## Report a bug
 
-Lint code:
+Look through the [issues](https://github.com/Null-Phnix/Huginn/issues) first.
+Then use the bug report template. Take keys, tokens and private addresses out of
+what you paste.
 
-```bash
-ruff check blackreach/ tests/
-```
+## Code of conduct
 
-Both tools are included in the `[dev]` extras and are checked in CI. Please run them before submitting a PR.
-
----
-
-## Submitting a Pull Request
-
-1. Fork the repository and create a branch from `main`.
-2. Make your changes. Write or update tests for any code you add or modify.
-3. Ensure all tests pass: `pytest tests/ -q --tb=short`.
-4. Ensure code is formatted: `black blackreach/ tests/` and `ruff check blackreach/`.
-5. Open a pull request against `main` and fill out the PR template.
-
-Keep pull requests focused on a single concern. If you have multiple unrelated improvements, open separate PRs.
-
----
-
-## Reporting Bugs
-
-Please use the [GitHub Issues](https://github.com/phnix/blackreach/issues) tracker. Before opening a new issue, search to see if it has already been reported.
-
-When filing a bug report, use the **Bug Report** issue template and include:
-
-- A clear description of what went wrong
-- Steps to reproduce
-- Expected vs actual behavior
-- Your OS, Python version, and LLM provider
-- Any relevant log output (use `blackreach run --verbose` to capture logs)
-
----
-
-## Code of Conduct
-
-This project follows the [Contributor Covenant Code of Conduct](https://www.contributor-covenant.org/version/2/1/code_of_conduct/). By participating, you agree to uphold this standard. Please report unacceptable behavior to the project maintainers via GitHub Issues.
+This project follows the [Contributor Covenant](https://www.contributor-covenant.org/version/2/1/code_of_conduct/).
+Report unacceptable behaviour to the maintainers through GitHub issues.
