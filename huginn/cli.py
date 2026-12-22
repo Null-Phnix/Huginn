@@ -40,6 +40,11 @@ console = Console()
 err_console = Console(stderr=True)
 
 
+def _note(text, style: str = "red"):
+    """A line on standard error, as it is: an address can hold square brackets."""
+    err_console.print(str(text), style=style, markup=False, highlight=False, soft_wrap=True)
+
+
 def _banner():
     v = __version__
     return f"""[bold bright_cyan]
@@ -61,18 +66,25 @@ def _serialize(data, fmt: str) -> str:
     if fmt == "yaml":
         return yaml.dump(data, default_flow_style=False, allow_unicode=True, sort_keys=False)
     if fmt == "csv":
-        if not (isinstance(data, list) and data and isinstance(data[0], dict)):
-            raise click.BadParameter("CSV requires a list of flat dicts")
+        rows = _rows(data)
         buf = StringIO()
-        w = csv.DictWriter(buf, fieldnames=data[0].keys())
+        w = csv.DictWriter(buf, fieldnames=list(dict.fromkeys(name for row in rows for name in row)))
         w.writeheader()
-        w.writerows(data)
+        w.writerows(rows)
         return buf.getvalue()
     if fmt == "markdown":
         return _to_markdown(data)
     if fmt == "raw":
         return str(data)
     return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+
+
+def _rows(data) -> list:
+    """What a table is made of: the records in the data, or else the data as one row."""
+    if isinstance(data, dict):
+        lists = [v for v in data.values() if isinstance(v, list) and v and isinstance(v[0], dict)]
+        data = lists[0] if lists else [data]
+    return [row if isinstance(row, dict) else {"value": row} for row in data]
 
 
 def _write_output(data, path: str, fmt: str):
@@ -83,7 +95,7 @@ def _write_output(data, path: str, fmt: str):
 def _write_text(text: str, path: str, fmt: str):
     if path and path != "-":
         Path(path).write_text(text, encoding="utf-8")
-        console.print(f"[green]Wrote {Path(path).resolve()}[/green]")
+        err_console.print(f"[green]Wrote {Path(path).resolve()}[/green]")
     elif not sys.stdout.isatty():
         # Piped or captured: plain text, no Rich wrapping or markup.
         sys.stdout.write(text)
@@ -129,13 +141,14 @@ def _run_async(coro):
     try:
         return asyncio.run(coro)
     except KeyboardInterrupt:
-        console.print("\n[bold yellow]Interrupted.[/bold yellow]")
-        return None
+        err_console.print("\n[bold yellow]Interrupted.[/bold yellow]")
+        return 130
 
 
-async def _get_browser(headless: bool = True, stealth: bool = True):
+async def _get_browser():
     from .browser import BrowserManager
-    browser = BrowserManager(headless=headless, stealth=stealth)
+    from .config import load_config
+    browser = BrowserManager(config=load_config().browser)
     await browser.start()
     return browser
 
@@ -145,6 +158,51 @@ async def _stop_browser(browser):
         await browser.stop()
     except Exception:
         pass
+
+
+async def _run_and_write(label: str, work, out: str, outfmt: str) -> int:
+    """Write what *work* returns and give the exit code. Notes go to standard error.
+
+    *work* gets a started browser. A result that says it is no success is written too, and ends with 1.
+    """
+    from .web_address import own_words
+    browser = None
+    try:
+        with Progress(SpinnerColumn(), TextColumn(f"[bold cyan]{label}..."), console=err_console, transient=True) as p:
+            p.add_task(label)
+            browser = await _get_browser()
+            data = await work(browser)
+        _write_output(data, out, outfmt)
+        if isinstance(data, dict) and data.get("success") is False:
+            reason = data.get("error") or "; ".join(data.get("validation_errors", [])) or "nothing was found"
+            _note(f"Error: {reason}")
+            return 1
+        return 0
+    except click.ClickException:
+        raise
+    except Exception as exc:
+        _note(f"Error: {own_words(exc)}")
+        return 1
+    finally:
+        if browser:
+            await _stop_browser(browser)
+
+
+def _template(name):
+    """The template of that name, or None without a name. An unknown one is a usage error."""
+    from .templates import get_template, list_templates
+    if not name:
+        return None
+    if name not in list_templates():
+        raise click.BadParameter(f"unknown template. Known are {', '.join(list_templates())}", param_hint="'-t'")
+    return get_template(name)
+
+
+def _extractor(browser):
+    from .config import load_config
+    from .extractor import Extractor
+    chosen = load_config().extract
+    return Extractor(browser, llm_provider=chosen.llm_provider, llm_model=chosen.llm_model)
 
 
 # ─── Interactive Mode ────────────────────────────────────────────────────
@@ -162,6 +220,7 @@ def _menu():
         ("[b]", "batch",      "Batch process URLs from file"),
         ("[r]", "search",     "Seek the web"),
         ("[m]", "map",        "Map site URLs"),
+        ("[g]", "graph",      "Map a site as pages and links"),
         ("[d]", "research",   "Deep research"),
         ("[v]", "serve",      "Start API server"),
         ("[t]", "templates",  "List extract templates"),
@@ -284,10 +343,8 @@ async def _i_screenshot():
     url = Prompt.ask("[bold]URL to screenshot[/bold]", console=console)
     if not url.strip():
         console.print("[red]URL required.[/red]"); return
-    full_page = Prompt.ask("Full page or viewport", choices=["full", "viewport"],
-                             default="full", console=console) == "full"
     out = Prompt.ask("Output file (empty for auto-named .png)", default="", console=console)
-    await _do_screenshot(url, out, full_page)
+    await _do_screenshot(url, out)
 
 
 async def _i_extract():
@@ -295,41 +352,19 @@ async def _i_extract():
     if not url.strip():
         console.print("[red]URL required.[/red]"); return
     tpl_name = Prompt.ask("Template (empty for none)", default="", console=console)
-    tpl = None
-    if tpl_name.strip():
-        from .templates import get_template
-        try:
-            tpl = get_template(tpl_name.strip())
-            console.print(f"[green]Using template: {tpl_name.strip()}[/green]")
-        except KeyError as e:
-            console.print(f"[red]{e}[/red]"); return
+    try:
+        tpl = _template(tpl_name.strip())
+    except click.BadParameter as e:
+        console.print(f"[red]{e.message}[/red]"); return
     out = Prompt.ask("Output file (empty for stdout)", default="", console=console)
     await _do_extract([url], tpl, out)
 
 
-async def _do_extract(urls, tpl, out: str):
-    from .extractor import Extractor
-    from .templates import ExtractTemplate
-    browser = None
-    try:
-        with Progress(SpinnerColumn(), TextColumn("[bold cyan]Extracting..."),
-                      console=console) as p:
-            p.add_task("extract")
-            browser = await _get_browser()
-            ext = Extractor(browser, max_retries=3, mental_model=True)
-            t = tpl if isinstance(tpl, ExtractTemplate) else None
-            result = await ext.extract(urls=urls, template=t, include_raw=True)
-        result = json.dumps(result, indent=2, ensure_ascii=False)
-        if out.strip():
-            Path(out).write_text(result, encoding="utf-8")
-            console.print(f"[green]Wrote {out}[/green]")
-        else:
-            console.print(Syntax(result, "json", theme="monokai"))
-    except Exception as e:
-        console.print(f"[red]Error: {e}[/red]")
-    finally:
-        if browser:
-            await _stop_browser(browser)
+async def _do_extract(urls, tpl, out: str, outfmt: str = "json"):
+    async def extract(browser):
+        return await _extractor(browser).extract(urls=urls, template=tpl)
+
+    return await _run_and_write("Extracting", extract, out, outfmt)
 
 
 async def _i_crawl():
@@ -342,39 +377,26 @@ async def _i_crawl():
     await _do_crawl(url, depth, limit, out)
 
 
-async def _do_crawl(url, depth, limit, out):
+async def _do_crawl(url, depth, limit, out, outfmt: str = "json"):
     from .crawler import Crawler
     from .models import OutputFormat
-    browser = None
-    try:
-        browser = await _get_browser()
-        crawler = Crawler(browser=browser, max_depth=depth, max_pages=limit)
-        with Progress(SpinnerColumn(), TextColumn("[bold cyan]Crawling..."),
-                      console=console) as p:
-            p.add_task("crawl")
-            result = await crawler.crawl(start_url=url,
-                scrape_formats=[OutputFormat.MARKDOWN], on_progress=lambda c, t: None)
-        data = {
-            "pages": [{"url": pg.metadata.get("url","") if pg.metadata else "",
-                       "markdown": pg.markdown} for pg in result.pages if pg.markdown],
-            "stats": {
-                "crawled": result.completed,
-                "discovered": result.total_discovered,
-                "errors": len(result.errors),
-                "elapsed": round(result.elapsed, 1),
-            },
+
+    async def crawl(browser):
+        found = await Crawler(browser=browser, max_depth=depth, max_pages=limit).crawl(
+            start_url=url, scrape_formats=[OutputFormat.MARKDOWN]
+        )
+        return {
+            "success": bool(found.pages),
+            "pages": [{"url": (page.metadata or {}).get("url", ""),
+                       "title": (page.metadata or {}).get("title", ""),
+                       "markdown": page.markdown} for page in found.pages],
+            "stats": {"crawled": found.completed, "discovered": found.total_discovered,
+                      "elapsed": round(found.elapsed, 1)},
+            "errors": found.errors,
+            **({} if found.pages else {"error": "; ".join(found.errors[:3]) or "no page was read"}),
         }
-        result = json.dumps(data, indent=2, ensure_ascii=False)
-        if out.strip():
-            Path(out).write_text(result, encoding="utf-8")
-            console.print(f"[green]Wrote {out}[/green]")
-        else:
-            console.print(Syntax(result, "json", theme="monokai"))
-    except Exception as e:
-        console.print(f"[red]Error: {e}[/red]")
-    finally:
-        if browser:
-            await _stop_browser(browser)
+
+    return await _run_and_write("Crawling", crawl, out, outfmt)
 
 
 async def _i_search():
@@ -386,41 +408,24 @@ async def _i_search():
     await _do_search(q, limit, out)
 
 
-async def _do_search(q, limit, out):
-    from .config import HuginnConfig
-    from .models import OutputFormat
+async def _do_search(q, limit, out, outfmt: str = "json"):
+    from .config import load_config
     from .searcher import Searcher, configure_search
-    configure_search(HuginnConfig().search)
-    browser = None
-    try:
-        with Progress(SpinnerColumn(), TextColumn("[bold cyan]Searching..."),
-                      console=console) as p:
-            p.add_task("search")
-            browser = await _get_browser()
-            searcher = Searcher(browser)
-            results = await searcher.search(query=q, limit=limit,
-                scrape_formats=[OutputFormat.MARKDOWN])
-        data = []
-        for item in results:
-            entry = {}
-            if item.metadata:
-                entry.update({"title": item.metadata.get("title",""),
-                              "url": item.metadata.get("url",""),
-                              "snippet": item.metadata.get("snippet","")})
-            if item.markdown:
-                entry["content"] = item.markdown[:5000]
-            data.append(entry)
-        result = json.dumps(data, indent=2, ensure_ascii=False)
-        if out.strip():
-            Path(out).write_text(result, encoding="utf-8")
-            console.print(f"[green]Wrote {out}[/green]")
-        else:
-            console.print(Syntax(result, "json", theme="monokai"))
-    except Exception as e:
-        console.print(f"[red]Error: {e}[/red]")
-    finally:
-        if browser:
-            await _stop_browser(browser)
+
+    async def search(browser):
+        configure_search(load_config().search)
+        searcher = Searcher(browser)
+        items = await searcher.search(query=q, limit=limit)
+        if not items:
+            tried = "; ".join(
+                f"{attempt.engine}: {attempt.error.message if attempt.error else attempt.status}"
+                for attempt in searcher.last_metadata.attempts
+            )
+            raise HuginnRuntimeError(f"No search engine gave a result. {tried}")
+        return [{**{name: (item.metadata or {}).get(name, "") for name in ("title", "url", "snippet")},
+                 "content": (item.markdown or "")[:5000]} for item in items]
+
+    return await _run_and_write("Searching", search, out, outfmt)
 
 
 async def _i_map():
@@ -444,52 +449,29 @@ async def _i_graph():
     await _do_graph(url, limit, depth, include_subdomains, out, "json")
 
 
-async def _do_map(url, search, limit, out):
+async def _do_map(url, search, limit, out, outfmt: str = "json"):
     from .mapper import Mapper
-    browser = None
-    try:
-        with Progress(SpinnerColumn(), TextColumn("[bold cyan]Mapping..."),
-                      console=console) as p:
-            p.add_task("map")
-            browser = await _get_browser()
-            mapper = Mapper(browser)
-            links = await mapper.map_site(url=url, search=search, limit=limit)
-        data = {"links": links, "count": len(links)}
-        result = json.dumps(data, indent=2, ensure_ascii=False)
-        if out.strip():
-            Path(out).write_text(result, encoding="utf-8")
-            console.print(f"[green]Wrote {out} ({len(links)} URLs)[/green]")
-        else:
-            console.print(Syntax(result, "json", theme="monokai"))
-    except Exception as e:
-        console.print(f"[red]Error: {e}[/red]")
-    finally:
-        if browser:
-            await _stop_browser(browser)
+
+    async def map_site(browser):
+        mapper = Mapper(browser)
+        links = await mapper.map_site(url=url, search=search, limit=limit)
+        for warning in mapper.warnings:
+            _note(warning, "yellow")
+        return [{"url": link} for link in links] if outfmt == "csv" else {"links": links, "count": len(links)}
+
+    return await _run_and_write("Mapping", map_site, out, outfmt)
 
 
-async def _do_graph(url, limit, max_depth, include_subdomains, out, output_format):
-    """Run a graph crawl and print/serialize results."""
+async def _do_graph(url, limit, max_depth, include_subdomains, out, outfmt):
     from .mapper import Mapper
-    browser = None
-    try:
-        with Progress(SpinnerColumn(), TextColumn("[bold cyan]Graph mapping..."),
-                      console=console) as p:
-            p.add_task("graph")
-            browser = await _get_browser()
-            mapper = Mapper(browser)
-            graph = await mapper.map_site_graph(
-                start_url=url,
-                include_subdomains=include_subdomains,
-                limit=limit,
-                max_depth=max_depth,
-            )
-        _write_output(graph.model_dump(mode="json"), out, output_format)
-    except Exception as e:
-        console.print(f"[red]Error: {e}[/red]")
-    finally:
-        if browser:
-            await _stop_browser(browser)
+
+    async def graph(browser):
+        found = await Mapper(browser).map_site_graph(
+            start_url=url, include_subdomains=include_subdomains, limit=limit, max_depth=max_depth
+        )
+        return found.model_dump(mode="json")
+
+    return await _run_and_write("Graph mapping", graph, out, outfmt)
 
 
 async def _i_research():
@@ -502,157 +484,151 @@ async def _i_research():
     await _do_research(q, depth, max_src, out)
 
 
-async def _do_research(q, depth, max_src, out: str, output_format: str = "json"):
+async def _do_research(q, depth, max_src, out: str, outfmt: str = "json"):
+    from .config import load_config
     from .memory import ResearchMemory
     from .researcher import DeepResearcher
-    browser = None
-    try:
-        browser = await _get_browser()
-        researcher = DeepResearcher(browser=browser, llm_provider="openai")
-        with Progress(SpinnerColumn(), TextColumn("[bold cyan]Researching..."),
-                      console=console) as p:
-            p.add_task("research")
-            report = await researcher.research(query=q, depth=depth,
-                max_sources=max_src, target_length="standard")
-        result = report.to_dict()
-        _write_output(result, out, output_format)
-        memory = ResearchMemory()
-        if memory.available:
-            await memory.add_report(report)
-            console.print("[dim]Persisted to research memory.[/dim]")
-    except Exception as e:
-        console.print(f"[red]Error: {e}[/red]")
-    finally:
-        if browser:
-            await _stop_browser(browser)
+    from .searcher import configure_search
+
+    async def research(browser):
+        cfg = load_config()
+        configure_search(cfg.search)
+        researcher = DeepResearcher(browser, llm_provider=cfg.extract.llm_provider, llm_model=cfg.extract.llm_model,
+                                    memory=ResearchMemory(cfg.data_dir))
+        report = await researcher.research(query=q, depth=depth, max_sources=max_src)
+        for warning in report.warnings:
+            _note(warning, "yellow")
+        return report.report if outfmt == "markdown" else report.to_dict()
+
+    return await _run_and_write("Researching", research, out, outfmt)
 
 
-
-
-async def _do_batch(source: str, operation: str, tpl_name, out: str, output_format: str, concurrency: int):
-    """Batch process URLs from file/stdin."""
+async def _do_batch(source: str, operation: str, tpl_name, out: str, outfmt: str, concurrency: int):
+    """Run one operation on each URL of a file or stdin. Ends with 1 when any of them failed."""
+    from .mapper import Mapper
+    from .models import OutputFormat
+    from .scraper import Scraper
+    from .utils import require_page
+    from .web_address import own_words
+    template = _template(tpl_name)
     urls = _load_urls(source)
     if not urls:
-        console.print("[red]No URLs found.[/red]"); return
-    console.print(f"[dim]Loaded {len(urls)} URLs[/dim]")
-    tpl = None
-    if tpl_name:
-        from .templates import get_template
-        tpl = get_template(tpl_name)
-    browser = None
-    try:
-        browser = await _get_browser()
-        all_results = []
-        with Progress(SpinnerColumn(), TextColumn("[bold cyan]{task.description}"),
-                      console=console) as p:
-            task = p.add_task(f"Batch {operation}...", total=len(urls))
-            for i, url in enumerate(urls):
-                p.update(task, description=f"{operation}: {url[:60]}")
+        _note("No URLs found.")
+        return 1
+    failed = []
+
+    async def batch(browser):
+        async def one(url: str) -> dict:
+            if operation == "extract":
+                data = await _extractor(browser).extract(urls=[url], template=template)
+                if not data["success"]:
+                    raise HuginnRuntimeError(data.get("error") or "; ".join(data.get("validation_errors", [])))
+                return {"data": data}
+            if operation == "map":
+                return {"links": await Mapper(browser).map_site(url=url, limit=500)}
+            page = await Scraper(browser).scrape(url=url, formats=[OutputFormat.MARKDOWN])
+            require_page(page)  # Some failures come back as a result, not as an exception.
+            return {"title": (page.metadata or {}).get("title", ""), "markdown": page.markdown or ""}
+
+        async def entry(url: str) -> dict:
+            async with places:
                 try:
-                    if operation == "scrape":
-                        from .models import OutputFormat
-                        from .scraper import Scraper
-                        from .utils import scrape_failure
-                        scraper = Scraper(browser)
-                        data = await scraper.scrape(url=url, formats=[OutputFormat.MARKDOWN])
-                        # Some failures come back as a result, not as an exception.
-                        failure = scrape_failure(data)
-                        if failure:
-                            raise HuginnRuntimeError(failure[1])
-                        all_results.append({"url": url, "status": "ok",
-                                            "title": data.metadata.get("title","") if data.metadata else "",
-                                            "markdown": (data.markdown or "")[:2000]})
-                    elif operation == "extract":
-                        from .extractor import Extractor
-                        ext = Extractor(browser, max_retries=2, mental_model=False)
-                        t = tpl if tpl else None
-                        result = await ext.extract(urls=[url], template=t, include_raw=False)
-                        all_results.append({"url": url, "status": "ok", "data": result})
-                    elif operation == "map":
-                        from .mapper import Mapper
-                        mapper = Mapper(browser)
-                        links = await mapper.map_site(url=url, limit=500)
-                        all_results.append({"url": url, "status": "ok", "links": links})
-                except Exception as e:
-                    all_results.append({"url": url, "status": "error", "error": str(e)})
-                p.update(task, advance=1)
-        _write_output(all_results, out, output_format)
-    except Exception as e:
-        console.print(f"[red]Batch error: {e}[/red]")
-    finally:
-        if browser:
-            await _stop_browser(browser)
+                    return {"url": url, "status": "ok", **await one(url)}
+                except Exception as exc:
+                    failed.append(url)
+                    return {"url": url, "status": "error", "error": own_words(exc)}
+
+        places = asyncio.Semaphore(concurrency)
+        return list(await asyncio.gather(*map(entry, urls)))
+
+    code = await _run_and_write(f"Batch {operation} of {len(urls)} URLs", batch, out, outfmt)
+    if failed:
+        _note(f"{len(failed)} of {len(urls)} URLs failed.")
+    return 1 if failed else code
+
+
+async def _ask_memory(question, out="", outfmt="json") -> int:
+    """Write what *question* gets from the research memory that the server uses too."""
+    from .config import load_config
+    from .memory import ResearchMemory
+    from .web_address import own_words
+    try:
+        answer = await question(ResearchMemory(load_config().data_dir))
+    except Exception as exc:
+        _note(f"Error: {own_words(exc)}")
+        return 1
+    _write_output(answer, out, outfmt)
+    return 0
 
 
 async def _memory_query(q, n, out, outfmt):
-    from .memory import ResearchMemory
-    memory = ResearchMemory()
-    if not memory.available:
-        console.print("[red]Research memory not available[/red]"); return
-    with Progress(SpinnerColumn(), TextColumn("[bold cyan]Querying memory..."), console=console) as p:
-        p.add_task("query")
-        results = await memory.query(query_text=q, n_results=n)
-    _write_output(results, out, outfmt)
+    return await _ask_memory(lambda memory: memory.query(q, n_results=n), out, outfmt)
 
 
 async def _memory_reports(out, outfmt):
-    from .memory import ResearchMemory
-    memory = ResearchMemory()
-    if not memory.available:
-        console.print("[red]Research memory not available[/red]"); return
-    reports = await memory.get_all_reports()
-    _write_output({"reports": reports, "count": len(reports)}, out, outfmt)
+    async def reports(memory):
+        found = await memory.get_all_reports()
+        return {"reports": found, "count": len(found)}
+
+    return await _ask_memory(reports, out, outfmt)
 
 
 async def _memory_related(topic, n, out, outfmt):
-    from .memory import ResearchMemory
-    memory = ResearchMemory()
-    if not memory.available:
-        console.print("[red]Research memory not available[/red]"); return
-    topics = await memory.get_related_topics(topic, n_results=n)
-    _write_output({"topic": topic, "related": topics, "count": len(topics)}, out, outfmt)
+    async def related(memory):
+        topics = await memory.get_related_topics(topic, n_results=n)
+        return {"topic": topic, "related": topics, "count": len(topics)}
+
+    return await _ask_memory(related, out, outfmt)
 
 
 async def _memory_delete(report_id):
-    from .memory import ResearchMemory
-    memory = ResearchMemory()
-    if not memory.available:
-        console.print("[red]Research memory not available[/red]"); return
-    await memory.delete_report(report_id)
-    console.print(f"[green]Deleted report {report_id}[/green]")
+    async def delete(memory):
+        deleted = await memory.delete_report(report_id)
+        if not deleted:
+            raise HuginnRuntimeError("There is no report with this id")
+        return {"id": report_id, "deleted": deleted}
+
+    return await _ask_memory(delete)
 
 
-async def _watch_add(url, selector, interval, webhook):
-    from .watcher import PageWatcher
-    watcher = PageWatcher()
-    entry = await watcher.add_watch(url=url, selector=selector, interval=interval, webhook_url=webhook)
-    console.print(f"[green]Added watch for {url}[/green]")
-    console.print(f"[dim]Watch ID: {entry.get('id', 'n/a')} | Interval: {interval}s[/dim]")
+def _ask_server(method: str, path: str, body=None, *, out="", outfmt="json") -> int:
+    """Write the answer of the running server. The watches live there, not in this process."""
+    import httpx
+
+    from .config import load_config
+    server = load_config().server
+    host = "127.0.0.1" if server.host in ("0.0.0.0", "::") else server.host
+    address = f"http://{f'[{host}]' if ':' in host else host}:{server.port}"
+    headers = {"Authorization": f"Bearer {server.api_key}"} if server.api_key else {}
+    try:
+        response = httpx.request(method, address + path, json=body, headers=headers, timeout=server.request_timeout)
+    except httpx.HTTPError as exc:
+        _note(f"Error: no server answers at {address} ({type(exc).__name__}). Start it with huginn serve")
+        return 1
+    try:
+        answer = response.json()
+    except ValueError:
+        answer = {}
+    if response.is_error or (isinstance(answer, dict) and answer.get("success") is False):
+        reason = answer.get("detail") or answer.get("error") or answer.get("message") or "refused"
+        _note(f"Error: HTTP {response.status_code}: {reason}")
+        return 1
+    _write_output(answer, out, outfmt)
+    return 0
 
 
-async def _watch_list(out, outfmt):
-    from .watcher import PageWatcher
-    watcher = PageWatcher()
-    watches = await watcher.list_watches()
-    _write_output({"watches": watches, "count": len(watches)}, out, outfmt)
+def _watch_path(url: str) -> str:
+    from urllib.parse import quote
+    return f"/v1/watch/{quote(url, safe=':/')}"
 
 
-async def _watch_check(url):
-    from .watcher import PageWatcher
-    watcher = PageWatcher()
-    result = await watcher.check_now(url)
-    if result.get("changed"):
-        console.print(f"[yellow]CHANGED:[/yellow] {url}")
-        console.print(result.get("diff", "")[:500])
-    else:
-        console.print(f"[green]No change:[/green] {url}")
-
-
-async def _watch_remove(url):
-    from .watcher import PageWatcher
-    watcher = PageWatcher()
-    await watcher.remove_watch(url)
-    console.print(f"[green]Removed watch for {url}[/green]")
+def _watch_add(url, selectors, interval, webhook):
+    body = {"url": url, "check_interval_seconds": interval}
+    if selectors:
+        body["selectors"] = list(selectors)
+    if webhook:
+        body["webhook_url"] = webhook
+    return _ask_server("POST", "/v1/watch", body)
 
 
 async def _jobs_list(out, outfmt):
@@ -660,8 +636,11 @@ async def _jobs_list(out, outfmt):
     from .job_store import JobStore
     cfg = load_config()
     store = JobStore(cfg.db_path)
-    await store.init()
-    jobs = await store.list_jobs()
+    try:
+        await store.init()
+        jobs = await store.list_jobs()
+    finally:
+        await store.close()
     for j in jobs:
         ts = j.get("created_at")
         if ts:
@@ -691,7 +670,7 @@ def cli(ctx):
         if sys.stdin.isatty():
             _interactive_mode()
         else:
-            ctx.get_help()
+            click.echo(ctx.get_help())
             ctx.exit()
 
 
@@ -728,20 +707,18 @@ def scrape_cmd(url, fmt, output, outfmt):
 @cli.command(name="screenshot")
 @click.argument("url")
 @click.option("-o", "--output", default=None, help="Output PNG file (default: <host>.png)")
-@click.option("--full-page/--viewport", "full_page", default=True, help="Full page or viewport only")
-def screenshot_cmd(url, output, full_page):
+def screenshot_cmd(url, output):
     """Take a screenshot of a URL.
 
     \b
     Examples:
       huginn screenshot https://example.com
       huginn screenshot https://example.com -o homepage.png
-      huginn screenshot https://example.com --viewport -o mobile.png
     """
-    sys.exit(_run_async(_do_screenshot(url, output, full_page)) or 0)
+    sys.exit(_run_async(_do_screenshot(url, output)) or 0)
 
 
-async def _do_screenshot(url: str, out: str, full_page: bool = True):
+async def _do_screenshot(url: str, out: str):
     from .models import OutputFormat
     from .scrape_files import followed, picture_bytes, picture_name, replace_picture, scrape_problem
     browser = None
@@ -788,11 +765,7 @@ def extract_cmd(urls, template, output, outfmt):
       huginn extract https://example.com -t article -o article.json
       huginn extract https://site.com/a https://site.com/b -t person
     """
-    tpl = None
-    if template:
-        from .templates import get_template
-        tpl = get_template(template)
-    _run_async(_do_extract(list(urls), tpl, output, outfmt))
+    sys.exit(_run_async(_do_extract(list(urls), _template(template), output, outfmt)) or 0)
 
 
 # ─── crawl ───────────────────────────────────────────────────────────────────
@@ -813,7 +786,7 @@ def crawl_cmd(url, depth, limit, output, outfmt):
       huginn crawl https://example.com -d 3 -l 100
       huginn crawl https://docs.python.org -d 2 -o crawl.json
     """
-    _run_async(_do_crawl(url, depth, limit, output, outfmt))
+    sys.exit(_run_async(_do_crawl(url, depth, limit, output, outfmt)) or 0)
 
 
 # ─── search ──────────────────────────────────────────────────────────────────
@@ -832,7 +805,7 @@ def search_cmd(query, limit, output, outfmt):
       huginn search "python web scraping"
       huginn search "python web scraping" -l 10
     """
-    _run_async(_do_search(query, limit, output, outfmt))
+    sys.exit(_run_async(_do_search(query, limit, output, outfmt)) or 0)
 
 
 # ─── map ─────────────────────────────────────────────────────────────────────
@@ -846,7 +819,7 @@ def search_cmd(query, limit, output, outfmt):
               default="json", help="Serialization format")
 def map_cmd(url, limit, search_filter, output, outfmt):
     """Map/discover URLs on a site."""
-    _run_async(_do_map(url, search_filter, limit, output, outfmt))
+    sys.exit(_run_async(_do_map(url, search_filter, limit, output, outfmt)) or 0)
 
 
 @cli.command(name="graph")
@@ -868,20 +841,21 @@ def graph_cmd(url, limit, max_depth, include_subdomains, output, outfmt):
       huginn graph https://example.com
       huginn graph https://example.com --max-depth 5 -o sitemap.json
     """
-    _run_async(_do_graph(url, limit, max_depth, include_subdomains, output, outfmt))
+    sys.exit(_run_async(_do_graph(url, limit, max_depth, include_subdomains, output, outfmt)) or 0)
 
 
 # ─── research ────────────────────────────────────────────────────────────────
 
 @cli.command(name="research")
 @click.argument("query")
-@click.option("-d", "--depth", default=3, show_default=True, help="Research depth 1-5")
-@click.option("-s", "--sources", default=10, show_default=True, help="Max sources")
+@click.option("-d", "--depth", type=click.IntRange(1, 5), default=3, show_default=True,
+              help="Rounds of searching and reading")
+@click.option("-s", "--sources", type=click.IntRange(1, 100), default=10, show_default=True, help="Most pages to read")
 @click.option("-o", "--output", default="-", help="Output file")
 @click.option("-F", "--out-format", "outfmt", type=click.Choice(["json", "yaml", "csv", "markdown", "raw"]),
               default="json", help="Serialization format")
 def research_cmd(query, depth, sources, output, outfmt):
-    """Run deep autonomous research.
+    """Search, read and report on a question. Needs a model and its key.
 
     \b
     Examples:
@@ -889,7 +863,7 @@ def research_cmd(query, depth, sources, output, outfmt):
       huginn research "climate policy 2024" --depth 5
       huginn research "quantum computing" -o report.md -F markdown
     """
-    _run_async(_do_research(query, depth, sources, output, outfmt))
+    sys.exit(_run_async(_do_research(query, depth, sources, output, outfmt)) or 0)
 
 
 # ─── serve ──────────────────────────────────────────────────────────────────────
@@ -980,10 +954,11 @@ def templates_cmd():
 @click.option("-o", "--output", default="-", help="Output file")
 @click.option("-F", "--out-format", "outfmt", type=click.Choice(["json", "yaml", "csv", "markdown", "raw"]),
               default="json", help="Serialization format")
-@click.option("-c", "--concurrency", default=1, help="Max concurrent (future)")
+@click.option("-c", "--concurrency", type=click.IntRange(1, 20), default=1, show_default=True,
+              help="URLs read at the same time")
 def batch_cmd(source, operation, template, output, outfmt, concurrency):
     """Batch process URLs from a file or stdin (use '-' for stdin)."""
-    _run_async(_do_batch(source, operation, template, output, outfmt, concurrency))
+    sys.exit(_run_async(_do_batch(source, operation, template, output, outfmt, concurrency)) or 0)
 
 
 # ─── memory ──────────────────────────────────────────────────────────────────
@@ -1000,7 +975,7 @@ def memory_group():
               default="json")
 def memory_query_cmd(query_text, n, output, outfmt):
     """Semantic search over accumulated research memory."""
-    _run_async(_memory_query(query_text, n, output, outfmt))
+    sys.exit(_run_async(_memory_query(query_text, n, output, outfmt)) or 0)
 
 @memory_group.command(name="reports")
 @click.option("-o", "--output", default="-", help="Output file")
@@ -1008,7 +983,7 @@ def memory_query_cmd(query_text, n, output, outfmt):
               default="json")
 def memory_reports_cmd(output, outfmt):
     """List all stored research reports."""
-    _run_async(_memory_reports(output, outfmt))
+    sys.exit(_run_async(_memory_reports(output, outfmt)) or 0)
 
 @memory_group.command(name="related")
 @click.argument("topic")
@@ -1018,29 +993,29 @@ def memory_reports_cmd(output, outfmt):
               default="json")
 def memory_related_cmd(topic, n, output, outfmt):
     """Find topics related to a given topic."""
-    _run_async(_memory_related(topic, n, output, outfmt))
+    sys.exit(_run_async(_memory_related(topic, n, output, outfmt)) or 0)
 
 @memory_group.command(name="delete")
 @click.argument("report_id")
 def memory_delete_cmd(report_id):
     """Delete a research report from memory."""
-    _run_async(_memory_delete(report_id))
+    sys.exit(_run_async(_memory_delete(report_id)) or 0)
 
 
 # ─── watch ────────────────────────────────────────────────────────────────────
 
 @cli.group(name="watch")
 def watch_group():
-    """Manage page watches / change detection."""
+    """Manage the page watches of the running server."""
 
 @watch_group.command(name="add")
 @click.argument("url")
-@click.option("--selector", default=None, help="CSS selector to watch")
+@click.option("--selector", "selectors", multiple=True, help="Watch only what this CSS selector matches (repeatable)")
 @click.option("--interval", default=3600, show_default=True, help="Check interval in seconds")
 @click.option("--webhook", default=None, help="Webhook URL for notifications")
-def watch_add_cmd(url, selector, interval, webhook):
+def watch_add_cmd(url, selectors, interval, webhook):
     """Add a page watch."""
-    _run_async(_watch_add(url, selector, interval, webhook))
+    sys.exit(_watch_add(url, selectors, interval, webhook))
 
 @watch_group.command(name="list")
 @click.option("-o", "--output", default="-", help="Output file")
@@ -1048,19 +1023,19 @@ def watch_add_cmd(url, selector, interval, webhook):
               default="json")
 def watch_list_cmd(output, outfmt):
     """List all active watches."""
-    _run_async(_watch_list(output, outfmt))
+    sys.exit(_ask_server("GET", "/v1/watches", out=output, outfmt=outfmt))
 
 @watch_group.command(name="check")
 @click.argument("url")
 def watch_check_cmd(url):
     """Check a watched URL for changes now."""
-    _run_async(_watch_check(url))
+    sys.exit(_ask_server("POST", _watch_path(url) + "/check"))
 
 @watch_group.command(name="remove")
 @click.argument("url")
 def watch_remove_cmd(url):
     """Remove a page watch."""
-    _run_async(_watch_remove(url))
+    sys.exit(_ask_server("DELETE", _watch_path(url)))
 
 
 # ─── jobs ────────────────────────────────────────────────────────────────────
@@ -1070,8 +1045,8 @@ def watch_remove_cmd(url):
 @click.option("-F", "--out-format", "outfmt", type=click.Choice(["json", "yaml", "csv", "markdown", "raw"]),
               default="json")
 def jobs_cmd(output, outfmt):
-    """List running and queued jobs."""
-    _run_async(_jobs_list(output, outfmt))
+    """List the jobs of the server, the newest first."""
+    sys.exit(_run_async(_jobs_list(output, outfmt)) or 0)
 
 
 # ─── completion ───────────────────────────────────────────────────────────────
@@ -1084,50 +1059,9 @@ def completion_cmd(shell):
 
     Example: eval "$(huginn completion --shell zsh)"
     """
-    prog = "huginn"
-    if shell == "bash":
-        script = f"""_huginn_completion(){{
-    local IFS=$'\n'
-    local response
-    response=$(env COMP_WORDS="${{COMP_WORDS[*]}}" COMP_CWORD=$COMP_CWORD {prog} --completion show)
-    for completion in $response; do
-        IFS=',' read type value <<< "$completion"
-        if [[ $type == 'dir' ]]; then COMREPLY+=("$value")
-        elif [[ $type == 'file' ]]; then COMPREPLY+=("$value")
-        else COMPREPLY+=("$value"); fi
-    done
-}}
-complete -o nosort -F _huginn_completion {prog}"""
-    elif shell == "zsh":
-        script = f"""#compdef {prog}
-_huginn_completion(){{
-    local -a completions descriptions response
-    local IFS=$'\n'
-    response=(${{(ps:/:)"$(env COMP_WORDS="${{words[*]}}" COMP_CWORD=$((CURRENT-1)) {prog} --completion show)"}})
-    for completion in $response; do
-        IFS=',' read type value <<< "$completion"
-        if [[ $type == 'dir' ]]; then _path_files -/
-        elif [[ $type == 'file' ]]; then _path_files
-        else completions+=($value); fi
-    done
-    if [ -n "$completions" ]; then _describe -V 'completions' completions; fi
-}}
-compdef _huginn_completion {prog}"""
-    elif shell == "fish":
-        script = f"""complete -c {prog} -f
-function _{prog}_completion
-    set -l response (env COMP_WORDS=(commandline -o) COMP_CWORD=(math (count (commandline -o)) - 1) {prog} --completion show)
-    for completion in $response
-        set -l parts (string split ',' $completion)
-        if test $parts[1] = 'dir'; __fish_complete_directories
-        else if test $parts[1] = 'file'; __fish_complete_path
-        else; echo $parts[2]; end
-    end
-end
-complete -c {prog} -a '(_{prog}_completion)'"""
-    else:
-        script = "# Shell completion not available\n"
-    console.print(script)
+    from click.shell_completion import get_completion_class
+    click.echo(get_completion_class(shell)(cli, {}, "huginn", "_HUGINN_COMPLETE").source())
+
 
 # ─── config ──────────────────────────────────────────────────────────────────
 
@@ -1211,6 +1145,12 @@ async def _doctor():
     else:
         table.add_row("Chromium browser", "[red]MISSING[/red]", "")
 
+    from .doctor import run_all_checks
+    colors = {"ok": "green", "warn": "yellow", "fail": "red", "skip": "dim"}
+    for check in await run_all_checks():
+        color = colors[check.status.value]
+        table.add_row(check.component, f"[{color}]{check.status.value.upper()}[/{color}]", check.details)
+
     from .config import load_config
     cfg = load_config()
     data_dir = Path(cfg.data_dir) if not isinstance(cfg.data_dir, Path) else cfg.data_dir
@@ -1255,6 +1195,8 @@ def _interactive_mode():
         if key in ("q", "quit", "exit"):
             console.print("[dim]Goodbye.[/dim]")
             break
+        elif choice == "M" or key == "memory":  # Before the map, which has the small letter.
+            _run_async(_i_memory())
         elif key in ("s", "scrape"):
             _run_async(_i_scrape())
         elif key in ("p", "screenshot"):
@@ -1272,19 +1214,17 @@ def _interactive_mode():
         elif key in ("d", "research"):
             _run_async(_i_research())
         elif key in ("v", "serve"):
-            _run_async(_i_serve())
+            _i_serve()
         elif key in ("t", "templates"):
-            templates_cmd()
+            templates_cmd.callback()
         elif key in ("b", "batch"):
             _run_async(_i_batch())
-        elif choice in ("M", "memory"):
-            _run_async(_i_memory())
-        elif choice in ("W", "watch"):
-            _run_async(_i_watch())
+        elif key in ("w", "watch"):
+            _i_watch()
         elif key in ("j", "jobs"):
             _run_async(_i_jobs())
         elif key in ("o", "config"):
-            config_cmd()
+            config_cmd.callback("-", "json")
         elif key in ("h", "doctor", "health"):
             _run_async(_doctor())
         else:
@@ -1318,37 +1258,30 @@ async def _i_memory():
         rid = Prompt.ask("Report ID", console=console)
         await _memory_delete(rid)
 
-async def _i_watch():
+def _i_watch():
     sub = Prompt.ask("Watch command", choices=["add", "list", "check", "remove"],
                      default="list", console=console)
+    if sub == "list":
+        _ask_server("GET", "/v1/watches"); return
+    url = Prompt.ask("URL", console=console)
     if sub == "add":
-        url = Prompt.ask("URL to watch", console=console)
         sel = Prompt.ask("CSS selector (empty for whole page)", default="", console=console)
-        await _watch_add(url, sel or None, 3600, None)
-    elif sub == "list":
-        await _watch_list("-", "json")
+        _watch_add(url, [sel] if sel else [], 3600, None)
     elif sub == "check":
-        url = Prompt.ask("URL to check", console=console)
-        await _watch_check(url)
+        _ask_server("POST", _watch_path(url) + "/check")
     elif sub == "remove":
-        url = Prompt.ask("URL to remove", console=console)
-        await _watch_remove(url)
+        _ask_server("DELETE", _watch_path(url))
 
 async def _i_jobs():
     await _jobs_list("-", "json")
 
-async def _i_serve():
-    port = Prompt.ask("Port", default="7432", console=console)
-    host = Prompt.ask("Host", default="0.0.0.0", console=console)
-    console.print(f"[green]Starting server on {host}:{port}[/green]")
-    import uvicorn
-
-    from .api import create_app
+def _i_serve():
     from .config import load_config
-    cfg = load_config()
-    cfg.server.host = host
-    cfg.server.port = int(port)
-    uvicorn.run(create_app(cfg), host=host, port=int(port), log_level="info")
+    server = load_config().server
+    port = int(Prompt.ask("Port", default=str(server.port), console=console))
+    host = Prompt.ask("Host", default=server.host, console=console)
+    serve_cmd.callback(host=host, port=port, config=None, no_stealth=False, no_headless=False,
+                       api_key=None, log_level=None)
 
 
 # ─── Main Entry Point ─────────────────────────────────────────────────────────

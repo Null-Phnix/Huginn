@@ -81,6 +81,15 @@ def _key(provider: str, base_url: str) -> str:
     return key
 
 
+def check_credentials(provider: str) -> str:
+    """The address that would be asked. Raises HuginnRuntimeError when the provider cannot be asked."""
+    if provider not in LLM_PROVIDER_CONFIG:
+        raise HuginnRuntimeError(f"The LLM provider must be one of {', '.join(sorted(LLM_PROVIDER_CONFIG))}")
+    base = _base_url(provider)
+    _key(provider, base)
+    return base
+
+
 async def ask_model(
     prompt: str,
     *,
@@ -95,9 +104,7 @@ async def ask_model(
     Raises HuginnRuntimeError for an unknown provider, a missing key or an
     answer without text, and httpx.HTTPError when the provider refuses.
     """
-    if provider not in LLM_PROVIDER_CONFIG:
-        raise HuginnRuntimeError(f"The LLM provider must be one of {', '.join(sorted(LLM_PROVIDER_CONFIG))}")
-    base = _base_url(provider)
+    base = check_credentials(provider)
     key = _key(provider, base)
     model = model or LLM_PROVIDER_CONFIG[provider]["default_model"]
     if provider == "anthropic":

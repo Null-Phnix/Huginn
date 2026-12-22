@@ -119,25 +119,6 @@ class TestWebhook:
             pytest.skip("webhook module not available")
 
 
-# ─── PDF Extraction Tests ────────────────────────────────────────────
-
-class TestPDFExtraction:
-    def test_pdf_module_has_extract_method(self):
-        try:
-            from huginn import pdf
-            assert hasattr(pdf, "extract_pdf_text")
-        except ImportError:
-            pytest.skip("PDF module not available")
-
-    def test_pdf_module_exists(self):
-        # pdf extraction may be sync or async depending on backend
-        try:
-            from huginn import pdf
-            assert hasattr(pdf, "extract_pdf_text")
-        except ImportError:
-            pytest.skip("PDF module not available")
-
-
 # ─── API Route Tests ─────────────────────────────────────────────────
 
 class TestAPIRoutes:

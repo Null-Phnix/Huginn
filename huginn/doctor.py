@@ -1,8 +1,7 @@
 """
 Huginn Doctor — comprehensive health checks for self-hosted instances.
 
-The default `huginn doctor` command checks Python + dependencies + Chromium.
-This module adds deeper checks via the `--check` flag:
+`huginn doctor` checks Python, the dependencies and Chromium, and then these:
   - Change tracking round-trip (verifies hashing + diff + storage work)
   - Webhook HMAC round-trip (verifies _compute_signature is correct)
   - LLM credentials (warns if no key for the configured provider)
@@ -21,6 +20,8 @@ from enum import Enum
 from typing import List
 
 import httpx
+
+from .errors import HuginnRuntimeError
 
 logger = logging.getLogger(__name__)
 
@@ -133,55 +134,23 @@ async def check_webhook_signature() -> CheckResult:
 
 
 async def check_llm_credentials() -> CheckResult:
-    """Check that the configured LLM provider has its API key env var set.
+    """Check that the configured LLM provider can be asked. No request is sent.
 
-    WARN (not FAIL) when no key is set — the server can still run scrape
-    jobs that don't need an LLM. The /extract and /v1/research endpoints
-    will return errors, but /scrape, /crawl, /map work fine.
+    WARN and not FAIL without a key: only extraction, research and summaries need a model.
     """
-    provider = os.environ.get("HUGINN_LLM_PROVIDER", "openai").lower()
-    key_env_map = {
-        "openai": "OPENAI_API_KEY",
-        "anthropic": "ANTHROPIC_API_KEY",
-        "google": "GOOGLE_API_KEY",
-        "xai": "XAI_API_KEY",
-        "ollama": "OLLAMA_API_KEY",  # optional — local models
-    }
-    key_env = key_env_map.get(provider)
-    if key_env is None:
+    from .config import load_config
+    from .llm import check_credentials
+
+    provider = load_config().extract.llm_provider
+    try:
+        base = check_credentials(provider)
+    except HuginnRuntimeError as exc:
         return CheckResult(
             component="LLM credentials",
             status=CheckStatus.WARN,
-            details=f"unknown provider '{provider}' (expected one of: {', '.join(key_env_map)})",
+            details=f"{exc}. Without it extraction and research fail",
         )
-
-    if provider == "ollama":
-        # Ollama runs locally — no key required
-        ollama_url = os.environ.get("OLLAMA_BASE_URL", "https://ollama.com/api")
-        return CheckResult(
-            component="LLM credentials",
-            status=CheckStatus.OK,
-            details=f"ollama provider, no key needed (base URL: {ollama_url})",
-        )
-
-    api_key = os.environ.get(key_env, "")
-    if not api_key:
-        return CheckResult(
-            component="LLM credentials",
-            status=CheckStatus.WARN,
-            details=(
-                f"{provider} provider configured but {key_env} is unset. "
-                f"/extract and /v1/research will fail. Set it in .env to enable LLM features."
-            ),
-        )
-
-    # Redact the key — show only prefix + last 4 chars
-    redacted = api_key[:3] + "..." + api_key[-4:] if len(api_key) > 7 else "***"
-    return CheckResult(
-        component="LLM credentials",
-        status=CheckStatus.OK,
-        details=f"{provider} provider, {key_env}={redacted}",
-    )
+    return CheckResult(component="LLM credentials", status=CheckStatus.OK, details=f"{provider} at {base}")
 
 
 async def check_api_server() -> CheckResult:

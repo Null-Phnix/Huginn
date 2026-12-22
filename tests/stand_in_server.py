@@ -12,13 +12,12 @@ import pytest
 import uvicorn
 from pydantic import BaseModel
 
-from huginn import models
+from huginn import models, watcher
 from huginn.api import create_app
 from huginn.config import HuginnConfig
 from huginn.job_store import JobStore
 from huginn.scheduler import Scheduler
 from huginn.state import get_state, reset_state
-from huginn.watcher import PageWatcher, WatchStore
 from tests.stand_in_model import model  # noqa: F401 - a fixture
 from tests.stand_in_site import browser, site  # noqa: F401 - site is a fixture
 
@@ -43,7 +42,7 @@ def strict_requests():
 
 
 @pytest.fixture
-def server(strict_requests, site, model, tmp_path):  # noqa: F811
+def server(strict_requests, site, model, tmp_path, monkeypatch):  # noqa: F811
     """Its address, the state behind it, and the site and model it sees."""
     config = HuginnConfig(data_dir=str(tmp_path))
     reset_state()
@@ -51,7 +50,8 @@ def server(strict_requests, site, model, tmp_path):  # noqa: F811
     state.config, state.browser = config, browser()
     state.job_store = JobStore(str(tmp_path / "jobs.db"))
     state.scheduler = Scheduler(state.job_store)
-    state.watcher = PageWatcher(state.browser, WatchStore())
+    monkeypatch.setattr(watcher, "_watch_store", watcher.WatchStore())
+    state.watcher = watcher.PageWatcher(state.browser)
     running = uvicorn.Server(uvicorn.Config(create_app(config), port=0, lifespan="off", log_level="error"))
     ready = threading.Event()
 

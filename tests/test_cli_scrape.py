@@ -211,7 +211,8 @@ def test_text_is_never_written_into_a_picture(old, fmt):
 
 
 def test_result_that_cannot_be_written_leaves_the_picture_alone(old):
-    result, _ = _invoke(["-f", "screenshot", "-o", "shot.png", "-F", "csv"], _shot())
+    with patch("huginn.cli._serialize", side_effect=ValueError("no")):
+        result, _ = _invoke(["-f", "screenshot", "-o", "shot.png"], _shot())
     assert (result.exit_code, _pictures(old)) == (1, OLD)
 
 
