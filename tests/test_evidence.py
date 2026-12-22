@@ -93,6 +93,62 @@ class TestGather:
         await gather(urls("a", "b", "c", "d"), fetch, 2)
         assert len(fetch.opened) == 2
 
+    async def test_failed_page_is_replaced_while_another_still_loads(self):
+        third_opened = asyncio.Event()
+
+        async def fetch(url):
+            if url[8] == "a":
+                await third_opened.wait()
+            if url[8] == "b":
+                return ScrapeResponse(success=False, error="HTTP 403")
+            third_opened.set()
+            return page(url)
+
+        sources, _ = await asyncio.wait_for(gather(urls("a", "b", "c"), fetch, 2), 5)
+        assert [s.url[8] for s in sources] == ["a", "c"]
+
+    async def test_slow_page_gives_way_and_still_loads_to_the_end(self, monkeypatch):
+        monkeypatch.setattr(evidence_module, "SLOW_AFTER", 0.01)
+        let_go, loaded = asyncio.Event(), asyncio.Event()
+
+        async def fetch(url):
+            if url[8] == "a":
+                await let_go.wait()
+                loaded.set()
+            return page(url)
+
+        sources, skipped = await asyncio.wait_for(gather(urls("a", "b", "c"), fetch, 2), 5)
+        assert [s.url[8] for s in sources] == ["b", "c"]
+        assert [(s.url[8], "still loading" in s.reason) for s in skipped] == [("a", True)]
+        let_go.set()
+        await asyncio.wait_for(loaded.wait(), 5)
+
+    async def test_slow_page_is_waited_for_when_nothing_can_replace_it(self, monkeypatch):
+        monkeypatch.setattr(evidence_module, "SLOW_AFTER", 0.01)
+
+        async def fetch(url):
+            if url[8] == "a":
+                await asyncio.sleep(0.05)
+            return page(url)
+
+        sources, skipped = await gather(urls("a", "b"), fetch, 2)
+        assert ([s.url[8] for s in sources], skipped) == (["a", "b"], [])
+
+    async def test_caller_that_leaves_stops_the_pages(self):
+        opened, stopped = asyncio.Event(), asyncio.Event()
+
+        async def fetch(url):
+            opened.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+
+        asking = asyncio.create_task(gather(urls("a"), fetch, 1))
+        await opened.wait()
+        asking.cancel()
+        await asyncio.wait_for(stopped.wait(), 5)
+
     @pytest.mark.parametrize("text", ["", "  \n", None])
     async def test_page_without_a_fitting_passage_is_replaced(self, text):
         sources, skipped = await gather(urls("a", "b"), reader(a=page("https://a.example/a", text)), 1)

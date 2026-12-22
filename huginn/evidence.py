@@ -20,8 +20,12 @@ from .web_address import shown, without_credentials
 # Two pages of one site rarely disagree, so more of them is not a comparison.
 MAX_PER_SITE = 2
 CONCURRENCY = 4
+# Seconds after which one more page is opened beside a slow one. Most pages take 2 to 5.
+SLOW_AFTER = 8.0
 
 Fetch = Callable[[str], Awaitable[ScrapeResponse]]
+
+_left_running: set[asyncio.Task[Any]] = set()  # The event loop alone does not keep a task alive.
 
 
 @dataclass(frozen=True)
@@ -92,27 +96,87 @@ def _repeats(source: EvidenceSource, kept: list[EvidenceSource]) -> Optional[str
     return None
 
 
+@dataclass(frozen=True)
+class _Reading:
+    candidate: Candidate
+    task: asyncio.Task[EvidenceSource | SkippedSource]
+    slow_from: float
+
+    @property
+    def running(self) -> bool:
+        return not self.task.done()
+
+
+def _start(candidate: Candidate, fetch: Fetch) -> _Reading:
+    slow_from = asyncio.get_running_loop().time() + SLOW_AFTER
+    return _Reading(candidate, asyncio.create_task(_read(candidate, fetch)), slow_from)
+
+
+def _choose(
+    readings: list[_Reading], wanted: int, distinct: bool
+) -> tuple[list[EvidenceSource], list[SkippedSource]]:
+    """The first *wanted* sources among the pages read so far, and the pages that gave none."""
+    sources: list[EvidenceSource] = []
+    skipped: list[SkippedSource] = []
+    for reading in readings:
+        if reading.running:
+            continue
+        result = reading.task.result()
+        if isinstance(result, SkippedSource):
+            skipped.append(result)
+        elif len(sources) == wanted:
+            continue
+        elif distinct and (reason := _repeats(result, sources)):
+            skipped.append(SkippedSource(url=reading.candidate.url, reason=reason))
+        else:
+            sources.append(result)
+    return sources, skipped
+
+
+def _leave_running(readings: list[_Reading]) -> list[SkippedSource]:
+    """Name the pages nobody waits for any more. They load to the end, so the next caller finds them in the cache."""
+    late = [reading for reading in readings if reading.running]
+    for reading in late:
+        _left_running.add(reading.task)
+        reading.task.add_done_callback(_left_running.discard)
+    reason = "It was still loading when enough other pages had been read"
+    return [SkippedSource(url=without_credentials(reading.candidate.url), reason=reason) for reading in late]
+
+
 async def gather(
     candidates: list[Candidate], fetch: Fetch, wanted: int, *, distinct: bool = False
 ) -> tuple[list[EvidenceSource], list[SkippedSource]]:
     """Read candidates in order until *wanted* of them gave evidence.
 
-    Pages are read in groups, so a later one is opened only to replace one that
-    failed. The sources keep the order of the candidates. With *distinct*, a page
-    that was reached before, or one more page of a site, is replaced too.
+    A later page is opened only to replace one that failed, or to stand in for
+    one that is slow. The first *wanted* to give evidence are taken, and they
+    keep the order of the candidates. With *distinct*, a page that was reached
+    before, or one more page of a site, is replaced too.
     """
-    sources: list[EvidenceSource] = []
-    skipped: list[SkippedSource] = []
     waiting = list(candidates)
-    while waiting and len(sources) < wanted:
-        size = min(CONCURRENCY, wanted - len(sources))
-        group, waiting = waiting[:size], waiting[size:]
-        results = await asyncio.gather(*(_read(candidate, fetch) for candidate in group))
-        for candidate, result in zip(group, results):
-            if isinstance(result, SkippedSource):
-                skipped.append(result)
-            elif distinct and (reason := _repeats(result, sources)):
-                skipped.append(SkippedSource(url=candidate.url, reason=reason))
-            else:
-                sources.append(result)
-    return sources, skipped
+    readings: list[_Reading] = []
+    clock = asyncio.get_running_loop().time
+    try:
+        while True:
+            sources, skipped = _choose(readings, wanted, distinct)
+            missing = wanted - len(sources)
+            running = [reading for reading in readings if reading.running]
+            on_time = [reading for reading in running if clock() < reading.slow_from]
+            room = max(0, min(missing - len(on_time), CONCURRENCY - len(running)))
+            started, waiting = [_start(candidate, fetch) for candidate in waiting[:room]], waiting[room:]
+            readings += started
+            running += started
+            if not missing or not running:
+                return sources, skipped + _leave_running(readings)
+            # Looks again when the next page becomes slow, if there is one to open instead.
+            on_time += started
+            until = min((reading.slow_from for reading in on_time), default=None) if waiting else None
+            await asyncio.wait(
+                [reading.task for reading in running],
+                timeout=None if until is None else max(0.0, until - clock()),
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+    except asyncio.CancelledError:
+        for reading in readings:
+            reading.task.cancel()
+        raise
