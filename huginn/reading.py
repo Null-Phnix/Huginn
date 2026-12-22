@@ -28,7 +28,8 @@ _WORD_END = re.compile(r"\W")
 _BREAKS = (
     re.compile(r"\n\n"),
     re.compile(r"\n(?=[ \t]*(?:[-*+|>]|\d+[.)][ \t]))"),
-    re.compile(r"[.!?][)\"'\u201d\u2019]*(?:\[[^\[\]\s]{1,8}\])*\s"),  # "[5]" may stand after it.
+    # "[5]" may stand after it. Chinese and Japanese put no space after a sentence.
+    re.compile(r"[.!?][)\"'\u201d\u2019]*(?:\[[^\[\]\s]{1,8}\])*\s|[\u3002\uff01\uff1f][\u300d\u300f\u201d\uff09]*"),
     re.compile(r"\n"),
     re.compile(r"\s"),
     _WORD_END,  # A cut inside a word would hide it from a question.
@@ -311,7 +312,8 @@ def _add_intro(selection: _Selection, page: str, passages: list[_Passage], intro
     keep = int((selection.room - len(_GAP)) * (1 - _INTRO_SHARE))
     share = selection.room - keep - len(_GAP)
     start, end = intro
-    until = _first_sentences(page, start, end, min(_INTRO_CHARS, share)) or _part_end(page, start, share)
+    size = min(_INTRO_CHARS, share)
+    until = _first_sentences(page, start, end, size) or _part_end(page, start, size)
     selection.add(replace(_owner(passages, start), start=start, end=until), keep)
 
 

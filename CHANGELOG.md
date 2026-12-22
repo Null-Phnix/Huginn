@@ -44,6 +44,7 @@
 - **Brave is asked only by name.** It hides the addresses of its results on purpose, so it never gave one. The answer is now `links_hidden` in place of "no web results", and it does not count against the engine. Huginn does not follow the hidden links.
 
 ### Fixed
+- A very long introduction without a full stop no longer runs into the info table below it, and Chinese and Japanese sentences count as sentences when a text is cut.
 - **One slow page held up an answer**: `/v1/evidence` read its pages in groups, so a page that failed was replaced only when the whole group was done. It is now replaced at once. When a page has not loaded after 8 seconds, one more is opened beside it, and the first to give evidence are taken. A page that was left is named in `skipped`, and loads on into the cache.
 - The status of a page is the one the site sent. A missing page or a bot check no longer counts as a success.
 - Links and images in the Markdown have full addresses. Tables used only for layout become text.

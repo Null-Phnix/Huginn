@@ -439,7 +439,7 @@ class TestSettings:
         monkeypatch.setenv("HUGINN_SEARCH_GAP_SECONDS", value)
         assert HuginnConfig().search.gap_seconds == 6.0
 
-    @pytest.mark.parametrize(("value", "seconds"), [("9", 9.0), ("-1", 6.0), (".nan", 6.0), ("soon", 6.0), ("[]", 6.0)])
+    @pytest.mark.parametrize(("value", "seconds"), [("9", 9.0), ("-1", 6.0), (".nan", 6.0), ("soon", 6.0), ("[]", 6.0), ("true", 6.0)])
     def test_config_file_keeps_to_the_same_rule(self, monkeypatch, tmp_path, value, seconds):
         monkeypatch.delenv("HUGINN_SEARCH_GAP_SECONDS")
         file = tmp_path / "huginn.yaml"

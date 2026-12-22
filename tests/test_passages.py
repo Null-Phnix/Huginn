@@ -74,6 +74,17 @@ class TestWhatStandsFirst:
         first = info["passages"][0]
         assert markdown[first["start_char"] : first["end_char"]].rstrip().endswith(".")
 
+    def test_introduction_of_one_long_sentence_does_not_run_into_the_table(self):
+        sentence = INTRO.replace(".", ",") + " a long story, no end," * 220 + " and that is all."
+        text, _ = read(page(sentence, "\n".join(ROWS), BODY), "height", 20_000)
+        assert text.count("| Height | 4,321 m |") == 1
+
+    def test_introduction_without_spaces_ends_with_a_sentence(self):
+        markdown = page("阿尔巴山是岛上最高的山。" * 900, BODY)
+        _, info = read(markdown, "red stones")
+        first = info["passages"][0]
+        assert markdown[first["start_char"] : first["end_char"]].endswith("。")
+
     def test_page_without_headings_is_not_one_long_introduction(self):
         story = "\n\n".join(["The island and its peak have a long story. " * 10] * 60)
         _, info = read(page(INTRO, story, "The name comes from a word for dawn."), "dawn", 20_000)

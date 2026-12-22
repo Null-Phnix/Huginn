@@ -1,12 +1,12 @@
 # National Minimum Wage and National Living Wage rates
 
-The hourly rate for the minimum wage depends on your age and whether [you’re an apprentice](https://en.wikipedia.org/become-apprentice).
+The hourly rate for the minimum wage depends on your age and whether [you’re an apprentice](https://www.gov.uk/become-apprentice).
 
-This page is also available [in Welsh (Cymraeg)](https://en.wikipedia.org/cyfraddau-isafswm-cyflog-cenedlaethol).
+This page is also available [in Welsh (Cymraeg)](https://www.gov.uk/cyfraddau-isafswm-cyflog-cenedlaethol).
 
 You must be at least:
 
-- [school leaving age](https://en.wikipedia.org/know-when-you-can-leave-school) to get the National Minimum Wage
+- [school leaving age](https://www.gov.uk/know-when-you-can-leave-school) to get the National Minimum Wage
 - aged 21 to get the National Living Wage - the minimum wage will still apply for workers aged 20 and under
 
 ## Current rates
@@ -72,8 +72,8 @@ Before 1 April 2021 the National Living Wage was for those aged 25 and over.
 
 ## Who gets the minimum wage
 
-Read the information on [who is entitled to the minimum wage](https://en.wikipedia.org/national-minimum-wage/who-gets-the-minimum-wage).
+Read the information on [who is entitled to the minimum wage](https://www.gov.uk/national-minimum-wage/who-gets-the-minimum-wage).
 
-You can use the [minimum wage calculator](https://en.wikipedia.org/am-i-getting-minimum-wage) to check whether the National Minimum Wage or National Living Wage is being paid.
+You can use the [minimum wage calculator](https://www.gov.uk/am-i-getting-minimum-wage) to check whether the National Minimum Wage or National Living Wage is being paid.
 
-[Contact Acas](https://en.wikipedia.org/pay-and-work-rights-helpline) if you’re not getting the National Minimum Wage and think you should be.
+[Contact Acas](https://www.gov.uk/pay-and-work-rights-helpline) if you’re not getting the National Minimum Wage and think you should be.

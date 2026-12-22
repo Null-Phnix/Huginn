@@ -156,7 +156,7 @@ def load_config(config_path: Optional[str] = None) -> HuginnConfig:
 
 def _seconds(value) -> float:
     """A length of time from a file or the environment. Raises ValueError for one that cannot be waited."""
-    seconds = float(value)
+    seconds = math.nan if isinstance(value, bool) else float(value)
     if not 0 <= seconds < math.inf:
         raise HuginnValueError("must be a number of 0 or more")
     return seconds
