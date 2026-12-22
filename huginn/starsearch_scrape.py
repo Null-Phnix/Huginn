@@ -496,6 +496,7 @@ _LOAD_STATES = frozenset({"load", "domcontentloaded", "networkidle", "network-id
 
 
 _LEAST_IDLE_S = 120
+_TIME_TO_SAY_SO_S = 0.1
 _LEAST_TRY_S = 1.0  # Another try with less time than this only bothers the site.
 
 
@@ -573,6 +574,17 @@ async def _fetch_page(
         if (await command("evaluate", script=script)).get("result", {}).get("value") is False:
             raise InvalidSelectorError(where)
 
+    async def wait_for_element(selector: str, at_most: float = timeout) -> None:
+        """The daemon counts whole seconds, so the last part of one is counted here.
+
+        The page did come, and an error that says so keeps the blame off its site.
+        """
+        waiting = command("wait_for", selector=selector, timeout_s=seconds_left(at_most))
+        try:
+            await asyncio.wait_for(waiting, max(0.0, until - time.monotonic() - _TIME_TO_SAY_SO_S))
+        except asyncio.TimeoutError as exc:
+            raise StarSearchTimeoutError("wait_for", "WaitForTimeout") from exc
+
     async def page_birth() -> Any:
         """When the page in the browser began. None while it moves to another one."""
         reply = await send({"v": 1, "cmd": "evaluate", "sid": sid, "script": "performance.timeOrigin"})
@@ -614,7 +626,7 @@ async def _fetch_page(
             await command("hover", selector=selector)
         elif action_type == "wait_for_selector" and selector:
             timeout_ms = int(action.get("timeout") or 10_000)
-            await command("wait_for", selector=selector, timeout_s=seconds_left(timeout_ms / 1000))
+            await wait_for_element(selector, timeout_ms / 1000)
         elif action_type == "wait":
             await asyncio.sleep(max(0, int(action.get("amount") or 1000)) / 1000)
         elif action_type == "press":
@@ -639,7 +651,7 @@ async def _fetch_page(
             raise HuginnValueError("StarSearch does not know this kind of action")
         return None
 
-    sid, time_is_up = None, False
+    sid = None
     try:
         hs = await send(_handshake("huginn"))
         if not hs.get("compatible"):
@@ -711,7 +723,7 @@ async def _fetch_page(
                 await asyncio.sleep(max(0, float(wait_for)) / 1000)
             elif str(wait_for) not in _LOAD_STATES:
                 await check_selector("wait_for", str(wait_for))
-                await command("wait_for", selector=str(wait_for), timeout_s=seconds_left())
+                await wait_for_element(str(wait_for))
 
         captured: Optional[str] = None
         for action in actions or []:
@@ -805,14 +817,11 @@ async def _fetch_page(
                 blank=blank,
             )
         return html, captured, egress
-    except asyncio.CancelledError:
-        time_is_up = True
-        raise
     finally:
         leaving = asyncio.create_task(_leave(reader, writer, sid, answers_due, timeout + 15))
         _LEAVING.add(leaving)
         leaving.add_done_callback(_LEAVING.discard)
-        if not time_is_up:
+        if not answers_due:
             await asyncio.shield(leaving)
 
 
