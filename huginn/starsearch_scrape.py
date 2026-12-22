@@ -86,6 +86,58 @@ _DOCUMENT_STATE_SCRIPT = (
 )
 
 
+# The daemon has no command for a key, so the page gets the key events from a script. A
+# browser does nothing of its own with those, so Enter is carried out here as the HTML
+# standard says: a link or button is clicked, and a field sends its form through the first
+# submit button, or without one when it is the only text field.
+_PRESS_SCRIPT = r"""((selector, key) => {
+  const target = selector ? document.querySelector(selector) : (document.activeElement || document.body);
+  if (!target) throw new Error('press target missing');
+  if (selector) target.focus();
+  const codes = {Enter: 13, Tab: 9, Escape: 27, Backspace: 8, Delete: 46, ' ': 32,
+    ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Home: 36, End: 35, PageUp: 33, PageDown: 34};
+  const letter = key.length === 1;
+  const keyCode = codes[key] || (letter ? key.toUpperCase().charCodeAt(0) : 0);
+  const code = key === ' ' ? 'Space' : /^[a-z]$/i.test(key) ? 'Key' + key.toUpperCase() : /^[0-9]$/.test(key) ? 'Digit' + key : key;
+  const send = (type) => target.dispatchEvent(new KeyboardEvent(type,
+    {key, code, keyCode, which: keyCode, bubbles: true, cancelable: true, composed: true}));
+  const enter = () => {
+    if (target.matches('a[href], button, summary, input[type=submit], input[type=image], input[type=button], input[type=reset]')) {
+      target.click();
+      return 'clicked';
+    }
+    const form = target.matches('input') && target.form;
+    if (!form) return 'events';
+    let outcome = 'refused';
+    const see = (event) => { outcome = event.defaultPrevented ? 'answered' : 'sent'; };
+    window.addEventListener('submit', see);
+    const fields = [...form.elements];
+    const button = [...document.querySelectorAll('button, input')]
+      .find((one) => one.form === form && (one.type === 'submit' || one.type === 'image'));
+    const texts = fields.filter((one) => one.matches('input')
+      && !['hidden', 'checkbox', 'radio', 'range', 'color', 'file', 'button', 'reset', 'submit', 'image'].includes(one.type));
+    if (button) button.click();
+    else if (texts.length < 2) form.requestSubmit();
+    window.removeEventListener('submit', see);
+    return outcome;
+  };
+  let outcome = 'answered';
+  if (send('keydown') && (!(letter || key === 'Enter') || send('keypress'))) {
+    outcome = key === 'Enter' ? enter() : 'events';
+  }
+  send('keyup');
+  return outcome;
+})"""
+_PRESS_NOTES = {
+    "events": "The press action gave the page its key events from a script. The browser itself did nothing with "
+    "the key, such as write a letter or move to the next field.",
+    "refused": "The press action did not send the form: a field is not valid, or the form cannot be sent with Enter.",
+    "stayed": "The press action sent the form, and no new page had opened after some seconds.",
+}
+# How long the answer to a sent form may take to replace the page.
+_FORM_ANSWER_LOOKS, _FORM_ANSWER_LOOK_S = 25, 0.2
+
+
 class StarSearchClosedError(ConnectionError):
     """The daemon hung up before it answered."""
 
@@ -461,6 +513,25 @@ async def _fetch_page(
             expect_ok=True,
         )
 
+    async def page_birth() -> Any:
+        """When the page in the browser began. None while it moves to another one."""
+        reply = await send({"v": 1, "cmd": "evaluate", "sid": sid, "script": "performance.timeOrigin"})
+        return (reply.get("result") or {}).get("value") if reply.get("ok") else None
+
+    async def press(selector: Optional[str], key: str) -> None:
+        before = await page_birth()
+        reply = await command("evaluate", script=f"{_PRESS_SCRIPT}({json.dumps(selector)}, {json.dumps(key)})")
+        outcome = (reply.get("result") or {}).get("value")
+        if outcome == "sent":
+            for _ in range(_FORM_ANSWER_LOOKS):
+                if await page_birth() not in (None, before):
+                    break
+                await asyncio.sleep(_FORM_ANSWER_LOOK_S)
+            else:
+                outcome = "stayed"
+        if navigation is not None and outcome in _PRESS_NOTES:
+            navigation.setdefault("notes", []).append(_PRESS_NOTES[outcome])
+
     async def execute_action(action: dict) -> Optional[str]:
         action_type = _action_type(action)
         selector = action.get("selector")
@@ -484,20 +555,7 @@ async def _fetch_page(
         elif action_type == "wait":
             await asyncio.sleep(max(0, int(action.get("amount") or 1000)) / 1000)
         elif action_type == "press":
-            key = str(action.get("key") or "Enter")
-            selector_js = json.dumps(selector) if selector else "null"
-            key_js = json.dumps(key)
-            await command(
-                "evaluate",
-                script=(
-                    "(() => { const el = "
-                    f"({selector_js} ? document.querySelector({selector_js}) : document.activeElement);"
-                    f" if (!el) throw new Error('press target missing');"
-                    f" for (const t of ['keydown','keypress','keyup'])"
-                    f" el.dispatchEvent(new KeyboardEvent(t, {{key:{key_js}, bubbles:true}}));"
-                    " return true; })()"
-                ),
-            )
+            await press(selector or None, str(action.get("key") or "Enter"))
         elif action_type == "select" and selector:
             values = action.get("values") or []
             await command(
@@ -917,6 +975,8 @@ async def scrape(
             picked = include_tags or exclude_tags
             if _gives_nothing(result, formats, is_blank=bool(navigation.get("blank")), picked=picked):
                 raise empty
+            if notes := navigation.get("notes"):
+                result.metadata["notes"] = notes
             return result
         except BrowserBusyError:
             raise  # The time to wait for a session is used up.
