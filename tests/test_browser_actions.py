@@ -31,6 +31,10 @@ PAGES = {
     "script sends": BUTTON.format("").replace(
         "<form", "<form onsubmit=\"event.preventDefault(); document.querySelector('p').textContent = 'Script sent it'\""
     ),
+    "script stops the event": BUTTON.format("").replace("<form", "<form onsubmit='event.stopPropagation()'"),
+    "script sends it by itself": BUTTON.format("").replace("<form", "<form onsubmit='event.preventDefault(); this.submit()'"),
+    "script goes on": "<input name=q onkeydown=\"location.href = '/found?by=script'\">",
+    "field with a name of the form's own": "<form action='/found'><input name=q value=fish><input type=hidden name=elements></form>",
     "no form": "<input name=q>",
 }
 
@@ -147,6 +151,10 @@ async def scrape(chromium, monkeypatch):
         ("no button", "Found q=fish"),
         ("script answers", "Script saw Enter"),
         ("script sends", "Script sent it"),
+        ("script stops the event", "Found q=fish&go=yes"),
+        ("script sends it by itself", "Found q=fish"),
+        ("script goes on", "Found by=script"),
+        ("field with a name of the form's own", "Found q=fish&elements="),
     ],
 )
 @pytest.mark.parametrize("features", [[], ["press_key"]], ids=["older daemon", "real key"])

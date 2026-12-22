@@ -110,18 +110,14 @@ _PRESS_SCRIPT = r"""((selector, key) => {
     }
     const form = target.matches('input') && target.form;
     if (!form) return 'events';
-    let outcome = 'refused';
-    const see = (event) => { outcome = event.defaultPrevented ? 'answered' : 'sent'; };
-    window.addEventListener('submit', see);
-    const fields = [...form.elements];
-    const button = [...document.querySelectorAll('button, input')]
-      .find((one) => one.form === form && (one.type === 'submit' || one.type === 'image'));
+    // Not form.elements: a field can have that name, and then it is the field.
+    const fields = [...document.querySelectorAll('button, input')].filter((one) => one.form === form);
+    const button = fields.find((one) => one.type === 'submit' || one.type === 'image');
     const texts = fields.filter((one) => one.matches('input')
       && !['hidden', 'checkbox', 'radio', 'range', 'color', 'file', 'button', 'reset', 'submit', 'image'].includes(one.type));
     if (button) button.click();
-    else if (texts.length < 2) form.requestSubmit();
-    window.removeEventListener('submit', see);
-    return outcome;
+    else if (texts.length < 2) HTMLFormElement.prototype.requestSubmit.call(form);
+    return 'events';
   };
   let outcome = 'answered';
   if (send('keydown') && (!(letter || key === 'Enter') || send('keypress'))) {
@@ -132,27 +128,33 @@ _PRESS_SCRIPT = r"""((selector, key) => {
 })"""
 # The keys that the daemon's press_key knows.
 _REAL_KEYS = frozenset({"Enter", "Tab", "Escape", "Backspace", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"})
-# Before a real key: remember what the page does with it. Enter in a field of a form sends
-# the form, unless the page answers the key itself or the form cannot be sent.
+# Before a key: keep the events it leads to. Seen on their way down, because a page can stop them on their way up.
 _WATCH_KEY_SCRIPT = """(() => {
-  const seen = window[Symbol.for('press')] = {outcome: 'pressed'};
-  const key = (event) => {
-    const sends = event.key === 'Enter' && !event.defaultPrevented
-      && event.target.matches('input:not([type=button], [type=reset])') && event.target.form;
-    seen.outcome = sends ? 'refused' : 'pressed';
-  };
-  window.addEventListener('keydown', key, {once: true});
-  window.addEventListener('keypress', key, {once: true});
-  window.addEventListener('submit', (event) => { seen.outcome = event.defaultPrevented ? 'answered' : 'sent'; }, {once: true});
+  const seen = window[Symbol.for('press')] = {};
+  for (const type of ['keydown', 'keypress']) window.addEventListener(type, (event) => { seen.key = event; }, {capture: true, once: true});
+  window.addEventListener('submit', (event) => { seen.form = event; }, {capture: true, once: true});
+  window.addEventListener('beforeunload', () => { seen.leaving = true; }, {capture: true, once: true});
+})()"""
+# After it: what came of the key. Enter in a field of a form sends the form, unless the page
+# answers the key itself or the form cannot be sent. No answer when the page is already gone.
+_KEY_OUTCOME_SCRIPT = """(() => {
+  const seen = window[Symbol.for('press')];
+  if (!seen) return null;
+  if (seen.leaving) return 'leaving';
+  if (seen.form) return seen.form.defaultPrevented ? 'answered' : 'sent';
+  const sends = seen.key && seen.key.key === 'Enter' && !seen.key.defaultPrevented
+    && seen.key.target.matches('input:not([type=button], [type=reset])') && seen.key.target.form;
+  return sends ? 'refused' : 'pressed';
 })()"""
 _PRESS_NOTES = {
     "events": "The press action gave the page its key events from a script. The browser itself did nothing with "
     "the key, such as write a letter or move to the next field.",
     "refused": "The press action did not send the form: a field is not valid, or the form cannot be sent with Enter.",
-    "stayed": "The press action sent the form, and no new page had opened after some seconds.",
+    "stayed": "The press action sent a form or began to open another page, and no new page had opened after some seconds.",
 }
 # How long the answer to a sent form may take to replace the page.
 _FORM_ANSWER_LOOKS, _FORM_ANSWER_LOOK_S = 25, 0.2
+_LEAVING_LOOKS = 2  # A page can stop the form and send it by itself a moment later.
 
 
 class StarSearchClosedError(ConnectionError):
@@ -618,23 +620,30 @@ async def _fetch_page(
         status = await send({"v": 1, "cmd": "status"})
         return feature in ((status.get("result") or {}).get("features") or [])
 
-    async def press_real_key(selector: Optional[str], key: str) -> str:
-        await command("evaluate", script=_WATCH_KEY_SCRIPT)
-        await act("press_key", key=key, **({"selector": selector} if selector else {}))
-        reply = await send(
-            {"v": 1, "cmd": "evaluate", "sid": sid, "script": "window[Symbol.for('press')]?.outcome"}
-        )
-        # No answer when the next page is already there or on its way.
-        return (reply.get("result") or {}).get("value") or "sent"
+    async def key_outcome() -> str:
+        """What a key press led to. "leaving" when the page makes way for another one, or already did."""
+        for look in range(_LEAVING_LOOKS):
+            if look:
+                await asyncio.sleep(_FORM_ANSWER_LOOK_S)
+            reply = await send({"v": 1, "cmd": "evaluate", "sid": sid, "script": _KEY_OUTCOME_SCRIPT})
+            outcome = (reply.get("result") or {}).get("value") or "leaving"
+            if outcome in ("leaving", "sent"):
+                break
+        return outcome
 
     async def press(selector: Optional[str], key: str) -> None:
         before = await page_birth()
+        await command("evaluate", script=_WATCH_KEY_SCRIPT)
+        by_script = None
         if key in _REAL_KEYS and await knows("press_key"):
-            outcome = await press_real_key(selector, key)
+            await act("press_key", key=key, **({"selector": selector} if selector else {}))
         else:  # An older daemon, or a key that press_key does not have.
             reply = await act("evaluate", script=f"{_PRESS_SCRIPT}({json.dumps(selector)}, {json.dumps(key)})")
-            outcome = (reply.get("result") or {}).get("value")
-        if outcome == "sent":
+            by_script = (reply.get("result") or {}).get("value")
+        outcome = await key_outcome()
+        if outcome == "pressed":
+            outcome = by_script
+        if outcome in ("leaving", "sent"):
             for _ in range(_FORM_ANSWER_LOOKS):
                 if await page_birth() not in (None, before):
                     break
