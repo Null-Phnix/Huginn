@@ -906,7 +906,7 @@ class Scraper:
             context = None
             try:
                 context = await self._new_context(request, proxy)
-                page = await self._open_page(context, request)
+                page = await self._open_page(context, request, proxy)
                 arrived = await self.browser.navigate(page, request.url)
                 await self._refuse_private_page(getattr(self.browser, "last_url", None))
                 if not arrived:
@@ -957,7 +957,7 @@ class Scraper:
             options["locale"] = request.locale
         return await self.browser.new_context(**options)
 
-    async def _open_page(self, context: Any, request: _Request) -> Any:
+    async def _open_page(self, context: Any, request: _Request, proxy: Optional[Dict[str, str]]) -> Any:
         """A page with the cookies, headers, timeout and ad blocking of the request, before it goes anywhere."""
         page = await self.browser.new_page(context)
         if request.cookies:
@@ -977,7 +977,7 @@ class Scraper:
                 if asyncio.iscoroutine(route_call):
                     await route_call
         if request.headers:
-            await context.set_extra_http_headers(request.headers)
+            await self.browser.send_headers_to_one_site(page, request.url, request.headers, proxy)
         # set_default_timeout is sync in Playwright; suppress mock coroutine warning
         result = page.set_default_timeout(request.timeout)
         if asyncio.iscoroutine(result):

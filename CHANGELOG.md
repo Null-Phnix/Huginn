@@ -130,6 +130,7 @@
 - **A command comes with the text that introduces it.** With `query` and in `/v1/evidence`, a code block right after a chosen passage was often left out, because it holds hardly a word of the question.
 - `timeout` is for the whole scrape: every try, the waits between them and the wait for a free browser. It counted for each try, so 4 seconds could become 13. `/v1/scrape` and `/v1/evidence` also count the polite wait for the site, and stop when the caller hangs up.
 - A Huginn that stops in the middle of a page no longer holds a browser session for an hour. While every session is taken, a scrape or a search now waits in StarSearch's own line.
+- `wait_for: "load"` waits for the page to load in the Playwright browser. It was taken for a CSS selector there.
 
 ### Removed
 - **`failure_rate_5m` in the circuit breaker's numbers.** It was always 0, because nothing was ever counted for it.
@@ -145,6 +146,7 @@
 - On Python older than 3.11.5, pip installs a `soupsieve` with known faults, because no fixed version runs there.
 - A public page can no longer lead Huginn to a private address. Each redirect is checked in light mode and for a PDF. Without StarSearch, every connection of the browser is checked too: redirects, frames, scripts, workers, WebSockets and WebRTC. `browser.allow_private_network` still turns this off.
 - In light mode, the headers of a request go only to the site it names. A redirect to another site no longer gets them, whatever they are called.
+- In the Playwright browser too, the headers of a request go only to the site it names. Pictures, scripts and frames of other sites, and a redirect to one, used to get them.
 
 ## [1.2.0] - 2026-05-06
 

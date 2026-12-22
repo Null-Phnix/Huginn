@@ -235,9 +235,10 @@ async def own_proxy():
 @pytest.mark.parametrize("scheme", ["http", "socks5"])
 async def test_browser_still_goes_through_the_proxy_of_the_caller(sites, browser, own_proxy, scheme):
     proxy = {"server": f"{scheme}://127.0.0.1:{own_proxy.port}", "username": "ann", "password": "word"}
-    page = await read(browser, "http://site.invalid/page?a=1", proxy=proxy)
+    page = await read(browser, "http://site.invalid/page?a=1", proxy=proxy, headers={"X-Api-Key": "1"})
     assert "Through the proxy" in page.markdown
     sent = b"\n".join(own_proxy.asked)
+    assert b"X-Api-Key: 1" in sent
     if scheme == "http":
         assert b"GET http://site.invalid/page?a=1 HTTP/1.1" in sent
         assert b"Proxy-Authorization: Basic " + base64.b64encode(b"ann:word") in sent
@@ -248,6 +249,13 @@ async def test_browser_still_goes_through_the_proxy_of_the_caller(sites, browser
     with pytest.raises(ValueError, match="SSRF blocked"):
         await read(browser, "http://127.0.0.1:9/", proxy=proxy)
     assert len(own_proxy.asked) == asked
+
+
+@pytest.mark.integration
+async def test_headers_of_the_caller_reach_the_site_through_the_gateway(sites, browser):
+    page = await read(browser, f"{sites.outer}/page", headers={"X-Api-Key": "1"})
+    assert "For everyone" in page.markdown
+    assert sites.headers[0]["X-Api-Key"] == "1"
 
 
 @pytest.mark.integration
