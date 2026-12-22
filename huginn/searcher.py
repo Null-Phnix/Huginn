@@ -20,7 +20,7 @@ from . import search_queue
 from .browser import BrowserManager
 from .browser_places import BrowserBusyError, when_free
 from .config import SearchConfig
-from .errors import HuginnRuntimeError, HuginnValueError, text_of
+from .errors import HuginnRuntimeError, HuginnValueError, is_own_fault, text_of
 from .models import (
     OutputFormat,
     SearchEngineAttempt,
@@ -554,7 +554,7 @@ class Searcher:
             raise _FailedAttemptError(error, latency_ms=_since(started)) from hidden
         except Exception as exc:
             self._report_proxy_failure(exc)
-            logger.warning("StarSearch->%s search failed: %s", engine, text_of(exc))
+            logger.warning("StarSearch->%s search failed: %s", engine, text_of(exc), exc_info=is_own_fault(exc))
             raise self._failed(engine, started, self._classify_engine_error(exc)) from exc
         if not results:
             latency_ms = _since(started)

@@ -197,7 +197,7 @@ async def test_no_way_leads_to_a_private_server(client, site, hop):  # noqa: F81
     get_state().browser = browser(allow_private_network=False)
     answer = await _map(client)
     assert answer["links"] == [f"{HOME}a"]
-    assert private not in site.read and any("SSRF" in warning for warning in answer["warnings"])
+    assert private not in site.downloads and any("SSRF" in warning for warning in answer["warnings"])
     get_state().browser = browser(allow_private_network=True)
     assert f"{HOME}secret" in (await _map(client))["links"]  # The way is open otherwise.
 
@@ -211,6 +211,15 @@ async def test_log_names_no_query_of_an_address(client, site, caplog):  # noqa: 
         answer = (await client.post(f"/v1/{path}", json={"url": page})).json()
         assert answer["success"] is False
     assert "Secret" not in caplog.text + str(answer)
+
+
+async def test_mistake_in_our_own_code_leaves_its_traceback_in_the_log(client, site, monkeypatch, caplog):  # noqa: F811
+    async def older(self, address, unknown):
+        """Its caller gives too few arguments."""
+
+    monkeypatch.setattr(mapper.Mapper, "_fetch", older)
+    assert (await _map(client, sitemap="only"))["error"] == "TypeError"
+    assert "missing 1 required positional argument: 'unknown'" in caplog.text and "Traceback" in caplog.text
 
 
 async def test_private_site_is_an_error_for_its_sitemaps_too(client):

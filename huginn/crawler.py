@@ -22,7 +22,7 @@ from urllib.parse import urlparse
 
 from .browser import BrowserManager
 from .documents import fetch_file
-from .errors import text_of
+from .errors import is_own_fault, text_of
 from .models import OutputFormat, ScrapeData
 from .scraper import Scraper
 from .utils import scrape_failure
@@ -91,7 +91,7 @@ class RobotsChecker:
                 self.robots_url, timeout=10, allow_private=self.allow_private, max_bytes=MAX_ROBOTS_BYTES
             )
         except Exception as e:
-            logger.info("No robots.txt from %s: %s", shown(self.robots_url), own_words(e))
+            logger.info("No robots.txt from %s: %s", shown(self.robots_url), own_words(e), exc_info=is_own_fault(e))
             return
         self.rules = self._parse(robots.body.decode("utf-8", "replace"))
 
