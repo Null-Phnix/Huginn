@@ -421,6 +421,7 @@ async def test_schedule_shows_no_secret_of_its_own_webhook_and_sends_none(client
     await get_state().job_store.update_schedule(made.json()["id"], next_run=datetime(2020, 1, 1, tzinfo=timezone.utc))
     await schedules.tick()
     await soon(schedules._webhooks.end())
+    await ended(client, f"/v1/crawl/{(await client.get(path)).json()['last_job_id']}")
     assert sent.await_args.args[0] == HOOK_WITH_SECRET
     for told in (made.text, (await client.get(path)).text, (await client.get("/v1/schedule")).text, str(sent.await_args.args[1])):
         assert f"{HOME}items/***" in told and "long-secret" not in told and "HEADER-VALUE" not in told
