@@ -872,6 +872,12 @@ def research_cmd(query, depth, sources, output, outfmt):
 
 # ─── serve ──────────────────────────────────────────────────────────────────────
 
+def _is_news(record) -> bool:
+    """False for the traceback of a start that failed, which has its own line, and of a request that a stop cut off."""
+    was_cut_off = record.exc_info and record.exc_info[0] is asyncio.CancelledError
+    return not was_cut_off and not record.getMessage().startswith("Traceback")
+
+
 @cli.command(name="serve")
 @click.option(
     "--host", default=None, help="Bind host (default: config/HUGINN_HOST or 127.0.0.1)"
@@ -932,14 +938,14 @@ def serve_cmd(host, port, config, no_stealth, no_headless, api_key, log_level):
             _note(f"Error: {exc}"); sys.exit(1)
 
     console.print(f"[green]Starting server on {cfg.server.host}:{cfg.server.port}[/green]")
-    # lifespan() says in one line why a start failed. uvicorn would add the whole traceback.
-    logging.getLogger("uvicorn.error").addFilter(lambda record: not record.getMessage().startswith("Traceback"))
+    logging.getLogger("uvicorn.error").addFilter(_is_news)
     uvicorn.run(
         create_app(cfg),
         host=cfg.server.host,
         port=cfg.server.port,
         log_level=cfg.log_level.lower(),
         access_log=False,  # It repeats the query. metrics.py logs a line for each request.
+        timeout_graceful_shutdown=5,  # A crawl that streams would hold up the stop until its last page.
     )
 
 

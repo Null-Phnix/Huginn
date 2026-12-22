@@ -13,6 +13,7 @@ from huginn.api import create_app
 from huginn.config import HuginnConfig
 from huginn.errors import StarSearchError
 from huginn.proxy import ProxyEndpoint, StaticProxyProvider
+from huginn.routers.browser_sessions import close_all_browser_sessions
 from huginn.state import get_state, reset_state
 
 
@@ -706,3 +707,24 @@ async def test_untracked_session_close_still_contacts_daemon(daemon):
         "cmd": "close_session",
         "sid": "orphan-sid",
     }
+
+
+async def test_stop_closes_all_sessions_at_once(monkeypatch):
+    """A daemon that hangs may cost a stop the time of one session, not of each."""
+    asked, all_asked = [], asyncio.Event()
+
+    async def close(payload, timeout=30.0):
+        asked.append(payload["sid"])
+        if len(asked) == 3:
+            all_asked.set()
+        await all_asked.wait()
+        if payload["sid"] == "sid-2":
+            raise RuntimeError("temporary daemon failure")
+        return {"ok": True, "result": {"closed": True}}
+
+    monkeypatch.setattr("huginn.routers.browser_sessions.daemon_command", close)
+    sessions = get_state().browser_sessions
+    sessions.update({f"sid-{number}": {"status": "active"} for number in range(3)})
+
+    assert await close_all_browser_sessions(timeout_s=5) == {"closed": 2, "failed": 1}
+    assert list(sessions) == ["sid-2"]

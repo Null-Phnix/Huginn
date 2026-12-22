@@ -578,15 +578,16 @@ async def close_all_browser_sessions(timeout_s: float = 10.0) -> dict[str, int]:
     the runtime session id remains intentionally ephemeral.
     """
     state = get_state()
-    closed = 0
-    failed = 0
-    for session_id in list(state.browser_sessions):
-        try:
-            await asyncio.wait_for(_close_tracked_session(state, session_id), timeout=timeout_s)
-            closed += 1
-        except Exception:
-            failed += 1
-    return {"closed": closed, "failed": failed}
+    # All at once, so that a daemon that hangs costs the time of one session.
+    ends = await asyncio.gather(
+        *(
+            asyncio.wait_for(_close_tracked_session(state, session_id), timeout=timeout_s)
+            for session_id in list(state.browser_sessions)
+        ),
+        return_exceptions=True,
+    )
+    failed = sum(isinstance(end, BaseException) for end in ends)
+    return {"closed": len(ends) - failed, "failed": failed}
 
 
 async def _check_session_runs(state, session_id: str, metadata: dict[str, Any]) -> None:

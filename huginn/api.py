@@ -11,6 +11,7 @@ Run:
     uvicorn huginn.api:app         # Direct uvicorn
 """
 
+import asyncio
 import logging
 import os
 import sqlite3
@@ -50,6 +51,9 @@ from .utils import make_verify_api_key
 from .web_address import own_words
 
 logger = logging.getLogger(__name__)
+
+# stop_grace_period in docker-compose.yml covers this and every other wait of a stop.
+_SECONDS_TO_CLOSE_BROWSER = 10
 
 
 async def _start(state: AppState, config: HuginnConfig) -> None:
@@ -106,7 +110,10 @@ async def _stop(state: AppState) -> None:
     elif browser_session_drain["closed"]:
         logger.info("Closed tracked StarSearch browser sessions: %s", browser_session_drain)
     if state.browser:
-        await state.browser.stop()
+        try:
+            await asyncio.wait_for(state.browser.stop(), _SECONDS_TO_CLOSE_BROWSER)
+        except asyncio.TimeoutError:
+            logger.warning("The browser did not close within %s seconds", _SECONDS_TO_CLOSE_BROWSER)
     if state.job_store:
         await state.job_store.close()
     if state.replay_log:

@@ -71,9 +71,8 @@ services:
       # /dev/null keeps direct mode reproducible without creating a fake proxy file.
       - "${HUGINN_PROXY_URLS_FILE:-/dev/null}:/run/secrets/huginn_proxy_urls:ro"
     restart: unless-stopped
-    # Shutdown gives jobs and webhooks up to 10s, then drains up to five
-    # StarSearch sessions sequentially (10s each) before closing the browser
-    # and durable stores.
+    # A stop takes at most about 35s: 5s for open requests, 10s for jobs and webhooks,
+    # 10s for the sessions in StarSearch and 10s for the browser. Then the database closes.
     stop_grace_period: 75s
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:7432/health/ready"]

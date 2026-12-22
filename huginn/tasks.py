@@ -332,7 +332,7 @@ async def _stream_crawl(
             "errors": result.errors,
         }
 
-    crawling = asyncio.create_task(crawl())
+    crawling = get_state().background.start(crawl())  # A stop of the service lets it close its pages.
     try:
         while (page := await pages.get()) is not None:
             yield write_page(page.model_dump(exclude_none=True))

@@ -12,6 +12,7 @@ import shutil
 import signal
 import socket
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 
 import httpx
@@ -20,7 +21,8 @@ import uvicorn
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-from huginn import scheduler, webhook
+from huginn import api, scheduler, webhook
+from huginn import cli as commands
 from huginn.api import create_app
 from huginn.circuit_breaker import get_circuit_breaker
 from huginn.config import HuginnConfig
@@ -514,6 +516,51 @@ async def test_client_that_leaves_a_stream_ends_its_crawl(config, site, form):
         site.gate.set()
         assert (await client.get(f"{address}/health/live")).status_code == 200
         assert len(site.read) == read < 50
+
+
+def test_open_stream_does_not_hold_up_a_stop(config, site, monkeypatch, tmp_path, capfd):
+    """`huginn serve` as a whole, on a page that never loads."""
+    site.link_home_to(3)
+    site.free = 1
+    site.gate.clear()
+    monkeypatch.setenv("HUGINN_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("HUGINN_BROWSER_BACKEND", "starsearch")
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+
+    def stop_during_a_stream():
+        with httpx.Client(transport=httpx.HTTPTransport(retries=8), timeout=20) as client:
+            body = {"url": HOME, "stream": True}
+            with client.stream("POST", f"http://127.0.0.1:{port}/v1/crawl", json=body) as answer:
+                lines = answer.iter_lines()
+                next(line for line in lines if HOME in line)
+                signal.raise_signal(signal.SIGTERM)
+                list(lines)  # Until one of the two ends it.
+
+    # uvicorn passes the signal on once it has stopped.
+    before = signal.signal(signal.SIGTERM, lambda *_: None)
+    try:
+        with ThreadPoolExecutor(1) as other:
+            streaming = other.submit(stop_during_a_stream)
+            commands.cli(["serve", "--port", str(port)], standalone_mode=False)
+            with pytest.raises(httpx.RemoteProtocolError):  # Not a timeout: the server ended it.
+                streaming.result()
+    finally:
+        signal.signal(signal.SIGTERM, before)
+    assert site.idle.is_set()
+    assert "Traceback" not in capfd.readouterr().err
+
+
+async def test_browser_that_does_not_close_does_not_hold_up_a_stop(config, monkeypatch, caplog):
+    monkeypatch.setattr(api, "_SECONDS_TO_CLOSE_BROWSER", 0.01)
+
+    async def serve_and_stop():
+        async with running(config):
+            monkeypatch.setattr(get_state().browser, "stop", asyncio.Event().wait)
+
+    await soon(serve_and_stop())
+    assert "The browser did not close" in caplog.text
 
 
 @pytest.mark.parametrize("form", ["sse", "jsonl"])

@@ -48,7 +48,8 @@ choose the address with `--host`. With a key any host name works. Without one,
 `uvicorn huginn.api:app` instead, that check of the address does not run, so set
 a key there too. Set one as well when a proxy on this machine changes the `Host`
 header to `127.0.0.1`: Huginn then takes every visitor of the proxy for a local
-program.
+program. Give `uvicorn` also `--timeout-graceful-shutdown 5`, or an open stream
+holds up a stop.
 
 ## 4. Try it
 

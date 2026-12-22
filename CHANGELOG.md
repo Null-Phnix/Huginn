@@ -85,6 +85,7 @@
 
 ### Fixed
 - **A second server on the same data folder does not start.** It ended every running job of the first one, even when it could not start itself because the port was taken. It now ends with code 3 and says why. This also holds between a container and the host, and for `uvicorn --workers`, which never worked with Huginn. Commands such as `huginn jobs` still work beside a server.
+- **A stop of `huginn serve` no longer waits for an open stream.** A crawl that streamed held it up until its last page, so Docker killed the server and the jobs were not told. Open requests now have 5 seconds, and a whole stop takes at most about 35. With `uvicorn huginn.api:app`, give `--timeout-graceful-shutdown 5`.
 - When `huginn serve` cannot start it says why in one line and ends with code 3. It stayed up without answering, so Docker did not start it again.
 - `benchmarks/bench.py` saves its result. It crashed just before that. The README has new measured numbers: the old ones said less memory than the program printed.
 - Two requests at the same time could swap their `skip_tls_verification`, and one page could get the status of another. Each now keeps its own.
