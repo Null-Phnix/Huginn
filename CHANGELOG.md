@@ -52,7 +52,7 @@
 - Summaries use the configured provider and model too.
 - **The commands of `huginn` end with 1 when they fail**, and write only the result to standard output.
 - `huginn watch` talks to the running server, where the watches live. `--selector` can be given more than once.
-- `huginn screenshot` has no `--viewport` any more. It never had an effect: the picture is always of the full page.
+- `huginn screenshot` has no `--full-page` and `--viewport` any more. They never had an effect.
 - `huginn_cli.py` prints JSON only, ends with 1 on a failure, and sends only what the API takes. `--start-urls` is gone, because the API has no such field.
 - The cache holds at most 100 MB and 10,000 pages. The oldest leave first, and an expired page leaves without anybody asking for it.
 
