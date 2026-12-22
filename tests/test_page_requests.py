@@ -10,7 +10,7 @@ import pytest
 from aiohttp import web
 from httpx import ASGITransport, AsyncClient
 
-from huginn import cache, circuit_breaker, starsearch_scrape, searcher
+from huginn import cache, circuit_breaker, searcher, starsearch_scrape
 from huginn.api import create_app
 from huginn.config import HuginnConfig
 from huginn.proxy import ProxyEndpoint, StaticProxyProvider
