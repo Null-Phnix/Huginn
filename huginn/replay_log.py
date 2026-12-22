@@ -15,6 +15,9 @@ from typing import Any, Dict, List, Optional
 
 import aiosqlite
 
+from .masking import without_secrets
+from .web_address import without_credentials
+
 logger = logging.getLogger(__name__)
 
 SCHEMA = """
@@ -39,6 +42,13 @@ CREATE INDEX IF NOT EXISTS idx_replay_status ON scrape_replay_log(status);
 _MAX_SUMMARY_LEN = 4096
 
 
+def _masked(request_json: Optional[str]) -> Optional[str]:
+    try:
+        return json.dumps(without_secrets(json.loads(request_json))) if request_json else None
+    except (ValueError, TypeError, AttributeError):
+        return None  # Not a request, so nobody can say what is in it.
+
+
 def _truncate(value: str, limit: int = _MAX_SUMMARY_LEN) -> str:
     if value and len(value) > limit:
         return value[:limit] + "…"
@@ -60,8 +70,26 @@ class ReplayLog:
         self._db = await aiosqlite.connect(self.db_path)
         self._db.row_factory = aiosqlite.Row
         await self._db.executescript(SCHEMA)
+        await self._mask_old_entries()
         await self._db.commit()
         logger.info(f"ReplayLog initialized: {self.db_path}")
+
+    async def _mask_old_entries(self):
+        """Take the secrets out of what an older version stored. It looks at each start, since that version may run again."""
+        await self._db.execute("PRAGMA secure_delete = ON")  # Or the old text stays in the free parts of the file.
+        cursor = await self._db.execute(
+            "SELECT id, url, request_json FROM scrape_replay_log WHERE url LIKE '%@%' "
+            "OR request_json LIKE '%\"headers\"%' OR request_json LIKE '%\"cookies\"%' OR request_json LIKE '%\"actions\"%'"
+        )
+        changed = [
+            (url, request_json, row["id"])
+            for row in await cursor.fetchall()
+            if (url := without_credentials(row["url"]), request_json := _masked(row["request_json"]))
+            != (row["url"], row["request_json"])
+        ]
+        if changed:
+            await self._db.executemany("UPDATE scrape_replay_log SET url = ?, request_json = ? WHERE id = ?", changed)
+            logger.info("Took the secrets out of %s old entries of the replay log", len(changed))
 
     async def close(self):
         """Close database connection."""
@@ -80,10 +108,10 @@ class ReplayLog:
         response_summary: Optional[Dict[str, Any]] = None,
         http_status: Optional[int] = None,
     ) -> str:
-        """Record a scrape attempt and return the log entry ID."""
+        """Record a scrape attempt, without the secrets in it, and return the log entry ID."""
         log_id = str(uuid.uuid4())
         now = datetime.now(timezone.utc).isoformat()
-        request_json = json.dumps(request, default=str) if request else None
+        request_json = json.dumps(without_secrets(request), default=str) if request else None
         summary_json = _truncate(json.dumps(response_summary, default=str)) if response_summary else None
         await self._db.execute(
             "INSERT INTO scrape_replay_log "
@@ -92,7 +120,7 @@ class ReplayLog:
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 log_id,
-                url,
+                without_credentials(url),
                 method,
                 status,
                 _truncate(error) if error else None,

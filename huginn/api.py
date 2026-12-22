@@ -233,7 +233,7 @@ def create_app(config: Optional[HuginnConfig] = None) -> FastAPI:
         create_watch_router,
     )
 
-    app.include_router(create_health_router(verify_api_key))
+    app.include_router(create_health_router(config, verify_api_key))
     app.include_router(create_scrape_router(config, verify_api_key))
     app.include_router(create_crawl_router(config, verify_api_key))
     app.include_router(create_map_router(config, verify_api_key))

@@ -1765,7 +1765,7 @@
           "Schedule"
         ],
         "summary": "Resume Schedule",
-        "description": "Resume a schedule. One that can never run again is a 400.",
+        "description": "Resume a schedule. One that can never run again is a 400 with the reason.",
         "operationId": "resume_schedule_v1_schedule__schedule_id__resume_post",
         "parameters": [
           {
@@ -7784,6 +7784,30 @@
               }
             ],
             "title": "Next Run"
+          },
+          "last_job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Job Id",
+            "description": "The job that the last run started. Empty when it could not start one."
+          },
+          "last_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Error",
+            "description": "Why the last run failed. Empty when it did not, or has not ended."
           }
         },
         "type": "object",
@@ -8015,7 +8039,7 @@
           "render_mode": {
             "type": "string",
             "title": "Render Mode",
-            "description": "Rendering mode: auto, full (configured browser), starsearch (forced/fail-closed), light (httpx)",
+            "description": "What reads the page. auto and full: StarSearch when it is set up, otherwise Playwright. starsearch: StarSearch only. light: one plain HTTP request and no browser.",
             "default": "auto"
           },
           "cookies": {
@@ -8045,7 +8069,7 @@
           "skipTlsVerification": {
             "type": "boolean",
             "title": "Skiptlsverification",
-            "description": "Read a site whose certificate is not valid, such as a self-signed one. Only Playwright can do that. StarSearch always checks the certificate, and the page fails with ssl_error. Where StarSearch runs, render_mode \"light\" lets Playwright read the page, unless the server turned that off.",
+            "description": "Read a site whose certificate is not valid, such as a self-signed one. Only Playwright can do that, with render_mode \"auto\" or \"full\" on a server without StarSearch. StarSearch and render_mode \"light\" always check the certificate, and the page fails with ssl_error.",
             "default": false
           },
           "mobile": {
@@ -8246,13 +8270,13 @@
           "render_mode": {
             "type": "string",
             "title": "Render Mode",
-            "description": "Rendering mode: auto, full (configured browser), starsearch (forced/fail-closed), light (httpx)",
+            "description": "What reads the page. auto and full: StarSearch when it is set up, otherwise Playwright. starsearch: StarSearch only. light: one plain HTTP request and no browser.",
             "default": "auto"
           },
           "skipTlsVerification": {
             "type": "boolean",
             "title": "Skiptlsverification",
-            "description": "Read a site whose certificate is not valid, such as a self-signed one. Only Playwright can do that. StarSearch always checks the certificate, and the page fails with ssl_error. Where StarSearch runs, render_mode \"light\" lets Playwright read the page, unless the server turned that off.",
+            "description": "Read a site whose certificate is not valid, such as a self-signed one. Only Playwright can do that, with render_mode \"auto\" or \"full\" on a server without StarSearch. StarSearch and render_mode \"light\" always check the certificate, and the page fails with ssl_error.",
             "default": false
           },
           "summary": {

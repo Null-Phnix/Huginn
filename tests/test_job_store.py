@@ -3,6 +3,7 @@ Tests for Huginn Job Store.
 """
 
 import json
+import sqlite3
 from datetime import datetime, timedelta
 
 import pytest
@@ -156,3 +157,22 @@ class TestJobStore:
 
         assert crawl_job["type"] == "crawl"
         assert extract_job["type"] == "extract"
+
+
+async def test_schedules_of_an_older_version_are_kept(temp_db):
+    with sqlite3.connect(temp_db) as old:
+        old.execute(
+            "CREATE TABLE schedules (id TEXT PRIMARY KEY, name TEXT NOT NULL, job_type TEXT NOT NULL, cron TEXT, "
+            "interval_seconds INTEGER, request_json TEXT NOT NULL, webhook_url TEXT, enabled INTEGER NOT NULL DEFAULT 1, "
+            "created_at TEXT NOT NULL, last_run TEXT, next_run TEXT)"
+        )
+        old.execute("INSERT INTO schedules (id, name, job_type, request_json, created_at) VALUES ('a', 'a', 'sweep', '{}', '')")
+    for _ in range(2):  # The second start finds it up to date.
+        store = JobStore(temp_db)
+        try:
+            await store.init()
+            await store.update_schedule("a", last_error="It failed")
+            [schedule] = await store.list_schedules()
+        finally:
+            await store.close()
+        assert (schedule["id"], schedule["last_error"]) == ("a", "It failed")

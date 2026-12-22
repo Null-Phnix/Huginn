@@ -2,10 +2,12 @@
 
 from typing import Dict
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .. import __version__
+from ..config import HuginnConfig
+from ..keyless import refuse_other_sites
 from ..metrics import get_per_endpoint_stats
 from ..models import (
     CircuitBreakersResponse,
@@ -41,8 +43,13 @@ class CircuitResetRequest(BaseModel):
         return domain
 
 
-def create_health_router(verify_api_key) -> APIRouter:
+def create_health_router(config: HuginnConfig, verify_api_key) -> APIRouter:
     router = APIRouter()
+
+    async def no_other_sites(request: Request) -> None:
+        """Open without the key where one is set, for the probes. Without one, no page of another site may read this."""
+        if not config.server.api_key:
+            refuse_other_sites(request, config.server.trusted_origins())
 
     def proxy_status(*, detailed: bool = False) -> dict:
         provider = get_state().proxy_provider
@@ -74,7 +81,7 @@ def create_health_router(verify_api_key) -> APIRouter:
             "half_open": states.count("half_open"),
         }
 
-    @router.get("/health", response_model=HealthResponse, tags=["Health"])
+    @router.get("/health", response_model=HealthResponse, tags=["Health"], dependencies=[Depends(no_other_sites)])
     async def health():
         """Comprehensive health check endpoint."""
         from ..starsearch_scrape import daemon_status
@@ -113,7 +120,7 @@ def create_health_router(verify_api_key) -> APIRouter:
             "egress": proxy_status(detailed=True),
         }
 
-    @router.get("/health/ready", response_model=ReadinessResponse, tags=["Health"])
+    @router.get("/health/ready", response_model=ReadinessResponse, tags=["Health"], dependencies=[Depends(no_other_sites)])
     async def readiness():
         """Kubernetes readiness probe — returns 503 if not ready."""
         state = get_state()

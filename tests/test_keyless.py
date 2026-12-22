@@ -58,8 +58,16 @@ async def test_without_a_key_a_local_page_and_a_trusted_origin_are_let_in(origin
     assert (await _ask(server, {"Origin": origin, "Sec-Fetch-Site": "cross-site"})).status_code == 200
 
 
-async def test_health_answers_a_probe_that_uses_another_name():
-    assert (await _ask(ServerConfig(), {"Host": "huginn.internal"}, "/health/live")).status_code == 200
+@pytest.mark.parametrize("path", ["/health", "/health/ready"])
+@pytest.mark.parametrize(("headers", "status"), [({"Host": "evil.example"}, 421), ({"Origin": "https://evil.example"}, 403)])
+async def test_without_a_key_health_tells_other_sites_nothing(path, headers, status):
+    assert (await _ask(ServerConfig(), headers, path)).status_code == status
+
+
+async def test_a_probe_may_use_another_name():
+    probe = {"Host": "huginn.internal"}
+    assert (await _ask(ServerConfig(), probe, "/health/live")).status_code == 200
+    assert (await _ask(ServerConfig(api_key=KEY), probe, "/health")).status_code == 200  # And needs no key.
 
 
 @pytest.mark.parametrize(("key", "status"), [(KEY, 200), ("wrong", 401)])

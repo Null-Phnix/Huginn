@@ -1,6 +1,8 @@
 """Tests for the ReplayLog SQLite-backed scrape audit trail."""
 
 import json
+import sqlite3
+from pathlib import Path
 
 import pytest_asyncio
 
@@ -243,3 +245,31 @@ class TestStats:
         assert stats["by_status"]["error"] == 1
         assert stats["by_method"]["scrape"] == 2
         assert stats["by_method"]["crawl"] == 1
+
+
+async def test_secrets_that_an_older_version_stored_leave_the_file(temp_db):
+    async def opened():
+        log = ReplayLog(temp_db)
+        await log.init()
+        return log
+
+    await (await opened()).close()
+    request = {"url": "https://ann:hush@site.example/a?q=1", "headers": {"X-Key": "hush"}, "cookies": {"session": "hush"}}
+    rows = {"kept": json.dumps(request), "broken": '{"headers": "hush', "plain": '{"url": "https://site.example/b"}'}
+    with sqlite3.connect(temp_db) as old:
+        old.executemany(
+            "INSERT INTO scrape_replay_log (id, url, request_json, created_at) VALUES (?, ?, ?, '')",
+            [(name, request["url"], stored) for name, stored in rows.items()],
+        )
+
+    log = await opened()
+    entries = {entry["id"]: entry for entry in await log.list_replay_logs()}
+    await log.close()
+
+    assert {entry["url"] for entry in entries.values()} == {"https://site.example/a?q=1"}
+    assert json.loads(entries["kept"]["request_json"]) == {
+        "url": "https://site.example/a?q=1", "headers": {"X-Key": "***"}, "cookies": {"session": "***"},
+    }
+    assert entries["broken"]["request_json"] is None
+    assert entries["plain"]["request_json"] == rows["plain"]
+    assert b"hush" not in Path(temp_db).read_bytes()

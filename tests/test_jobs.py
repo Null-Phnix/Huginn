@@ -14,6 +14,7 @@ import socket
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import httpx
 import pytest
@@ -793,6 +794,61 @@ async def test_resume_of_a_schedule_that_can_never_run_is_refused(client):
     assert (await client.get("/v1/schedule/old")).json()["status"] == "paused"
 
 
+@pytest.mark.parametrize(("job_type", "request_body", "reason"), [
+    ("probe", {"url": HOME}, "job_type must be one of"),
+    ("sweep", {"url": HOME, "depth": 2}, "request.depth: Extra inputs are not permitted"),
+])
+async def test_resume_of_a_schedule_with_a_job_that_cannot_run_is_refused(client, job_type, request_body, reason):
+    """Older versions stored any job without a look at it."""
+    await get_state().job_store.create_schedule("old", "old", job_type, {"request": request_body}, None, cron="0 9 * * *")
+    answer = await client.post("/v1/schedule/old/resume")
+    assert answer.status_code == 400
+    assert reason in answer.json()["detail"]
+    assert (await client.get("/v1/schedule/old")).json()["status"] == "paused"
+
+
+async def test_schedule_says_why_its_last_run_failed(config, site, clock):
+    async def last_error(client):
+        [schedule] = (await client.get("/v1/schedule")).json()
+        return schedule["last_error"]
+
+    async with running(config) as client:
+        made = await add_schedule(client)
+        tick = get_state().scheduler.tick
+        assert await last_error(client) is None
+
+        site.answers[HOME] = {"status_code": 404, "error": "HTTP 404"}
+        clock.ahead = real_time.timedelta(days=1)
+        await tick()
+        [job] = (await client.get("/v1/jobs")).json()["jobs"]
+        reason = (await ended(client, f"/v1/crawl/{job['id']}"))["error"]
+        assert "404" in reason
+        assert await last_error(client) == reason
+
+    async with running(config) as client:  # A restart, and long after the job was to be kept.
+        clock.ahead += real_time.timedelta(hours=20)
+        tick = get_state().scheduler.tick
+        assert await tick() == []
+        assert await last_error(client) == reason
+
+        site.answers.clear()
+        clock.ahead += real_time.timedelta(days=1)
+        assert await tick() == [made["id"]]
+        job_id = (await client.get(f"/v1/schedule/{made['id']}")).json()["last_job_id"]
+        assert (await ended(client, f"/v1/crawl/{job_id}"))["status"] == "completed"
+        assert await last_error(client) is None
+
+
+async def test_schedule_says_why_its_last_run_could_not_start(client, clock):
+    await get_state().job_store.create_schedule(
+        "old", "old", "probe", {"request": {"url": HOME}}, clock.now(real_time.timezone.utc), cron="0 9 * * *"
+    )
+    assert await get_state().scheduler.tick() == []
+    schedule = (await client.get("/v1/schedule/old")).json()
+    assert schedule["last_run"]
+    assert (schedule["last_job_id"], schedule["last_error"]) == (None, "A schedule cannot start this type of job")
+
+
 async def test_schedule_made_paused_is_kept(client, clock):
     made = await add_schedule(client, enabled=False)
     assert (made["status"], made["next_run"]) == ("paused", None)
@@ -952,3 +1008,25 @@ async def test_finished_job_is_deleted_when_its_time_is_up(client, site, clock):
     clock.ahead = real_time.timedelta(hours=3, minutes=2)
     await tick()
     assert (await client.get(job)).status_code == 404
+
+
+# ─── What is stored ──────────────────────────────────────────────────────────
+
+
+async def test_secrets_of_a_request_reach_the_site_and_no_record(client, config, site):
+    secrets = {"headers": {"X-Shop-Key": "hush-1"}, "cookies": {"session": "hush-2"}}
+    typing = {"actions": [{"type": "type", "selector": "#password", "text": "hush-3"}]}
+
+    await client.post("/v1/scrape", json={"url": HOME, **secrets, **typing})
+    assert (site.options["headers"], site.options["cookies"]) == (secrets["headers"], secrets["cookies"])
+    assert site.options["actions"][0]["text"] == "hush-3"
+    await ended(client, await start(client, "/v1/crawl", url=HOME, scrape_options={**secrets, **typing}))
+    assert site.options["headers"] == secrets["headers"]
+
+    [entry] = (await client.get("/v1/replay")).json()["entries"]
+    stored = json.loads(entry["request_json"])
+    assert stored["headers"] == {"X-Shop-Key": "***"}
+    assert stored["actions"][0] == {**stored["actions"][0], "selector": "#password", "text": "***"}
+    for path in ("/v1/replay", "/v1/jobs"):
+        assert "hush" not in (await client.get(path)).text
+    assert b"hush" not in Path(config.db_path).read_bytes()

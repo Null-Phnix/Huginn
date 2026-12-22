@@ -14,7 +14,7 @@ those clients add. A Firecrawl option that Huginn does not have is refused too.
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
-| `/health`, `/health/ready`, `/health/live` | GET | Health, readiness (503 when not ready) and liveness |
+| `/health`, `/health/ready`, `/health/live` | GET | Health, readiness (503 when not ready) and liveness. They need no key. On a server without one, only `/health/live` answers to a name other than `localhost` |
 | `/health/detailed`, `/v1/metrics` | GET | Authenticated egress, pool, and operation detail |
 | `/v1/search` | POST | Browser-rendered keyless search. `search_options` takes `country`, `language` and `tbs` (a time range). An engine that can keep to them goes first, and `metadata.ignored_filters` names each one the results do not keep to. When an automatic search finds nothing, look in `metadata.attempts` instead. All callers share one queue: an engine gets one search at a time, with a pause after each. The same search within some minutes is answered from memory (`metadata.cached`). When no engine has a turn in time the answer is `search_busy` with `retry_after_seconds`, never an empty list. `metadata.fit` of a result says whether it fits the question (`full`, `partial` or `none`), and the page of a result with `none` is not read. `browser_busy` means that every session of the local browser stayed taken |
 | `/v1/search/engines` | GET | Live health scores and circuit state of each search engine |
@@ -63,6 +63,10 @@ those clients add. A Firecrawl option that Huginn does not have is refused too.
 
 ## Watch and schedule
 
+Schedules are stored, with the whole request and any cookies or headers in it.
+Watches are not stored: after a restart of the server they are gone,
+and you have to start them again.
+
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/v1/watch` | POST | Start page change detection. `selectors` limits it to parts of the page |
@@ -70,9 +74,9 @@ those clients add. A Firecrawl option that Huginn does not have is refused too.
 | `/v1/watch/{url}/check` | POST | Manual check |
 | `/v1/watch/{url}` | DELETE | Stop watching |
 | `/v1/watches` | GET | List all watches |
-| `/v1/schedule` | POST/GET | Create or list cron and interval schedules. `job_type` is `sweep`, `distill` or `flock`, and `request` is the body of that job. Times are UTC. A schedule skips a turn while its last job still runs. After the last turn of a cron with a year, `next_run` is empty. `webhook_url` hears of each start, with the `job_id` |
+| `/v1/schedule` | POST/GET | Create or list cron and interval schedules. `job_type` is `sweep`, `distill` or `flock`, and `request` is the body of that job. Times are UTC. A schedule skips a turn while its last job still runs. After the last turn of a cron with a year, `next_run` is empty. `webhook_url` hears of each start, with the `job_id`. `last_job_id` is the job of the last run, and `last_error` says why that run failed |
 | `/v1/schedule/{id}` | GET/DELETE | Read or delete a schedule |
-| `/v1/schedule/{id}/pause`, `/v1/schedule/{id}/resume` | POST | Pause or resume a schedule. Resume answers 400 when it can never run again |
+| `/v1/schedule/{id}/pause`, `/v1/schedule/{id}/resume` | POST | Pause or resume a schedule. Resume answers 400 with the reason when it can never run again |
 
 ## Jobs, replay and circuit breakers
 
@@ -80,7 +84,7 @@ those clients add. A Firecrawl option that Huginn does not have is refused too.
 |----------|--------|-------------|
 | `/v1/jobs` | GET | List jobs |
 | `/v1/jobs/{id}` | DELETE | Delete a job and its result, and stop it when it still runs. Without this, a job is deleted one hour after it ended |
-| `/v1/replay`, `/v1/replay/{id}`, `/v1/replay/stats` | GET | The log of past scrapes |
+| `/v1/replay`, `/v1/replay/{id}`, `/v1/replay/stats` | GET | The log of past scrapes. The values of headers and cookies and typed text are stored as `***`. A query in an address is kept |
 | `/v1/replay/cleanup` | DELETE | Delete old entries of that log |
 | `/v1/circuit-breakers` | GET | Hosts Huginn has stopped asking for a while, and when it tries again |
 | `/v1/circuit-breakers/reset` | POST | Reset one host with `{"domain": "..."}`, or all with `{}` |

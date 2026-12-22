@@ -185,9 +185,15 @@ class DistillOptions(FirecrawlOptions):
 
 
 SKIP_TLS_VERIFICATION = (
-    "Read a site whose certificate is not valid, such as a self-signed one. Only Playwright can do that. "
-    "StarSearch always checks the certificate, and the page fails with ssl_error. "
-    'Where StarSearch runs, render_mode "light" lets Playwright read the page, unless the server turned that off.'
+    "Read a site whose certificate is not valid, such as a self-signed one. Only Playwright can do that, "
+    'with render_mode "auto" or "full" on a server without StarSearch. StarSearch and render_mode "light" '
+    "always check the certificate, and the page fails with ssl_error."
+)
+
+
+RENDER_MODE = (
+    "What reads the page. auto and full: StarSearch when it is set up, otherwise Playwright. "
+    "starsearch: StarSearch only. light: one plain HTTP request and no browser."
 )
 
 
@@ -206,7 +212,7 @@ class ScrapeOptions(FirecrawlOptions):
     scroll: bool = Field(False, description="Auto-scroll page to load dynamic content")
     render_mode: str = Field(
         "auto",
-        description="Rendering mode: auto, full (configured browser), starsearch (forced/fail-closed), light (httpx)",
+        description=RENDER_MODE,
     )
     cookies: Optional[Dict[str, str]] = None
     location: Optional[Location] = None
@@ -249,7 +255,7 @@ class ScrapeRequest(FirecrawlRequest):
     scroll: bool = Field(False, description="Auto-scroll page to load dynamic content before extraction")
     render_mode: str = Field(
         "auto",
-        description="Rendering mode: auto, full (configured browser), starsearch (forced/fail-closed), light (httpx)",
+        description=RENDER_MODE,
     )
     skip_tls_verification: bool = Field(False, alias="skipTlsVerification", description=SKIP_TLS_VERIFICATION)
     # Firecrawl parity: auto-generate a 1-2 sentence summary of the page
@@ -891,6 +897,8 @@ class ScheduleResponse(BaseModel):
     created_at: Optional[datetime] = None
     last_run: Optional[datetime] = None
     next_run: Optional[datetime] = None
+    last_job_id: Optional[str] = Field(None, description="The job that the last run started. Empty when it could not start one.")
+    last_error: Optional[str] = Field(None, description="Why the last run failed. Empty when it did not, or has not ended.")
 
 
 # ─── Research Endpoint ───────────────────────────────────────────────────────────

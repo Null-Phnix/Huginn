@@ -22,15 +22,15 @@ def _response(schedule: dict) -> ScheduleResponse:
     )
 
 
-def _check_request(req: ScheduleRequest) -> None:
+def _check_request(job_type: str, request: dict, refuse_with: int) -> None:
     """Refuse a job that could not run now, and not each time the schedule is due."""
     try:
-        check_scheduled_request(req.job_type, req.request)
+        check_scheduled_request(job_type, request)
     except ValidationError as e:
         problems = [f"request.{'.'.join(map(str, p['loc']))}: {p['msg']}" for p in e.errors()]
-        raise HTTPException(status_code=422, detail="; ".join(problems)) from e
+        raise HTTPException(status_code=refuse_with, detail="; ".join(problems)) from e
     except HuginnValueError as e:
-        raise HTTPException(status_code=422, detail=own_words(e)) from e
+        raise HTTPException(status_code=refuse_with, detail=own_words(e)) from e
 
 
 def create_schedule_router(config: HuginnConfig, verify_api_key) -> APIRouter:
@@ -42,7 +42,7 @@ def create_schedule_router(config: HuginnConfig, verify_api_key) -> APIRouter:
 
         With `enabled: false` it is stored paused, and resume starts it.
         """
-        _check_request(req)
+        _check_request(req.job_type, req.request, refuse_with=422)
         try:
             schedule = await get_state().scheduler.add_schedule(**req.model_dump())
         except HuginnValueError as e:
@@ -78,9 +78,12 @@ def create_schedule_router(config: HuginnConfig, verify_api_key) -> APIRouter:
 
     @router.post("/v1/schedule/{schedule_id}/resume", response_model=SuccessResponse, tags=["Schedule"])
     async def resume_schedule(schedule_id: str, auth=Depends(verify_api_key)):
-        """Resume a schedule. One that can never run again is a 400."""
+        """Resume a schedule. One that can never run again is a 400 with the reason."""
+        scheduler = get_state().scheduler
+        if schedule := await scheduler.get_schedule(schedule_id):
+            _check_request(schedule["job_type"], schedule["request"], refuse_with=400)
         try:
-            await get_state().scheduler.resume_schedule(schedule_id)
+            await scheduler.resume_schedule(schedule_id)
         except HuginnValueError as e:
             raise HTTPException(status_code=400, detail=own_words(e)) from e
         return {"success": True}

@@ -18,6 +18,7 @@
 - A page that timed out is left out of the next answers of `/v1/evidence` for three minutes, so not every caller waits for it. `skipped` says so. A page named in `urls` is always read, and so is one that now gets more time. A page that only waited in Huginn's own line for its site does not count as slow.
 - `HUGINN_CONTACT` adds a contact of your own to the `User-Agent` header of direct requests. It is empty unless you set it.
 - `DELETE /v1/memory/reports/{id}`, which the README named and which did not exist.
+- `GET /v1/schedule` says in `last_error` why the last run of a schedule failed, and in `last_job_id` which job it was. That failed job is kept until the next run.
 - `/v1/map` has `warnings`: the sitemaps that could not be read.
 - `huginn doctor` also checks the key of the configured model, change tracking, webhook signatures and the server.
 
@@ -61,7 +62,7 @@
 - **A crawl that read no page is `failed`**, with `success: false` and the reason in `error`. It was `completed` with nothing in it. When only some pages failed it is `completed` with `partial: true`, and `warnings` names each page that was not read. The end of a stream says the same.
 - `/v1/flock` refuses `webhook_url`. It never called one, because it answers with the pages. `/v1/batch/scrape` does.
 - Cancelling an unknown job is a 404. The answer to a cancel has `id` and `status`.
-- A schedule that could never run is refused when it is made: a bad cron expression, an interval of 0, an unknown `job_type`, or a wrong or unknown field in `request`, which is named.
+- A schedule that could never run is refused when it is made: a bad cron expression, an interval of 0, an unknown `job_type`, or a wrong or unknown field in `request`, which is named. Resume refuses such a schedule of an older version with 400 and the reason.
 - A crawl with a `limit` below 1 or a `max_depth` below 0 is refused. A `limit` of 0 used to mean 100.
 - An engine that answers with a bot check or HTTP 429 is left alone for 5 minutes at once, and twice as long each time it happens again, up to one hour. It was 30 seconds, after two failures.
 - When a search, a map or a page fails through a mistake in Huginn's own code, the log holds the traceback. The caller still gets only the kind of error.
@@ -152,7 +153,8 @@
 ### Security
 - The container of `docker-compose.yml` has a read-only file system, no new privileges, and one capability in place of the default set. It can run as a normal user: set `HUGINN_CONTAINER_USER`. An existing volume needs one command first, see `docs/DOCKER.md`. Without the setting it runs as root, as before.
 - A page that StarSearch refuses because the site's certificate is not valid is the error `ssl_error`. It is asked for once, and Playwright does not step in.
-- **A server without a key serves only this machine.** It refuses requests that call it by any name but `localhost` or a loopback address (421), and pages of other sites (403). A web page could reach it through a name that points at 127.0.0.1. `huginn serve` no longer starts on another address without a key. Nothing changes for a server with a key.
+- **A server without a key serves only this machine.** It refuses requests that call it by any name but `localhost` or a loopback address (421), and pages of other sites (403). A web page could reach it through a name that points at 127.0.0.1. `huginn serve` no longer starts on another address without a key. This holds for `/health` and `/health/ready` too. Only `/health/live` and the API pages `/docs`, `/redoc` and `/openapi.json` answer to every name: they say nothing about what the server does. Nothing changes for a server with a key.
+- **Secrets are no longer stored with the log of past scrapes and with the jobs.** `/v1/replay` and `/v1/jobs` gave back the values of `headers` and `cookies`, and text that an action typed, as they were sent. They now hold `***` in their place, and addresses have no user name and password. At its start Huginn does the same to the old entries of the log. A schedule still holds its whole request, because it needs it for each run. A query in an address is kept too, because it says which page it was.
 - `robots.txt` is fetched only from public addresses, checked again at each redirect, like a page.
 - Pages stand between markers with a random code in what a model is asked, so that a page cannot pass for the question or for another page.
 - `/v1/map` checks each address on the way to a sitemap: `robots.txt`, the index, the sitemap and where they lead. A private one is refused. It asked them without a check.

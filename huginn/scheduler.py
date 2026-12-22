@@ -50,7 +50,6 @@ class Scheduler:
         self.job_store = job_store
         self._running = False
         self._task: Optional[asyncio.Task] = None
-        self._last_job: Dict[str, str] = {}  # The job each schedule started last.
         self._webhooks = Background()
 
     # ─── Schedule CRUD ───────────────────────────────────────────────────────
@@ -139,6 +138,8 @@ class Scheduler:
             "created_at": parse_dt(row.get("created_at")),
             "last_run": parse_dt(row.get("last_run")),
             "next_run": parse_dt(row.get("next_run")),
+            "last_job_id": row["last_job_id"],
+            "last_error": row["last_error"] or row["job_error"],
         }
 
     # ─── Background loop ────────────────────────────────────────────────────
@@ -189,7 +190,7 @@ class Scheduler:
         # Before the start, so that one that cannot start waits for its next turn too.
         if not await self.job_store.take_turn(schedule_id, turn, _next_turn(schedule)):
             return False
-        last_job = self._last_job.get(schedule_id)
+        last_job = schedule["last_job_id"]
         if last_job and await self.job_store.is_unfinished(last_job):
             logger.warning(f"Schedule {schedule_id} skips a turn, because its job {last_job} still runs")
             return False
@@ -199,11 +200,12 @@ class Scheduler:
         job_id = error = None
         try:
             job_id = await self._start_job(schedule["job_type"], schedule["request"])
-            self._last_job[schedule_id] = job_id
         except Exception as e:
             logger.error("Error firing schedule %s: %s", schedule_id, own_words_and_place(e))
             error = own_words(e)
-        await self.job_store.update_schedule(schedule_id, last_run=fired_at)
+        await self.job_store.update_schedule(
+            schedule_id, last_run=fired_at, last_job_id=job_id, last_error=error
+        )
         if schedule["webhook_url"]:
             # Beside the tick, so that a slow receiver does not hold up the other schedules.
             self._webhooks.start(

@@ -145,9 +145,11 @@ async def test_schedule_that_cannot_start(failure):
     store = AsyncMock()
     scheduler = Scheduler(store)
     scheduler._start_job = AsyncMock(side_effect=failure)
-    schedule = {"id": "s", "name": "n", "job_type": "sweep", "request": {}, "webhook_url": None, "cron": None, "interval_seconds": 60}
+    schedule = {"id": "s", "name": "n", "job_type": "sweep", "request": {}, "webhook_url": None, "cron": None, "interval_seconds": 60, "last_job_id": None}
     store.is_unfinished.return_value = False
     assert await scheduler._fire_schedule(schedule, turn="now") is False
+    stored = store.update_schedule.call_args.kwargs["last_error"]
+    assert stored and "files.example" not in stored
 
 
 async def test_page_and_actions_of_playwright(failure):

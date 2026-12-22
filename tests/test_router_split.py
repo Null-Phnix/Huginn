@@ -193,7 +193,7 @@ class TestRouterFactories:
 
     def test_health_router(self):
         from huginn.routers import create_health_router
-        router = create_health_router(verify_api_key=None)
+        router = create_health_router(HuginnConfig(), verify_api_key=None)
         paths = self._get_router_paths(router)
         assert "/health" in paths
         assert "/health/detailed" in paths
