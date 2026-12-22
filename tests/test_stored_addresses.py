@@ -60,8 +60,8 @@ async def test_jobs_of_an_older_version_are_masked_at_the_start(tmp_path):
     with sqlite3.connect(path) as db:
         for job_id, status in (("over", "completed"), ("runs", "running")):
             db.execute(
-                "INSERT INTO jobs (id, type, status, request_json, created_at, updated_at) "
-                "VALUES (?, 'sweep', ?, ?, '2026-12-01', '2026-12-01')", (job_id, status, old),
+                "INSERT INTO jobs (id, type, status, request_json, result_json, error, created_at, updated_at) "
+                "VALUES (?, 'sweep', ?, ?, 'PASSWORD', 'PASSWORD', '2026-12-01', '2026-12-01')", (job_id, status, old),
             )
         db.execute(
             "INSERT INTO jobs (id, type, status, request_json, created_at, updated_at) "
@@ -71,8 +71,11 @@ async def test_jobs_of_an_older_version_are_masked_at_the_start(tmp_path):
     store = JobStore(path)
     await store.init()
     await store.convert_old_jobs()
+    shown = {job["id"]: job for job in await store.list_jobs()}  # As the command line shows it when the start ends here.
     await store.close()
 
+    assert (shown["runs"]["status"], shown["runs"]["result_json"], shown["runs"]["error"]) == ("running", None, None)
+    assert "PASSWORD" not in str(shown)
     assert not any(secret in stored(path, "over") for secret in SECRETS)
     assert json.loads(stored(path, "runs"))["webhook_url"] == HOOK
     assert not any(secret in stored(path, "runs") for secret in SECRETS[:3])
