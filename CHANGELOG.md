@@ -1,5 +1,49 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- **Evidence**: `POST /v1/evidence` searches, reads the best pages, and returns only the passages that fit a question, each with its address. `urls` reads up to 20 given pages instead. It uses no model. When the web search fails or does not fit, it searches Wikipedia, PubMed and Stack Exchange, and `searched` says so.
+- **PDFs**: `/v1/scrape` reads a PDF as text, with a heading for each page.
+- **Long pages in parts**: `max_chars` and `start_char` on `/v1/scrape` return one part, with an outline and the start of the next part. `page_version` makes a changed page the error `page_changed`. `query` returns only the passages that fit a question.
+- **Official sources**: when Stack Exchange, PubMed or PMC refuses the browser, the Markdown comes from the site's own free API, and `metadata.official_source` names it. This is not done for a request with a proxy, cookies, headers, actions, element selectors or change tracking.
+- **Search filters**: `country`, `language` and `tbs` (a time range) now have an effect. `metadata.applied_filters` and `metadata.ignored_filters` say which ones the results keep to, and why not.
+- **Files from a browser session**: open one with `allow_downloads: true`, then use `GET /v1/browser/sessions/{id}/downloads` and `/downloads/file?download_id=`. This needs an API key and a StarSearch that has the download commands.
+- New error codes: `file_download`, `page_changed`, `downloads_disabled`, `download_incomplete`, `ambiguous_download`, `no_fitting_results`, `no_evidence`.
+
+### Changed
+- Search results have to share words with the question. An engine whose results do not is marked down and the next one is asked. When none fit, the best ones come back with `low_relevance: true`.
+- A bot check is the error `captcha_detected`, whatever its HTTP status, and the message names the service. Huginn does not try to pass it.
+- A page with no text is the error `empty_content`. It was a success with nothing in it.
+- An address that gives a file and no page is the error `file_download`, at once. It was a slow `internal_error` or `navigation_failed`.
+- Errors carry only text that Huginn wrote, and an HTTP status or a known browser code. Text from a library or a page is no longer repeated, so do not match on old messages. Use `error_code`.
+- An address with a user name or password in it is refused.
+- `/v1/circuit-breakers/reset` refuses an unknown or empty field. It used to reset every host.
+- More than 3 extraction examples are refused. The rest used to be ignored.
+- `huginn scrape` exits 1 when the page gave nothing of what was asked for, also for an HTTP error such as 404. `huginn screenshot` exits 1 when it fails. Notes such as "Wrote ..." go to standard error, so standard output is JSON alone.
+- `requirements.txt` installs the `dev` extra too. `mcp` stays below version 2, which renamed a class the MCP server uses.
+- `uv.lock` covers Python 3.11.5 and newer. The package still installs on Python 3.10.
+- The Compose file looks for the key files below `$HOME`.
+- README, quick start, contributing guide and MCP guide describe Huginn as it is now, and what works without StarSearch.
+
+### Fixed
+- The status of a page is the one the site sent. A missing page or a bot check no longer counts as a success.
+- Links and images in the Markdown have full addresses. Tables used only for layout become text.
+- Two pages whose addresses differ only in upper and lower case no longer share a cache entry.
+- A page that moves on while it is read is read where it ends, and the picture is of the same page as the text.
+- After a 429 no new session asks the same host again.
+- A circuit breaker counts a late or cancelled result only when it still says something about the host.
+- `huginn scrape` and `huginn screenshot` replace an old picture only with a whole new one.
+- A cancelled request no longer leaves a new browser session open.
+- `huginn batch` reports a failure that came back as a result.
+
+### Security
+- Raised the locked packages with known vulnerabilities: aiohttp, black, certifi, filelock, mcp, multidict, oauthlib, opentelemetry-api, pyasn1, PyJWT, soupsieve and urllib3.
+- `orjson` has three open advisories and no fixed version. It comes with ChromaDB, and the way Huginn uses ChromaDB does not call it.
+- Queries, fragments, user names and passwords in addresses are kept out of logs and errors. Failed jobs no longer repeat a library's error text.
+- A PDF is fetched only from public addresses, checked again at each redirect, and read in a separate process with a time limit.
+- On Python older than 3.11.5, pip installs a `soupsieve` with known faults, because no fixed version runs there.
+
 ## [1.2.0] - 2026-05-06
 
 ### Added
