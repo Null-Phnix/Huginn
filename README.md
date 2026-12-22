@@ -42,7 +42,7 @@ page. No model is involved:
 }
 ```
 
-This is a real answer from 22 December 2026, shortened. The whole one has 1,200
+This is a real answer from 22 December 2026, shortened. The whole one has about 1,200
 characters of text from five passages, and some fields that are empty here.
 
 ## Quick start
