@@ -141,7 +141,7 @@ async def test_start_reads_past_old_rows_with_broken_addresses_and_does_so_once(
     await log.close()
     with sqlite3.connect(temp_db) as old:
         old.executemany(
-            "INSERT INTO scrape_replay_log (id, url, request_json, created_at) VALUES (?, ?, ?, '')",
+            "INSERT INTO scrape_replay_log (id, url, request_json, created_at) VALUES (?, ?, ?, '9999')",
             [(str(n), url, '{"url": "https://site.example/"}') for n, url in enumerate([*BROKEN, "https://ann:hush@site.example/a"])],
         )
     for _ in range(2):
@@ -162,11 +162,12 @@ async def test_start_ends_an_interrupted_job_whose_stored_request_cannot_be_read
         job_id = await store.create_job("crawl", {"url": HOME})
         await store.update_job(job_id, status="running")
         with sqlite3.connect(temp_db) as old:
-            old.execute("UPDATE jobs SET request_json = ? WHERE id = ?", ('{"url": "http://[x', job_id))
+            old.execute("UPDATE jobs SET request_json = ?, masked = 0 WHERE id = ?", ('{"url": "http://[x', job_id))
+        await store.convert_old_jobs()
         await tasks.end_interrupted_jobs()
         assert (await store.get_job(job_id))["status"] == "failed"
         assert [record.getMessage() for record in caplog.records if "cannot be read" in record.getMessage()] == [
-            f"The stored request of job {job_id} cannot be read, so no webhook is told that it was interrupted"
+            f"The request of job {job_id} cannot be read, so it is not kept and no webhook in it is told"
         ]
     finally:
         await store.close()

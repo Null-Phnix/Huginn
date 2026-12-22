@@ -104,6 +104,7 @@ class ReplayLog:
             "SELECT id, url, request_json, error, response_summary FROM scrape_replay_log WHERE masked < ? LIMIT ?",
             (_MASKED, _OLD_AT_ONCE),
         ):
+            await self._db.execute("BEGIN IMMEDIATE")  # To store each row by itself takes a hundred times as long.
             await self._db.executemany(
                 "UPDATE scrape_replay_log SET url = ?, request_json = ?, error = ?, response_summary = ?, masked = ? WHERE id = ?",
                 [
@@ -112,6 +113,7 @@ class ReplayLog:
                     for row in rows
                 ],
             )
+            await self._db.execute("COMMIT")
             done += len(rows)
         if done:
             logger.info("Took the secrets out of %s old entries of the replay log", done)
