@@ -64,6 +64,9 @@ async def _start(state: AppState, config: HuginnConfig) -> None:
         state.data_lock = lock_database(config.db_path)  # Before anything is written.
         state.job_store = JobStore(config.db_path)
         await state.job_store.init()
+        # Only here, because it needs the lock. The expired ones go first, so that no work is done for them.
+        await state.job_store.cleanup_expired()
+        await state.job_store.convert_old_jobs()
         await end_interrupted_jobs()
         # The replay log shares the same data directory.
         state.replay_log = ReplayLog(config.db_path)
@@ -81,7 +84,7 @@ async def _start(state: AppState, config: HuginnConfig) -> None:
     state.proxy_provider = build_proxy_provider(config)
 
     # Initialize scheduler
-    state.scheduler = Scheduler(state.job_store)
+    state.scheduler = Scheduler(state.job_store, state.replay_log)
     state.scheduler.start()
     logger.info("Scheduler started")
     register_scheduler_handlers()

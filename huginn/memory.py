@@ -12,9 +12,11 @@ import logging
 import os
 import threading
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 from .errors import HuginnRuntimeError
+from .masking import GivenAddresses
+from .private_files import make_own_folder
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +56,7 @@ class ResearchMemory:
                     import chromadb
                 except ImportError as exc:
                     raise HuginnRuntimeError("Research memory needs the package chromadb") from exc
+                make_own_folder(self.data_dir)
                 self._collection = chromadb.PersistentClient(path=self.data_dir).get_or_create_collection(
                     name=self.collection_name,
                     embedding_function=_embedding_function(),
@@ -61,8 +64,11 @@ class ResearchMemory:
                 )
             return self._collection
 
-    async def store_research(self, report: Any) -> str:
-        """Keep a ResearchReport with its findings and citations. Returns its id."""
+    async def store_research(self, report: Any, given: Iterable[str] = ()) -> str:
+        """Keep a ResearchReport with its findings and citations. Returns its id.
+
+        The secrets in the *given* addresses, which a caller sent and no search found, are not kept.
+        """
         now = datetime.now(timezone.utc).isoformat()
         report_id = _id(report.query, now)
         common = {"report_id": report_id, "stored_at": now}
@@ -103,11 +109,13 @@ class ResearchMemory:
             },
         )
 
+        addresses = GivenAddresses(given)
+
         def write() -> None:
             self._open().upsert(
                 ids=list(items),
-                documents=[text for text, _ in items.values()],
-                metadatas=[metadata for _, metadata in items.values()],
+                documents=[addresses.hide(text) for text, _ in items.values()],
+                metadatas=[addresses.hide_values(metadata, ("type", "report_id", "stored_at")) for _, metadata in items.values()],
             )
 
         await asyncio.to_thread(write)

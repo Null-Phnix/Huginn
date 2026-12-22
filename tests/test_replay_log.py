@@ -1,10 +1,14 @@
 """Tests for the ReplayLog SQLite-backed scrape audit trail."""
 
+import asyncio
 import json
 import sqlite3
+import threading
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
+import aiosqlite
+import pytest
 import pytest_asyncio
 
 from huginn import replay_log as replay_log_module
@@ -256,11 +260,11 @@ async def test_secrets_that_an_older_version_stored_leave_the_file(temp_db):
         return log
 
     await (await opened()).close()
-    request = {"url": "https://ann:hush@site.example/a?q=1", "headers": {"X-Key": "hush"}, "cookies": {"session": "hush"}}
+    request = {"url": "https://ann:hush@site.example/a?q=hush", "headers": {"X-Key": "hush"}, "cookies": {"session": "hush"}}
     rows = {"kept": json.dumps(request), "broken": '{"headers": "hush', "plain": '{"url": "https://site.example/b"}'}
     with sqlite3.connect(temp_db) as old:
         old.executemany(
-            "INSERT INTO scrape_replay_log (id, url, request_json, created_at) VALUES (?, ?, ?, '')",
+            "INSERT INTO scrape_replay_log (id, url, request_json, created_at) VALUES (?, ?, ?, '9999')",
             [(name, request["url"], stored) for name, stored in rows.items()],
         )
 
@@ -268,9 +272,9 @@ async def test_secrets_that_an_older_version_stored_leave_the_file(temp_db):
     entries = {entry["id"]: entry for entry in await log.list_replay_logs()}
     await log.close()
 
-    assert {entry["url"] for entry in entries.values()} == {"https://site.example/a?q=1"}
+    assert {entry["url"] for entry in entries.values()} == {"https://site.example/a?q=***"}
     assert json.loads(entries["kept"]["request_json"]) == {
-        "url": "https://site.example/a?q=1", "headers": {"X-Key": "***"}, "cookies": {"session": "***"},
+        "url": "https://site.example/a?q=***", "headers": {"X-Key": "***"}, "cookies": {"session": "***"},
     }
     assert entries["broken"]["request_json"] is None
     assert entries["plain"]["request_json"] == rows["plain"]
@@ -285,22 +289,77 @@ async def test_entries_are_masked_once(temp_db, monkeypatch):
         assert "masked" not in (await log.list_replay_logs())[0]
     finally:
         await log.close()
-    looked_at = Mock(wraps=replay_log_module._masked)
-    monkeypatch.setattr(replay_log_module, "_masked", looked_at)
+    looked_at = Mock(wraps=replay_log_module._without_secrets)
+    monkeypatch.setattr(replay_log_module, "_without_secrets", looked_at)
     with sqlite3.connect(temp_db) as old:  # An older version names its columns, and knows none for this.
-        old.execute("INSERT INTO scrape_replay_log (id, url, request_json, created_at) VALUES ('old', 'x', '{}', '')")
+        old.execute("INSERT INTO scrape_replay_log (id, url, request_json, created_at) VALUES ('old', 'x', '{}', '9999')")
     for _ in range(2):
         again = ReplayLog(temp_db)
         await again.init()
         await again.close()
-    looked_at.assert_called_once_with("{}")
+    looked_at.assert_called_once_with("x", {}, None, None)
+
+
+async def test_error_and_summary_hold_no_secret_of_the_address(temp_db):
+    url, shown = "https://site.example/a?token=long-secret&q=lamp", "https://site.example/a?token=***&q=***"
+    said = {"error": f"No answer from {url}, and long-secret is wrong", "summary": {"url": url, "title": "A lamp", "seen": "long-secret"}}
+    log = ReplayLog(temp_db)
+    await log.init()
+    await log.log_scrape(url, error=said["error"], response_summary=said["summary"])
+    await log.close()
+    with sqlite3.connect(temp_db) as old:
+        old.executemany(
+            "INSERT INTO scrape_replay_log (id, url, request_json, error, response_summary, created_at, masked) VALUES (?, ?, ?, ?, ?, '9999', ?)",
+            [(f"{masked}", url, json.dumps({"url": url}), said["error"], json.dumps(said["summary"]), masked) for masked in (0, 1)],
+        )
+    await log.init()
+    entries = await log.list_replay_logs()
+    await log.close()
+    assert len(entries) == 3 and b"long-secret" not in Path(temp_db).read_bytes()
+    for entry in entries:
+        assert entry["error"] == f"No answer from {shown}, and *** is wrong"
+        assert json.loads(entry["response_summary"]) == {"url": shown, "title": "A lamp", "seen": "***"}
+
+
+async def test_old_entries_are_masked_a_few_at_a_time_and_a_cut_off_start_goes_on(temp_db, monkeypatch):
+    await (await opened(temp_db)).close()
+    with sqlite3.connect(temp_db) as old:
+        old.executemany("INSERT INTO scrape_replay_log (id, url, created_at) VALUES (?, 'https://site.example/?key=hush', '9999')", [(n,) for n in range(5)])
+    monkeypatch.setattr(replay_log_module, "_OLD_AT_ONCE", 2)
+    executemany, at_once = aiosqlite.Connection.executemany, []
+
+    async def cut_off_at_the_second(self, sql, rows):
+        at_once.append(len(rows))
+        if len(at_once) == 2:
+            raise asyncio.CancelledError
+        await executemany(self, sql, rows)
+
+    monkeypatch.setattr(aiosqlite.Connection, "executemany", cut_off_at_the_second)
+    with pytest.raises(asyncio.CancelledError):
+        await opened(temp_db)
+    with sqlite3.connect(temp_db) as left:
+        assert [row[0] for row in left.execute("SELECT count(*) FROM scrape_replay_log WHERE url LIKE '%hush'")] == [3]
+    log = await opened(temp_db)
+    assert {entry["url"] for entry in await log.list_replay_logs()} == {"https://site.example/?key=***"}
+    await log.close()
+    assert at_once == [2, 2, 2, 1]
+
+
+async def opened(path):
+    log = ReplayLog(path)
+    try:
+        await log.init()
+    except BaseException:
+        await log.close()
+        raise
+    return log
 
 
 async def test_database_of_an_older_version_gets_its_entries_masked(temp_db):
     with sqlite3.connect(temp_db) as old:
         old.executescript(replay_log_module.SCHEMA.replace(",\n    masked INTEGER NOT NULL DEFAULT 0", ""))
         old.execute(
-            "INSERT INTO scrape_replay_log (id, url, request_json, created_at) VALUES ('old', 'x', ?, '')",
+            "INSERT INTO scrape_replay_log (id, url, request_json, created_at) VALUES ('old', 'x', ?, '9999')",
             [json.dumps({"headers": {"X-Key": "hush"}})],
         )
     log = ReplayLog(temp_db)
@@ -309,3 +368,92 @@ async def test_database_of_an_older_version_gets_its_entries_masked(temp_db):
         assert json.loads((await log.get_replay_log("old"))["request_json"]) == {"headers": {"X-Key": "***"}}
     finally:
         await log.close()
+
+
+@pytest.mark.parametrize(("address", "stored"), [
+    ("https://site.example/a=1?key=hush&page=&flag#at=hush", "https://site.example/a=1?key=***&page=&***#at=***"),
+    ("https://site.example/?next=/b?key=hush", "https://site.example/?next=***"),
+    ("https://site.example/a#part", "https://site.example/a#part"),
+])
+async def test_values_in_the_query_of_an_address_are_not_stored(temp_db, address, stored):
+    request = {"url": address, "urls": [address], "scrape_options": {"url": address}}
+    log = ReplayLog(temp_db)
+    await log.init()
+    try:
+        await log.log_scrape(address, request=request)
+        [entry] = await log.list_replay_logs(url=address)  # It is found by the whole address too.
+    finally:
+        await log.close()
+    assert entry["url"] == stored
+    assert json.loads(entry["request_json"]) == {"url": stored, "urls": [stored], "scrape_options": {"url": stored}}
+    assert b"hush" not in Path(temp_db).read_bytes()
+
+
+async def test_entries_of_1_4_0_lose_the_values_of_their_query(temp_db):
+    log = ReplayLog(temp_db)
+    await log.init()
+    await log.close()
+    address = "https://site.example/?key=hush"
+    with sqlite3.connect(temp_db) as old:
+        old.execute(
+            "INSERT INTO scrape_replay_log (id, url, request_json, created_at, masked) VALUES ('old', ?, ?, '9999', 1)",
+            [address, json.dumps({"url": address})],
+        )
+    await log.init()
+    await log.close()
+    assert b"hush" not in Path(temp_db).read_bytes()
+
+
+@pytest.mark.parametrize("old", [False, True])
+async def test_secret_of_the_address_goes_from_the_whole_request(temp_db, old):
+    url, request = "https://site.example/?token=long-secret", {
+        "url": "https://site.example/items/long-secret", "headers": {"long-secret": "x"},
+        "actions": [{"type": "click", "selector": "[data-token='long-secret']"}],
+    }
+    log = ReplayLog(temp_db)
+    await log.init()
+    if old:
+        await log.close()
+        with sqlite3.connect(temp_db) as database:
+            database.execute(
+                "INSERT INTO scrape_replay_log (id, url, request_json, created_at) VALUES ('old', ?, ?, '9999')", (url, json.dumps(request))
+            )
+        await log.init()
+    else:
+        await log.log_scrape(url, request=request)
+    [entry] = await log.list_replay_logs()
+    await log.close()
+    assert json.loads(entry["request_json"]) == {
+        "url": "https://site.example/items/***", "headers": {"***": "***"},
+        "actions": [{"type": "click", "selector": "[data-token='***']"}],
+    }
+
+
+@pytest.mark.parametrize("depth", [700, 100_000])  # One that can be read and not be searched, and one that cannot be read.
+async def test_request_that_is_nested_too_deep_does_not_keep_the_others_from_being_read(temp_db, depth):
+    await (log := ReplayLog(temp_db)).init()
+    await log.close()
+    deep = '{"url": "https://site.example/", "schema": ' + '{"a": ' * depth + '"long-secret"' + "}" * depth + "}"
+    with sqlite3.connect(temp_db) as database:
+        database.executemany(
+            "INSERT INTO scrape_replay_log (id, url, request_json, created_at) VALUES (?, 'https://site.example/?token=long-secret', ?, '9999')",
+            [("a", deep), ("b", '{"url": "https://site.example/?token=long-secret"}')],
+        )
+    await log.init()
+    entries = {entry["id"]: entry["request_json"] for entry in await log.list_replay_logs()}
+    await log.close()
+    assert json.loads(entries["b"]) == {"url": "https://site.example/?token=***"}
+    assert "long-secret" not in str(entries)
+
+
+@pytest.mark.parametrize("ends", [sqlite3.OperationalError, asyncio.CancelledError])
+async def test_log_that_did_not_open_leaves_no_connection(temp_db, monkeypatch, ends):
+    monkeypatch.setattr(ReplayLog, "_mask_old_entries", AsyncMock(side_effect=ends))
+    before = threading.active_count()
+    with pytest.raises(ends):
+        await ReplayLog(temp_db).init()
+    for _ in range(100):  # The thread ends a moment after the connection.
+        if threading.active_count() == before:
+            break
+        await asyncio.sleep(0.05)
+    assert threading.active_count() == before

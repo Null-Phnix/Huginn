@@ -1182,6 +1182,7 @@ async def _doctor():
         table.add_row(check.component, f"[{color}]{check.status.value.upper()}[/{color}]", check.details)
 
     from .config import load_config
+    from .private_files import make_own_folder
     cfg = load_config()
     data_dir = Path(cfg.data_dir) if not isinstance(cfg.data_dir, Path) else cfg.data_dir
     db_path = Path(cfg.db_path) if not isinstance(cfg.db_path, Path) else cfg.db_path
@@ -1201,7 +1202,7 @@ async def _doctor():
         s.close()
 
     try:
-        data_dir.mkdir(parents=True, exist_ok=True)
+        make_own_folder(data_dir)
         test_file = data_dir / ".write_test"
         test_file.write_text("ok")
         test_file.unlink()

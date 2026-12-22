@@ -9,6 +9,7 @@ import os
 from typing import Optional
 
 from .errors import HuginnRuntimeError
+from .private_files import make_folder
 
 try:
     import fcntl
@@ -24,10 +25,10 @@ def lock_database(db_path: str) -> Optional[int]:
     Raises HuginnRuntimeError when another server has it. None where files cannot be locked.
     The command line does not ask for the lock: it may read beside a server.
     """
-    path = f"{db_path}.lock"
-    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    path = f"{os.path.realpath(db_path)}.lock"  # One lock for the file, by whatever link it is reached.
+    make_folder(os.path.dirname(path))
     # Reading is enough for a lock, so a file made by another user, such as root in a container, will do.
-    file = os.open(path, os.O_RDONLY | os.O_CREAT, 0o644)
+    file = os.open(path, os.O_RDONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o644)
     try:
         if fcntl is None:
             raise OSError("this system has no flock")

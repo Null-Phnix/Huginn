@@ -7,14 +7,15 @@ Stores job state, results, and metadata.
 
 import json
 import logging
-import os
+import sqlite3
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, List, Optional
 
 import aiosqlite
 
-from .masking import without_secrets
+from .database import open_database
+from .masking import GivenAddresses, without_webhook
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +31,17 @@ _READ_SCHEDULES = (
     "SELECT schedules.*, jobs.error AS job_error FROM schedules "
     "LEFT JOIN jobs ON jobs.id = schedules.last_job_id AND jobs.status = 'failed'"
 )
+_NEW_COLUMNS = (
+    ("schedules", "last_job_id", "TEXT"),
+    ("schedules", "last_error", "TEXT"),
+    ("jobs", "masked", "INTEGER NOT NULL DEFAULT 0"),
+)
+# In place of a request that is no JSON object. It could hold a secret at any place.
+_UNREADABLE = {"unreadable": "This request was stored by an older version and could not be read"}
+_NOT_CONVERTED = "This job is of an older version and not converted yet. The next start of huginn serve does it"
+_DROPPED = "The result was dropped at the update of Huginn, because it could hold secrets of the address. Start the job again"
+# A longer result of an older version that holds a secret is dropped: to take it apart needs many times its size in memory.
+_LONGEST_TO_CONVERT = 20_000_000
 INTERRUPTED = "Interrupted: the service stopped while this job ran. Start it again."
 
 SCHEMA = """
@@ -44,7 +56,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     updated_at TEXT NOT NULL,
     expires_at TEXT,
     completed INTEGER DEFAULT 0,
-    total INTEGER
+    total INTEGER,
+    masked INTEGER NOT NULL DEFAULT 0 -- 1 when no secret is left in the row, but for the webhook of a job that is not over.
 );
 
 CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
@@ -70,11 +83,40 @@ CREATE INDEX IF NOT EXISTS idx_schedules_enabled ON schedules(enabled);
 """
 
 
-def _stored_request(text: Optional[str]) -> Any:
-    """What a row holds as its request. None for text that is no JSON, so that one row costs only itself."""
+def _stored_request(text: Any) -> Optional[dict]:
+    """What a row holds as its request. None for anything but a JSON object, so that one row costs only itself."""
     try:
-        return json.loads(text) if text else None
-    except ValueError:
+        request = json.loads(text) if text else None
+    except (ValueError, RecursionError):
+        return None
+    return request if isinstance(request, dict) else None
+
+
+def _with_site_of_webhook(request_json: Any) -> str:
+    """A stored request with only the site of its webhook."""
+    request = _stored_request(request_json)
+    return json.dumps(_UNREADABLE if request is None else without_webhook(request))
+
+
+def _shown(row: aiosqlite.Row) -> dict:
+    """A job as a caller may see it. The webhook is named by its site only, also while the whole address is still needed."""
+    job = dict(row)
+    if not job.pop("masked"):
+        return {**job, "request_json": json.dumps({"unreadable": _NOT_CONVERTED}), "result_json": None, "error": _NOT_CONVERTED}
+    return {**job, "request_json": _with_site_of_webhook(job["request_json"])}
+
+
+def _old_result(given: GivenAddresses, result: Any) -> Optional[str]:
+    """The result of an older version without the secrets of its request. None for one that cannot be kept."""
+    if not isinstance(result, str):
+        return None
+    if given.hide_in_log(result) == result:
+        return result
+    if len(result) > _LONGEST_TO_CONVERT:
+        return None
+    try:
+        return json.dumps(given.hide_result(json.loads(result)))
+    except (ValueError, RecursionError):
         return None
 
 
@@ -86,24 +128,47 @@ class JobStore:
         self._db: Optional[aiosqlite.Connection] = None
 
     async def init(self):
-        """Initialize database connection and schema."""
-        db_dir = os.path.dirname(self.db_path)
-        if db_dir:
-            os.makedirs(db_dir, exist_ok=True)
-        self._db = await aiosqlite.connect(self.db_path)
-        self._db.row_factory = aiosqlite.Row
-        await self._db.executescript(SCHEMA)
-        await self._add_new_columns()
-        await self._db.commit()
+        """Open the database. The server calls cleanup_expired() and convert_old_jobs() after it, and nobody else does."""
+        self._db = await open_database(self.db_path, SCHEMA, _NEW_COLUMNS)
+        await self._db.create_function("with_site_of_webhook", 1, _with_site_of_webhook)
         logger.info(f"JobStore initialized: {self.db_path}")
 
-    async def _add_new_columns(self):
-        """Bring a database of an older version up to date. That version can still use it afterwards."""
-        cursor = await self._db.execute("PRAGMA table_info(schedules)")
-        known = {column["name"] for column in await cursor.fetchall()}
-        for name in ("last_job_id", "last_error"):
-            if name not in known:
-                await self._db.execute(f"ALTER TABLE schedules ADD COLUMN {name} TEXT")
+    async def convert_old_jobs(self) -> None:
+        """Take the secrets out of the jobs that an older version stored.
+
+        One at a time, so that a start that is cut off goes on from there at the next one.
+        """
+        old = await self._db.execute_fetchall("SELECT rowid FROM jobs WHERE masked = 0")
+        for (rowid,) in old:
+            [job] = await self._db.execute_fetchall(
+                f"SELECT id, request_json, result_json, error, status, {_UNFINISHED} AS goes_on FROM jobs WHERE rowid = ?", (rowid,)
+            )
+            await self._db.execute(
+                "UPDATE jobs SET request_json = ?, result_json = ?, error = ?, status = ?, masked = 1 WHERE rowid = ?",
+                (*self._converted(dict(job)), rowid),
+            )
+        if not old:
+            return
+        logger.info("Looked for secrets in %s stored jobs and took them out", len(old))
+        try:
+            await self._db.execute("VACUUM")  # An older version leaves what it deletes or changes in the free parts of the file.
+        except sqlite3.OperationalError as exc:  # Such as a disk that has no room for a copy.
+            logger.warning("The free parts of the database can still hold secrets of old jobs (%s)", exc.sqlite_errorname)
+
+    @staticmethod
+    def _converted(job: dict) -> tuple:
+        """Request, result, error and status of an old job, as they are stored now."""
+        request, result, error, status = _stored_request(job["request_json"]), job["result_json"], job["error"], job["status"]
+        given = GivenAddresses.of_request(request)
+        if request is not None:
+            request = given.hide_request(request, keep_webhook=bool(job["goes_on"]))
+            result, error = result and _old_result(given, result), error and given.hide_in_log(str(error))
+        else:
+            logger.warning("The request of job %s cannot be read, so it is not kept and no webhook in it is told", job["id"])
+            result, error = None, error and _DROPPED  # Nobody can say which secrets they hold.
+        if job["result_json"] and not result:
+            status, error = "failed", _DROPPED
+        return json.dumps(_UNREADABLE if request is None else request), result, error, status
 
     async def close(self):
         """Close database connection."""
@@ -112,26 +177,26 @@ class JobStore:
             self._db = None
 
     async def create_job(self, job_type: str, request: dict, ttl: int = 3600) -> str:
-        """Create a new job and return its ID. The stored request only tells what was asked, so it holds no secrets."""
+        """Create a new job and return its ID. The stored request only tells what was asked, so it holds no secrets.
+
+        Its webhook is the one address that is still needed. It stays whole until the job is over.
+        """
         job_id = str(uuid.uuid4())
+        request = GivenAddresses.of_request(request).hide_request(request, keep_webhook=True)
         now = datetime.now(timezone.utc).isoformat()
         expires = (datetime.now(timezone.utc) + timedelta(seconds=ttl)).isoformat()
         await self._db.execute(
-            "INSERT INTO jobs (id, type, status, request_json, created_at, updated_at, expires_at) "
-            "VALUES (?, ?, 'pending', ?, ?, ?, ?)",
-            (job_id, job_type, json.dumps(without_secrets(request)), now, now, expires)
+            "INSERT INTO jobs (id, type, status, request_json, created_at, updated_at, expires_at, masked) "
+            "VALUES (?, ?, 'pending', ?, ?, ?, ?, 1)",
+            (job_id, job_type, json.dumps(request), now, now, expires)
         )
-        await self._db.commit()
         logger.info(f"Created {job_type} job: {job_id}")
         return job_id
 
     async def get_job(self, job_id: str) -> Optional[dict]:
         """Get job details by ID."""
-        cursor = await self._db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,))
-        row = await cursor.fetchone()
-        if not row:
-            return None
-        return dict(row)
+        rows = await self._db.execute_fetchall("SELECT * FROM jobs WHERE id = ?", (job_id,))
+        return _shown(rows[0]) if rows else None
 
     async def update_job(
         self,
@@ -153,7 +218,7 @@ class JobStore:
             sets.append("status = ?")
             params.append(status)
             if status not in ("pending", "running"):
-                sets.append(_KEEP_FROM)
+                sets += ["request_json = with_site_of_webhook(request_json)", _KEEP_FROM]
                 params.append(now)
         if job_result is not None:
             sets.append("result_json = ?")
@@ -171,28 +236,29 @@ class JobStore:
         cursor = await self._db.execute(
             f"UPDATE jobs SET {', '.join(sets)} WHERE id = ? AND {_UNFINISHED}", params
         )
-        await self._db.commit()
         return cursor.rowcount > 0
 
     async def is_unfinished(self, job_id: str) -> bool:
         """Whether this job waits or runs. False for one that does not exist."""
-        cursor = await self._db.execute(f"SELECT 1 FROM jobs WHERE id = ? AND {_UNFINISHED}", (job_id,))
-        return await cursor.fetchone() is not None
+        return bool(await self._db.execute_fetchall(f"SELECT 1 FROM jobs WHERE id = ? AND {_UNFINISHED}", (job_id,)))
 
     async def fail_interrupted_jobs(self) -> List[dict]:
-        """End the jobs that ran when the service stopped, and return `id`, `request_json` and `created_at` of each.
+        """End the jobs that ran when the service stopped, and return `id`, `webhook_url` and `created_at` of each.
 
         Only the service may call this, before it starts a job. Another process,
         such as the command line, opens the same database while those jobs run.
         """
         now = datetime.now(timezone.utc).isoformat()
-        cursor = await self._db.execute(
-            f"UPDATE jobs SET status = 'failed', error = ?, updated_at = ?, {_KEEP_FROM} "
-            f"WHERE {_UNFINISHED} RETURNING id, request_json, created_at",
+        rows = await self._db.execute_fetchall(f"SELECT id, request_json, created_at FROM jobs WHERE {_UNFINISHED}")
+        interrupted = [
+            {"id": row["id"], "created_at": row["created_at"], "webhook_url": (_stored_request(row["request_json"]) or {}).get("webhook_url")}
+            for row in rows
+        ]
+        await self._db.execute(
+            f"UPDATE jobs SET status = 'failed', error = ?, updated_at = ?, {_KEEP_FROM}, "
+            f"request_json = with_site_of_webhook(request_json) WHERE {_UNFINISHED}",
             (INTERRUPTED, now, now),
         )
-        interrupted = [dict(row) for row in await cursor.fetchall()]
-        await self._db.commit()
         if interrupted:
             logger.warning("%s jobs were interrupted when the service stopped", len(interrupted))
         return interrupted
@@ -200,17 +266,16 @@ class JobStore:
     async def list_jobs(self, status: Optional[str] = None, limit: int = 50) -> List[dict]:
         """List jobs, optionally filtered by status."""
         if status:
-            cursor = await self._db.execute(
+            rows = await self._db.execute_fetchall(
                 "SELECT * FROM jobs WHERE status = ? ORDER BY created_at DESC LIMIT ?",
                 (status, limit)
             )
         else:
-            cursor = await self._db.execute(
+            rows = await self._db.execute_fetchall(
                 "SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?",
                 (limit,)
             )
-        rows = await cursor.fetchall()
-        return [dict(r) for r in rows]
+        return [_shown(row) for row in rows]
 
     # ─── Schedules ───────────────────────────────────────────────────────────────
 
@@ -227,24 +292,21 @@ class JobStore:
             (schedule_id, name, job_type, json.dumps(request), cron, interval_seconds,
              webhook_url, int(next_run is not None), now, next_run.isoformat() if next_run else None)
         )
-        await self._db.commit()
         logger.info(f"Created schedule: {schedule_id} ({name})")
         return schedule_id
 
     async def get_schedule(self, schedule_id: str) -> Optional[dict]:
         """Get schedule by ID."""
-        cursor = await self._db.execute(f"{_READ_SCHEDULES} WHERE schedules.id = ?", (schedule_id,))
-        row = await cursor.fetchone()
-        if not row:
+        rows = await self._db.execute_fetchall(f"{_READ_SCHEDULES} WHERE schedules.id = ?", (schedule_id,))
+        if not rows:
             return None
-        result = dict(row)
+        result = dict(rows[0])
         result["request_json"] = _stored_request(result.get("request_json"))
         return result
 
     async def list_schedules(self) -> List[dict]:
         """List all schedules."""
-        cursor = await self._db.execute(f"{_READ_SCHEDULES} ORDER BY schedules.created_at DESC")
-        rows = await cursor.fetchall()
+        rows = await self._db.execute_fetchall(f"{_READ_SCHEDULES} ORDER BY schedules.created_at DESC")
         results = []
         for row in rows:
             result = dict(row)
@@ -273,7 +335,6 @@ class JobStore:
         await self._db.execute(
             f"UPDATE schedules SET {', '.join(sets)} WHERE id = ?", params
         )
-        await self._db.commit()
 
     async def take_turn(self, schedule_id: str, turn: str, next_run: Optional[datetime]) -> bool:
         """Move a schedule on from *turn*, its stored next run. False when it was paused, resumed or deleted since."""
@@ -281,13 +342,11 @@ class JobStore:
             "UPDATE schedules SET next_run = ? WHERE id = ? AND next_run = ?",
             (next_run.isoformat() if next_run else None, schedule_id, turn),
         )
-        await self._db.commit()
         return cursor.rowcount > 0
 
     async def delete_schedule(self, schedule_id: str) -> bool:
         """Delete a schedule."""
         cursor = await self._db.execute("DELETE FROM schedules WHERE id = ?", (schedule_id,))
-        await self._db.commit()
         return cursor.rowcount > 0
 
     async def cleanup_expired(self):
@@ -299,7 +358,6 @@ class JobStore:
             (now,),
         )
         deleted = cursor.rowcount
-        await self._db.commit()
         if deleted:
             logger.info(f"Cleaned up {deleted} expired jobs")
         return deleted
@@ -307,5 +365,4 @@ class JobStore:
     async def delete_job(self, job_id: str) -> bool:
         """Delete a job by ID."""
         cursor = await self._db.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
-        await self._db.commit()
         return cursor.rowcount > 0

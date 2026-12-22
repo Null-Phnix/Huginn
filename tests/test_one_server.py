@@ -13,6 +13,7 @@ import sys
 import pytest
 
 from huginn import data_lock
+from huginn.errors import HuginnRuntimeError
 from huginn.job_store import INTERRUPTED, JobStore
 
 
@@ -90,6 +91,16 @@ def test_a_second_server_is_refused_and_leaves_the_jobs_alone(tmp_path, huginn):
     serve(huginn)
     job = in_store(tmp_path, lambda store: store.get_job(job_id))
     assert (job["status"], job["error"]) == ("failed", INTERRUPTED)
+
+
+def test_two_ways_to_the_same_database_are_one_lock(tmp_path):
+    (tmp_path / "link.db").symlink_to(tmp_path / "huginn.db")
+    lock = data_lock.lock_database(str(tmp_path / "huginn.db"))
+    try:
+        with pytest.raises(HuginnRuntimeError, match="Another Huginn runs"):
+            data_lock.lock_database(str(tmp_path / "link.db"))
+    finally:
+        os.close(lock)
 
 
 def test_a_drive_without_locks_is_used_with_a_warning(tmp_path, monkeypatch, caplog):

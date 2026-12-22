@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from ..circuit_breaker import extract_domain
 from ..config import HuginnConfig
+from ..masking import GivenAddresses, without_path, without_values
 from ..models import (
     UnwatchResponse,
     WatchListResponse,
@@ -20,18 +21,29 @@ from ..watcher import WatchEntry, get_watch_store
 from ..web_address import own_words
 
 
-def _unreadable(url: str, error: Exception, entry: Optional[WatchEntry] = None) -> WatchResponse:
+async def _watched(url: str) -> WatchEntry:
+    """The watch of an address, or of the address as an answer shows it."""
+    found = await get_watch_store().find(url)
+    if not found:
+        raise HTTPException(status_code=404, detail="URL is not being watched")
+    if len(found) > 1:
+        raise HTTPException(status_code=409, detail=f"{len(found)} watched pages are shown by this address. Give the whole address of one")
+    return found[0]
+
+
+def _unreadable(url: str, error: Exception, entry: Optional[WatchEntry] = None, webhook_url: Optional[str] = None) -> WatchResponse:
     """The page could not be read. With an *entry* its last good version is named too."""
     latest = entry.latest_snapshot() if entry else None
+    given = GivenAddresses.of_request({"url": url, "webhook_url": webhook_url}, webhook=entry.webhook_url if entry else None)
     return WatchResponse(
         success=False,
-        url=url,
+        url=given.hide(url),
         domain=extract_domain(url),
         content_hash=latest.content_hash if latest else "",
         change_count=entry.change_count if entry else 0,
         last_check=entry.last_check if entry else None,
         last_change=entry.last_change if entry else None,
-        error=own_words(error, url),
+        error=given.hide_in_log(own_words(error, url)),
         error_code=_map_exception_to_error_code(error),
     )
 
@@ -63,7 +75,7 @@ def create_watch_router(config: HuginnConfig, verify_api_key) -> APIRouter:
             snapshot = await state.watcher.check(req.url, selectors)
         except Exception as e:
             await store.note_unreadable(req.url, own_words(e, req.url))
-            return _unreadable(req.url, e, known)
+            return _unreadable(req.url, e, known, req.webhook_url)
 
         same_parts = known is not None and known.selectors == (selectors or [])
         entry = await store.watch(url=req.url, selectors=selectors, webhook_url=req.webhook_url)
@@ -75,7 +87,7 @@ def create_watch_router(config: HuginnConfig, verify_api_key) -> APIRouter:
 
         return WatchResponse(
             success=True,
-            url=req.url,
+            url=entry.shown_url,
             domain=domain,
             content_hash=snapshot.content_hash,
             change_count=entry.change_count,
@@ -88,20 +100,14 @@ def create_watch_router(config: HuginnConfig, verify_api_key) -> APIRouter:
     @router.get("/v1/watch/{url:path}", response_model=WatchStatusResponse, tags=["Watch"])
     async def get_watch_status(url: str, auth=Depends(verify_api_key)):
         """Get the current status and history of a watched page."""
-
-        store = get_watch_store()
-        entry = await store.get(url)
-
-        if not entry:
-            raise HTTPException(status_code=404, detail="URL is not being watched")
-
+        entry = await _watched(url)
         return WatchStatusResponse(
             success=True,
-            url=entry.url,
+            url=entry.shown_url,
             domain=entry.domain,
             enabled=entry.enabled,
-            webhook_url=entry.webhook_url,
-            selectors=entry.selectors,
+            webhook_url=entry.webhook_url and without_path(entry.webhook_url),
+            selectors=entry.shown_selectors,
             snapshot_count=len(entry.snapshots),
             change_count=entry.change_count,
             last_check=entry.last_check,
@@ -126,21 +132,15 @@ def create_watch_router(config: HuginnConfig, verify_api_key) -> APIRouter:
         Returns the new content hash and the detected changes. When the page
         cannot be read, `success` is false and the last good version stays.
         """
-        state = get_state()
-        store = get_watch_store()
-
-        entry = await store.get(url)
-        if not entry:
-            raise HTTPException(status_code=404, detail="URL is not being watched")
-
+        entry = await _watched(url)
         try:
-            snapshot = await state.watcher.check_and_notify(url)
+            snapshot = await get_state().watcher.check_and_notify(entry.url)
         except Exception as e:
-            return _unreadable(url, e, entry)
+            return _unreadable(entry.url, e, entry)
 
         return WatchResponse(
             success=True,
-            url=url,
+            url=entry.shown_url,
             domain=entry.domain,
             content_hash=snapshot.content_hash,
             change_count=entry.change_count,
@@ -153,12 +153,12 @@ def create_watch_router(config: HuginnConfig, verify_api_key) -> APIRouter:
     @router.delete("/v1/watch/{url:path}", response_model=UnwatchResponse, tags=["Watch"])
     async def unwatch_page(url: str, auth=Depends(verify_api_key)):
         """Stop watching a page."""
-        state = get_state()
         store = get_watch_store()
-        await state.watcher.stop_monitoring(url)
-        removed = await store.unwatch(url)
-
-        return {"success": removed, "url": url}
+        if not await store.find(url):
+            return {"success": False, "url": without_values(url)}
+        entry = await _watched(url)
+        await get_state().watcher.stop_monitoring(entry.url)
+        return {"success": await store.unwatch(entry.url), "url": entry.shown_url}
 
     @router.get("/v1/watches", response_model=WatchListResponse, tags=["Watch"])
     async def list_watches(auth=Depends(verify_api_key)):

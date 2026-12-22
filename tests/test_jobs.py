@@ -11,6 +11,7 @@ import json
 import shutil
 import signal
 import socket
+import sqlite3
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
@@ -34,6 +35,7 @@ from huginn.proxy import ProxyEndpoint, StaticProxyProvider
 from huginn.scheduler import Scheduler
 from huginn.scraper import Scraper
 from huginn.state import get_state, reset_state
+from tests.waiting import soon
 
 HOME = "https://site.example/"
 OVER = ("completed", "failed", "cancelled")
@@ -57,6 +59,7 @@ class Site:
         self.answers: dict[str, dict] = {}  # Metadata, for a page that is not a plain 200.
         self.texts: dict[str, str] = {}
         self.read: list[str] = []
+        self.more: dict = {}  # What each page has besides.
         self.options: dict = {}  # What the last page was asked for with.
         self.open_at_close: list[int] = []  # How many pages were open when a scraper was closed.
         self.free = 0
@@ -90,7 +93,7 @@ class Site:
         metadata = {"url": url, "status_code": 200, **self.answers.get(url, {})}
         if metadata["status_code"] >= 400:
             return ScrapeData(metadata=metadata)
-        return ScrapeData(markdown=self.texts.get(url, f"The page {url}"), links=self.links.get(url, []), metadata=metadata)
+        return ScrapeData(markdown=self.texts.get(url, f"The page {url}"), links=self.links.get(url, []), metadata=metadata, **self.more)
 
     def _page_closed(self):
         self._open -= 1
@@ -205,10 +208,6 @@ def clock(monkeypatch):
 def quick_scheduler(monkeypatch):
     """The scheduler looks at once again, in place of every 30 seconds."""
     monkeypatch.setattr(Scheduler.start, "__defaults__", (0.01,))
-
-
-async def soon(awaitable):
-    return await asyncio.wait_for(awaitable, 10)
 
 
 async def start(client, path, **body):
@@ -1045,6 +1044,32 @@ async def test_start_tells_no_webhook_of_a_job_from_long_ago(config, site, tmp_p
     assert receiver.got.empty()
 
 
+async def test_job_with_an_unreadable_request_costs_no_other_its_webhook(config, site, tmp_path, receiver, private_webhooks, caplog):
+    """A row that somebody edited or that was cut off must not keep the service from its start."""
+    site.gate.clear()
+    async with running(config) as client:
+        good = await start(client, "/v1/crawl", url=HOME, webhook_url=receiver.hook)
+        shutil.copy(config.db_path, tmp_path / "at-the-crash.db")
+    while not receiver.got.empty():
+        receiver.got.get_nowait()  # Told at the stop.
+
+    config.db_path = str(tmp_path / "at-the-crash.db")
+    broken = {"empty": "", "text": "no JSON", "cut": '{"webhook_url": "https://ho', "list": "[1]", "null": "null", "bytes": b"\xff"}
+    with sqlite3.connect(config.db_path) as stored:
+        for name, request in broken.items():
+            stored.execute(
+                "INSERT INTO jobs (id, type, status, request_json, created_at, updated_at, expires_at) "
+                "SELECT ?, type, 'running', ?, created_at, updated_at, expires_at FROM jobs WHERE id = ?",
+                (name, request, good.rsplit("/", 1)[-1]),
+            )
+    async with running(config) as client:
+        assert (await soon(receiver.got.get()))["job_id"] == good.rsplit("/", 1)[-1]
+        for name in broken:
+            assert (await client.get(f"/v1/crawl/{name}")).json()["status"] == "failed"
+            assert f"The request of job {name} cannot be read" in caplog.text
+    assert receiver.got.empty()
+
+
 async def test_schedule_outlives_a_restart(config, site, clock, receiver, private_webhooks, quick_scheduler):
     async with running(config) as client:
         await add_schedule(client, webhook_url=receiver.hook)
@@ -1052,6 +1077,15 @@ async def test_schedule_outlives_a_restart(config, site, clock, receiver, privat
     async with running(config) as client:
         told = await soon(receiver.got.get())
         assert (await ended(client, f"/v1/crawl/{told['job_id']}"))["completed"] == 1
+
+
+async def test_old_entries_of_the_replay_log_are_deleted_by_the_scheduler(client, site, clock, monkeypatch):
+    monkeypatch.setattr("huginn.replay_log.datetime", clock)
+    await client.post("/v1/scrape", json={"url": HOME})
+    for days, left in ((6, 1), (8, 0)):
+        clock.ahead = real_time.timedelta(days=days)
+        await get_state().scheduler.tick()
+        assert (await client.get("/v1/replay")).json()["count"] == left
 
 
 async def test_finished_job_is_deleted_when_its_time_is_up(client, site, clock):

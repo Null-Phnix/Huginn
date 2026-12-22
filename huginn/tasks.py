@@ -18,6 +18,7 @@ from .crawler import Crawler, CrawlResult
 from .errors import HuginnValueError
 from .extractor import Extractor
 from .job_store import INTERRUPTED
+from .masking import GivenAddresses
 from .models import CrawlRequest, DistillRequest, FlockRequest, ScrapeData
 from .state import get_state
 from .utils import scrape_options_kwargs, sse_event
@@ -74,15 +75,6 @@ async def stop_jobs() -> None:
     await state.background.end()
 
 
-def _webhook_of(job: dict) -> Optional[str]:
-    """The webhook of a stored job. None when its request cannot be read: then there is nobody to tell."""
-    try:
-        return json.loads(job["request_json"]).get("webhook_url")
-    except (ValueError, TypeError, AttributeError):
-        logger.warning("The stored request of job %s cannot be read, so no webhook is told that it was interrupted", job["id"])
-        return None
-
-
 async def end_interrupted_jobs() -> None:
     """End the jobs that a crash cut off, and tell the webhooks of those made in the last 24 hours.
 
@@ -92,38 +84,45 @@ async def end_interrupted_jobs() -> None:
     yesterday = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
     untold = 0
     for job in await state.job_store.fail_interrupted_jobs():
-        webhook_url = _webhook_of(job)
-        if not webhook_url:
+        if not job["webhook_url"]:
             continue
         if job["created_at"] < yesterday:
             untold += 1
             continue
-        state.background.start(_tell_webhook(webhook_url, job["id"]))
+        state.background.start(_tell_webhook(job["webhook_url"], job["id"]))
     if untold:
         logger.warning("%s interrupted jobs were too old to tell their webhooks", untold)
 
 
-async def _run_job(job_id: str, webhook_url: Optional[str], work: Callable[[], Awaitable[dict]]) -> None:
+async def _run_job(job_id: str, req: BaseModel, work: Callable[[], Awaitable[dict]]) -> None:
     """Do the work of a job, store how it ended and tell the webhook.
 
-    *work* returns what to store, as arguments of JobStore.update_job().
+    *work* returns what to store, as arguments of JobStore.update_job(). The secrets in the addresses of *req* are not stored.
     """
     state = get_state()
     job_store = state.job_store
     try:
         await job_store.update_job(job_id, status="running")
-        await job_store.update_job(job_id, **await work())
+        end = await asyncio.to_thread(_without_secrets, req, await work())
+        await job_store.update_job(job_id, **end)
     except asyncio.CancelledError:
         # Nothing changes for a job that was cancelled or deleted: that is stored already.
         await job_store.update_job(job_id, status="failed", error=INTERRUPTED)
     except Exception as e:
         logger.error("Job %s failed: %s", job_id, own_words_and_place(e))
-        await job_store.update_job(job_id, status="failed", error=own_words(e))
+        await job_store.update_job(job_id, **_without_secrets(req, {"status": "failed", "error": own_words(e)}))
     finally:
         # From here on nobody can cancel it, so the webhook is always told.
         state.crawl_tasks.pop(job_id, None)
-    if webhook_url:
-        await _tell_webhook(webhook_url, job_id)
+    if req.webhook_url:
+        await _tell_webhook(req.webhook_url, job_id)
+
+
+def _without_secrets(req: BaseModel, end: dict) -> dict:
+    """How a job ended, without the secrets of its request in its error and its result. The rest is Huginn's own."""
+    given = GivenAddresses.of_request(req.model_dump())
+    hide = {"error": given.hide_in_log, "job_result": given.hide_result}
+    return {name: hide[name](value) if value and name in hide else value for name, value in end.items()}
 
 
 async def _tell_webhook(webhook_url: str, job_id: str) -> None:
@@ -188,7 +187,7 @@ def _crawl_end(result: CrawlResult) -> dict:
 
 async def run_crawl(job_id: str, req: CrawlRequest):
     """Background task for crawl jobs."""
-    await _run_job(job_id, req.webhook_url, lambda: _crawl(req))
+    await _run_job(job_id, req, lambda: _crawl(req))
 
 
 async def _crawl(req: CrawlRequest) -> dict:
@@ -238,7 +237,7 @@ async def _read_site(req: CrawlRequest, on_page: Optional[Callable[[ScrapeData],
 
 async def run_distill(job_id: str, req: DistillRequest):
     """Background task for extract jobs."""
-    await _run_job(job_id, req.webhook_url, lambda: _distill(req))
+    await _run_job(job_id, req, lambda: _distill(req))
 
 
 async def _distill(req: DistillRequest) -> dict:
@@ -284,7 +283,7 @@ async def _distill(req: DistillRequest) -> dict:
 
 async def run_flock(job_id: str, req: FlockRequest):
     """Background task for batch scrape (flock) jobs."""
-    await _run_job(job_id, req.webhook_url, lambda: _flock(req))
+    await _run_job(job_id, req, lambda: _flock(req))
 
 
 async def _flock(req: FlockRequest) -> dict:

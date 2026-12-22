@@ -218,7 +218,7 @@ class DeepResearcher:
         )
         if self.memory:
             try:
-                await self.memory.store_research(report)
+                await self.memory.store_research(report, given=urls or [])
             except Exception as exc:
                 logger.warning("Failed to keep a research in memory: %s", own_words(exc))
                 report.warnings.append(f"The report was not kept in memory: {own_words(exc)}")

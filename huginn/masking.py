@@ -1,14 +1,293 @@
-"""What a stored request says about itself without the secrets in it."""
+"""Takes the secrets that a caller sent out of what is stored and shown."""
 
-from typing import Any, Dict
+import functools
+import html
+import json
+import re
+from typing import Any, Callable, Dict, Iterable, Type
+from urllib.parse import quote, quote_plus, unquote, unquote_plus
 
-from .web_address import without_credentials
+from pydantic import BaseModel
+from pydantic.alias_generators import to_camel
+
+from .models import (
+    Action,
+    ActionType,
+    CrawlRequest,
+    DistillOptions,
+    DistillRequest,
+    FlockRequest,
+    FlockResultItem,
+    Location,
+    OutputFormat,
+    ProxyMode,
+    ScrapeData,
+    ScrapeOptions,
+    ScrapeRequest,
+)
+from .web_address import parts_of, without_credentials
 
 MASK = "***"
+_SHORTEST_SECRET = 8  # A shorter one stands in too many ordinary words.
+# What the name of a secret holds, as a whole word or anywhere in it.
+_SECRET_WORDS = frozenset("key sig auth oauth session sid code pass pwd jwt hmac otp pin ticket bearer cookie saml".split())
+_SECRET_PARTS = re.compile(
+    "token|secret|passw|passphrase|signature|credential|apikey|accesskey|authkey|privatekey|sess(?:ion)?id|authcode"
+    "|authori[sz]ation|authentication"
+)
 
 
-def without_secrets(request: Dict[str, Any]) -> Dict[str, Any]:
-    """The request without the values of headers and cookies, typed text, and user names and passwords in addresses.
+def _without_values(address: str) -> str:
+    """The address without user name, password and the values of its query and fragment. The names stay.
+
+    A part of the query that has no name is masked whole, because nobody can say what it is.
+    """
+    before, mark, rest = re.split(r"([?#]|$)", without_credentials(address), maxsplit=1)
+    query, hash_mark, fragment = rest.partition("#") if mark == "?" else ("", "", rest)
+    query = re.sub(r"(^|&)[^=&]+(?=&|$)", rf"\1{MASK}", query)
+    return before + mark + re.sub(r"(^|[&#])([^=&#]*)=[^&#]+", rf"\1\2={MASK}", query + hash_mark + fragment)
+
+
+def without_values(address: str) -> str:
+    """The address as it is shown: without the values of its query and fragment, and without its secrets in any other place."""
+    return GivenAddresses([address]).hide(address)
+
+
+def _names_a_secret(name: str) -> bool:
+    """Whether a value of this name is a secret: `api_key` and `X-Amz-Signature` are one, `keyword` and `author` are not."""
+    words = re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])", unquote(name))
+    return any(word.lower() in _SECRET_WORDS for word in words) or bool(_SECRET_PARTS.search("".join(words).lower()))
+
+
+def _secrets_of(address: str) -> set[str]:
+    """The user name, the password and each value whose name says that it is a secret."""
+    login = re.search(r"^\w+://([^/?#]*)@", address)
+    found = {text for part in login[1].split(":", 1) for text in (part, unquote(part))} if login else set()
+    for name, value in re.findall(r"[?&#]([^=&#]*)=([^&#]+)", address):
+        if _names_a_secret(name):
+            found |= {value, unquote(value), unquote_plus(value)}
+    return found
+
+
+def _ways_to_write(secret: str) -> set[str]:
+    """A secret as a page or a program can write it: in an address, in HTML, in Markdown and in JSON."""
+    in_addresses = {quote(secret, safe=""), quote(secret, safe="/"), quote_plus(secret)}
+    in_addresses |= {re.sub("%..", lambda code: code[0].lower(), text) for text in in_addresses}
+    ways = {secret, *in_addresses, *(quote(text, safe="") for text in in_addresses)}
+    ways |= {html.escape(text, quote=quotes) for text in ways for quotes in (True, False)}
+    ways |= {text.replace("&#x27;", "&#39;").replace("&quot;", "&#34;") for text in ways}
+    ways |= {re.sub(r"([_*])", r"\\\1", text) for text in ways}
+    for _ in range(2):  # JSON can stand in the text of other JSON, as in a stored result.
+        ways |= {text.replace("/", "\\/") for text in ways}
+        ways |= {json.dumps(text, ensure_ascii=ascii_only)[1:-1] for text in ways for ascii_only in (True, False)}
+    return ways
+
+
+def _core_of(secret: str) -> str:
+    """The longest run of letters and digits. Every way to write the secret keeps it, so a text without it has none of them."""
+    return max(re.findall(r"[A-Za-z0-9]+", secret), key=len, default="")
+
+
+def _fields_of(*models: Type[BaseModel]) -> frozenset[str]:
+    return frozenset(name for model in models for name in model.model_fields)
+
+
+_IN_REQUESTS = _fields_of(ScrapeRequest, CrawlRequest, DistillRequest, FlockRequest, ScrapeOptions)
+# The other way to write a field, as a client of Firecrawl does.
+_OWN_NAMES = {to_camel(name): name for name in _IN_REQUESTS if "_" in name.strip("_")}
+# The fields of a request that take a word of Huginn's own, and those words.
+_CHOICES = ("formats", "format", "render_mode", "proxy", "type", "direction")
+_CHOSEN = frozenset(
+    [choice.value for kind in (OutputFormat, ActionType, ProxyMode) for choice in kind]
+    + "auto full starsearch light json jsonl sse up down left right".split()
+)
+_IN_PAGES = frozenset(ScrapeData.model_fields)
+_IN_ITEMS = frozenset(FlockResultItem.model_fields)
+_IN_METADATA = frozenset(
+    "url source_url url_reported redirected title description language status_code status_code_reported render_mode backend "
+    "content_type egress error error_type blocked_by circuit_open notes selector_hints unsupported_formats "
+    "pages_without_text page_count reading official_source".split()
+)
+_IN_CHANGES = frozenset("previous_hash current_hash diff changed".split())
+# What Huginn says there in its own words.
+_WORDS_IN_METADATA = frozenset("status_code render_mode backend error_type blocked_by unsupported_formats".split())
+
+
+class GivenAddresses:
+    """Takes the secrets in the addresses that a caller gave out of what was read there, before it is stored.
+
+    A value whose name says that it is a secret goes wherever it stands, when it has 8 characters or more.
+    So does any user name and password before the site of such an address. A string that is just such an
+    address loses all values. Any other value, such as the words of a search, is what the page is about,
+    so it stays in the text.
+
+    hide() is for what a user or a page wrote. The other methods know a record of Huginn. They keep its names
+    and its own words, also when a secret is the same word.
+    """
+
+    def __init__(self, addresses: Iterable[Any], webhooks: Iterable[Any] = ()):
+        webhooks = {webhook for webhook in webhooks if isinstance(webhook, str)}
+        given = sorted(webhooks.union(address for address in addresses if isinstance(address, str)), key=len, reverse=True)
+        self._shown = {address: without_path(address) if address in webhooks else _without_values(address) for address in given}
+        secrets = {secret for address in given for secret in _secrets_of(address) if len(unquote(secret)) >= _SHORTEST_SECRET}
+        # The key of a webhook can be any part of its path, so the address goes as a whole.
+        secrets |= {webhook for webhook in webhooks if parts_of(webhook)[2:] not in (("", "", ""), ("/", "", ""))}
+        self._cores = {secret: _core_of(secret) for secret in secrets}
+        self._ways = functools.cache(_ways_to_write)  # For this object only, so that no secret stays in the memory.
+        self._sites = sorted({site for address in given if (site := parts_of(address).netloc.rpartition("@")[2])})
+        self._login = re.compile(rf"(?<=//|\\/)[^/?#\s\"'<>\\]+@(?=(?:{'|'.join(map(re.escape, self._sites))})(?![\w.-]))")
+
+    @classmethod
+    def of_request(cls, request: Any, url: Any = None, webhook: Any = None) -> "GivenAddresses":
+        """All that a request names, with its webhook, and those that are kept beside it. A stored request can have any shape."""
+        request = with_own_names(request)
+        urls = request.get("urls")
+        return cls([url, request.get("url"), *(urls if isinstance(urls, list) else [])], [webhook, request.get("webhook_url")])
+
+    def hide(self, found: Any) -> Any:
+        """The same strings, numbers, lists and dicts without the secrets, also in the names."""
+        if isinstance(found, dict):
+            return self._hide_in_dict(found)
+        if isinstance(found, list):
+            return [self.hide(value) for value in found]
+        if isinstance(found, str):
+            return self._without_secrets(self._shown.get(found, found))
+        is_number = isinstance(found, (int, float)) and not isinstance(found, bool)
+        return MASK if is_number and str(found) in self._cores else found
+
+    def hide_values(self, record: Any, of_huginn: Iterable[str] = (), **within: Callable[[Any], Any]) -> Any:
+        """A record whose names are all Huginn's. The values of those in *of_huginn* stay, and *within* says how to look into others."""
+        if not isinstance(record, dict):
+            return self.hide(record)
+        return {
+            name: value if name in of_huginn else within.get(name, self.hide)(value) for name, value in record.items()
+        }
+
+    def hide_page(self, page: Any) -> Any:
+        """A ScrapeData, as a dict. Its picture is not searched."""
+        return self._hide_fields(
+            page, _IN_PAGES, ("screenshot",), metadata=self.hide_metadata,
+            change_tracking=lambda changes: self._hide_fields(changes, _IN_CHANGES),
+        )
+
+    def hide_metadata(self, metadata: Any) -> Any:
+        return self._hide_fields(metadata, _IN_METADATA, _WORDS_IN_METADATA)
+
+    def hide_result(self, result: Any) -> Any:
+        """The result of a job of any type, with its pages or its data."""
+
+        def each(hide: Callable[[Any], Any]) -> Callable[[Any], Any]:
+            return lambda found: [hide(one) for one in found] if isinstance(found, list) else self.hide(found)
+
+        def item(one: Any) -> Any:
+            return self._hide_fields(one, _IN_ITEMS, ("error_code",), data=self.hide_page)
+
+        return self.hide_values(result, results=each(item), sources=each(item), pages=each(self.hide_page))
+
+    def hide_request(self, request: Any, keep_webhook: bool = False) -> Dict[str, Any]:
+        """The request as it is stored and shown, with Huginn's own names for its fields. Its webhook address is whole or only a site.
+
+        Nothing else is left of one that is nested too deep.
+        """
+        request = with_own_names(request)
+        try:
+            masked = self._hide_options(request)
+        except RecursionError:
+            masked = {}
+        if not request.get("webhook_url"):
+            return masked
+        whole = {**masked, "webhook_url": request["webhook_url"]}
+        return whole if keep_webhook else without_webhook(whole)
+
+    def _hide_options(self, options: Any) -> Any:
+        """A request or its scrape options. A name or a word of Huginn stays only in its place, and not in the headers of a caller."""
+        if not isinstance(options, dict):
+            return self.hide(options)
+
+        def record(*models: Type[BaseModel]) -> Callable[[Any], Any]:
+            return lambda found: self._hide_fields(found, _fields_of(*models), **choices)
+
+        def actions(found: Any) -> Any:
+            return [record(Action)(action) for action in found] if isinstance(found, list) else self.hide(found)
+
+        choices = dict.fromkeys(_CHOICES, self._hide_choice)
+        return self._hide_fields(
+            _without_sent_values(options), _IN_REQUESTS, **choices,
+            actions=actions, scrape_options=self._hide_options, extract=record(DistillOptions), location=record(Location),
+        )
+
+    def _hide_choice(self, chosen: Any) -> Any:
+        if isinstance(chosen, list):
+            return [self._hide_choice(one) for one in chosen]
+        return chosen if isinstance(chosen, str) and chosen in _CHOSEN else self.hide(chosen)
+
+    def _hide_fields(self, record: Any, fields: frozenset[str], of_huginn: Iterable[str] = (), **within: Any) -> Any:
+        """Like hide_values(), for a record that can have names beside its *fields*."""
+        if not isinstance(record, dict):
+            return self.hide(record)
+        known = {name: value for name, value in record.items() if name in fields}
+        others = {name: value for name, value in record.items() if name not in fields}
+        return {**self.hide_values(known, of_huginn, **within), **self.hide(others)}
+
+    def hide_in_log(self, text: str) -> str:
+        """The text of an error or a summary. It is not what a page says, so an address in it loses all values."""
+        for address, shown in self._shown.items():
+            for before, after in {address: shown, json.dumps(address)[1:-1]: json.dumps(shown)[1:-1]}.items():
+                text = text.replace(before, after)
+        return self._without_secrets(text)
+
+    def _hide_in_dict(self, found: Dict[Any, Any]) -> Dict[Any, Any]:
+        hidden: Dict[Any, Any] = {}
+        for name, value in found.items():
+            name = shown = self.hide(name)
+            number = 2
+            while shown in hidden:  # Two addresses can look the same without their secrets.
+                shown = f"{name} ({number})"
+                number += 1
+            hidden[shown] = self.hide(value)
+        return hidden
+
+    def _without_secrets(self, text: str) -> str:
+        """Plain searches first, because most texts hold no secret and a pattern of all ways to write them is slow."""
+        if any(f"@{site}" in text for site in self._sites):
+            text = self._login.sub("", text)
+        ways = {way for secret, core in self._cores.items() if core in text for way in self._ways(secret)}
+        for way in sorted(ways, key=len, reverse=True):
+            text = text.replace(way, MASK)
+        return text
+
+
+def with_own_names(request: Any) -> Dict[str, Any]:
+    """The request with each field under Huginn's own name for it, also in its scrape options. One of any other shape gives {}.
+
+    Of a field that is there under both names, the other one is left out.
+    """
+    if not isinstance(request, dict):
+        return {}
+    named = {name: value for name, value in request.items() if name not in _OWN_NAMES}
+    for name, value in request.items():
+        if name in _OWN_NAMES and named.get(_OWN_NAMES[name]) is None:
+            named[_OWN_NAMES[name]] = value
+    if isinstance(named.get("scrape_options"), dict):
+        named["scrape_options"] = with_own_names(named["scrape_options"])
+    return named
+
+
+def without_path(address: str) -> str:
+    """Only the scheme, host and port of an address. A webhook often has its key in the path."""
+    parts = parts_of(address)
+    host = parts.netloc.rpartition("@")[2]
+    return f"{parts.scheme}://{host}/{MASK}" if host else MASK
+
+
+def without_webhook(request: Dict[str, Any]) -> Dict[str, Any]:
+    """A request that hide_request() gave, with only the site of its webhook."""
+    webhook = request.get("webhook_url")
+    return {**request, "webhook_url": without_path(webhook)} if webhook else request
+
+
+def _without_sent_values(request: Dict[str, Any]) -> Dict[str, Any]:
+    """The request without the values of headers and cookies, and without typed text.
 
     The names stay, so that the record still says what was sent along. No list
     of secret headers would be whole: a site can give its key header any name.
@@ -16,13 +295,11 @@ def without_secrets(request: Dict[str, Any]) -> Dict[str, Any]:
     masked = dict(request)
     for field in ("headers", "cookies"):
         if request.get(field):
-            masked[field] = dict.fromkeys(request[field], MASK)
-    if request.get("actions"):
-        masked["actions"] = [{**action, "text": MASK} if action.get("text") else action for action in request["actions"]]
-    if request.get("scrape_options"):
-        masked["scrape_options"] = without_secrets(request["scrape_options"])
-    if request.get("url"):
-        masked["url"] = without_credentials(request["url"])
-    if request.get("urls"):
-        masked["urls"] = [without_credentials(url) for url in request["urls"]]
+            masked[field] = dict.fromkeys(request[field], MASK) if isinstance(request[field], dict) else MASK
+    # A stored request of an older version can have any shape, and it must not keep the others from being read.
+    if isinstance(request.get("actions"), list):
+        masked["actions"] = [
+            {**action, "text": MASK} if isinstance(action, dict) and action.get("text") else action
+            for action in request["actions"]
+        ]
     return masked

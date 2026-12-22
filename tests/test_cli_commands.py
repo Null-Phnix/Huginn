@@ -155,7 +155,7 @@ def test_watch(run, server, monkeypatch):  # noqa: F811
     server.site.pages[page] = article("Lamp", "Forty euros.")
     run("watch", "add", page, "--selector", "h1", "--selector", "p", "--interval", "600")
     watched = run("watch", "list")["watches"]
-    assert [(w["url"], w["selectors"]) for w in watched] == [(page, ["h1", "p"])]
+    assert [(w["url"], w["selectors"]) for w in watched] == [(f"{LAMP}?color=***&size=***", ["h1", "p"])]
     server.site.pages[page] = article("Lamp", "Fifty euros.")
     assert any("Fifty euros" in change for change in run("watch", "check", page)["changes"])
     server.site.pages[page] = BOT_CHECK

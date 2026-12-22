@@ -25,6 +25,7 @@ from typing import Any, Dict, List, Optional
 from .browser import BrowserManager
 from .circuit_breaker import extract_domain
 from .errors import HuginnValueError
+from .masking import GivenAddresses, without_path
 from .models import ErrorCode, OutputFormat
 from .scraper import Scraper
 from .state import get_state
@@ -68,13 +69,27 @@ class WatchEntry:
     def latest_snapshot(self) -> Optional[PageSnapshot]:
         return self.snapshots[-1] if self.snapshots else None
 
+    @property
+    def given(self) -> GivenAddresses:
+        """Takes the secrets of the page's address and of the webhook out of an answer."""
+        return GivenAddresses.of_request({"url": self.url, "webhook_url": self.webhook_url})
+
+    @property
+    def shown_url(self) -> str:
+        """The address as an answer gives it. The routes take it too, in place of the whole one."""
+        return self.given.hide(self.url)
+
+    @property
+    def shown_selectors(self) -> List[str]:
+        return self.given.hide(self.selectors)
+
     def to_dict(self) -> dict:
         return {
-            "url": self.url,
+            "url": self.shown_url,
             "domain": self.domain,
             "snapshot_count": len(self.snapshots),
-            "webhook_url": self.webhook_url,
-            "selectors": self.selectors,
+            "webhook_url": self.webhook_url and without_path(self.webhook_url),
+            "selectors": self.shown_selectors,
             "last_check": self.last_check.isoformat() if self.last_check else None,
             "last_change": self.last_change.isoformat() if self.last_change else None,
             "last_error": self.last_error,
@@ -177,6 +192,14 @@ class WatchStore:
         async with self._lock:
             return self._watched.get(url)
 
+    async def find(self, url: str) -> List[WatchEntry]:
+        """The entry of an address, or all that an answer shows by it."""
+        async with self._lock:
+            entry = self._watched.get(url)
+            if entry and entry.shown_url != url:
+                return [entry]
+            return [entry for entry in self._watched.values() if entry.shown_url == url]
+
     def _note_read(self, entry: WatchEntry, snapshot: PageSnapshot) -> None:
         entry.snapshots = [*entry.snapshots, snapshot][-self._max_snapshots:]
         entry.last_check = snapshot.created_at
@@ -186,7 +209,7 @@ class WatchStore:
         """Say why the page could not be read. The versions stay as they are."""
         async with self._lock:
             if entry := self._watched.get(url):
-                entry.last_error, entry.last_error_at = reason, datetime.now(timezone.utc)
+                entry.last_error, entry.last_error_at = entry.given.hide_in_log(reason), datetime.now(timezone.utc)
 
     async def add_snapshot(self, url: str, snapshot: PageSnapshot) -> Optional[WatchEntry]:
         """Add a snapshot to a watched URL."""
@@ -312,19 +335,19 @@ class PageWatcher:
             await self.store.add_snapshot(url, snapshot)
             return snapshot
 
-        changes = compute_diff(latest.text_content, snapshot.text_content)
+        changes = entry.given.hide(compute_diff(latest.text_content, snapshot.text_content))
         await self.store.update_change(url, snapshot, changes)
         if entry.webhook_url:
             # A task of its own: the check can be cancelled, and a caller does not wait for the receiver.
             get_state().background.start(
-                self._fire_change_webhook(entry.webhook_url, url, changes, snapshot, entry.change_count)
+                self._fire_change_webhook(entry, entry.webhook_url, changes, snapshot, entry.change_count)
             )
         return snapshot
 
     async def _fire_change_webhook(
         self,
+        entry: WatchEntry,
         webhook_url: str,
-        url: str,
         changes: List[str],
         snapshot: PageSnapshot,
         change_count: int,
@@ -332,14 +355,14 @@ class PageWatcher:
         """Fire a webhook notification for page changes."""
         payload = {
             "event": "page_changed",
-            "url": url,
-            "domain": extract_domain(url),
+            "url": entry.shown_url,
+            "domain": entry.domain,
             "change_count": change_count,
             "change_count_this_watch": len(changes),
             "changes": changes[:20],  # Send top 20 changes
             "content_hash": snapshot.content_hash,
             "detected_at": datetime.now(timezone.utc).isoformat(),
-            "metadata": snapshot.metadata,
+            "metadata": entry.given.hide_metadata(snapshot.metadata),
         }
 
         try:

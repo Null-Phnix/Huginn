@@ -1,7 +1,8 @@
 """Huginn Scheduler — cron-like recurring jobs.
 
 Runs as a background asyncio task. Every 30 seconds it starts the jobs of the
-schedules that are due, and deletes the jobs whose time is up.
+schedules that are due, and deletes the jobs and the entries of the replay log
+whose time is up.
 """
 
 import asyncio
@@ -46,8 +47,9 @@ def _next_turn(schedule: Dict[str, Any]) -> Optional[datetime]:
 class Scheduler:
     """Background scheduler that fires recurring jobs."""
 
-    def __init__(self, job_store: Any):
+    def __init__(self, job_store: Any, replay_log: Any = None):
         self.job_store = job_store
+        self.replay_log = replay_log
         self._running = False
         self._task: Optional[asyncio.Task] = None
         self._webhooks = Background()
@@ -172,12 +174,14 @@ class Scheduler:
         logger.info("Scheduler stopped")
 
     async def tick(self) -> List[str]:
-        """Delete expired jobs and fire the due schedules. Returns the IDs of the fired ones."""
-        try:
-            await self.job_store.cleanup_expired()
-        except Exception as e:  # The schedules still have their turn.
-            logger.error("Old jobs were not deleted: %s", own_words_and_place(e))
+        """Delete what is too old and fire the due schedules. Returns the IDs of the fired ones."""
         now = datetime.now(timezone.utc)
+        for name, store in (("jobs", self.job_store), ("replay log entries", self.replay_log)):
+            try:
+                if store:
+                    await store.cleanup_expired()
+            except Exception as e:  # The schedules still have their turn.
+                logger.error("Old %s were not deleted: %s", name, own_words_and_place(e))
         fired_ids = []
 
         for row in await self.job_store.list_schedules():

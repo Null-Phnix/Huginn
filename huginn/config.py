@@ -14,6 +14,7 @@ from typing import Optional
 
 from . import _branding
 from .errors import HuginnRuntimeError, HuginnValueError
+from .private_files import make_own_folder
 
 
 def _default_user_agent() -> str:
@@ -124,8 +125,8 @@ class HuginnConfig:
         # __post_init__ should not have side effects like makedirs.
 
     def ensure_data_dir(self):
-        """Create data directory if it does not exist. Call at startup, not import time."""
-        os.makedirs(self.data_dir, exist_ok=True)
+        """Make the data folder, and say when other users can open it. Call at startup, not import time."""
+        make_own_folder(self.data_dir)
 
 
 def load_config(config_path: Optional[str] = None) -> HuginnConfig:

@@ -295,6 +295,14 @@ async def test_first_uses_of_the_memory_at_once_all_work(client, tmp_path):
     assert len(await memory.ResearchMemory(other).get_all_reports()) == 6
 
 
+async def test_memory_keeps_no_secret_of_a_given_address(client, site):  # noqa: F811
+    given = f"{PURR}?token=A-LONG-SECRET"
+    site.pages[given] = site.pages[PURR]
+    assert (await _research(client, urls=[given]))["citations"][0]["url"] == given
+    kept = (await client.get("/v1/memory/query", params={"q": "purr", "n": 50})).text
+    assert f"{PURR}?token=***" in kept and "A-LONG-SECRET" not in kept
+
+
 async def test_memory_keeps_every_quote_of_a_page(client, tmp_path):
     quotes = [Citation(PURR, "Cats", "cats.example", quote, 1.0, "") for quote in ("Cats purr", "They sleep")]
     kept = memory.ResearchMemory(str(tmp_path / "other"))

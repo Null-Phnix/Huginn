@@ -230,7 +230,18 @@ async def test_background_check_goes_on_after_a_failed_read(client, site, sent, 
     await next_check()
     await get_state().background.end()
     assert [body["event"] for body in sent] == ["page_changed"]
+    assert "Secret" not in json.dumps(sent)
     assert (await client.delete(AT)).json()["success"]
+
+
+async def test_address_that_shows_two_watches_ends_neither(client, site):  # noqa: F811
+    masked = PAGE.replace("Secret", "***")
+    for url in (masked, PAGE):
+        site.pages[url] = TEN
+        assert (await client.post("/v1/watch", json={"url": url})).json()["success"]
+    assert (await client.delete(f"/v1/watch/{quote(masked, safe='')}")).status_code == 409
+    assert (await client.delete(AT)).status_code == 200
+    assert (await client.delete(f"/v1/watch/{quote(masked, safe='')}")).status_code == 200
 
 
 def test_diff_names_a_change_of_order():
