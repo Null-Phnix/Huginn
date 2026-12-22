@@ -92,3 +92,4 @@ Set these before you start the server.
 | 403 `refuses pages of other sites` | The server has no key, and a web page sent the request. Set a key, or name the page's origin in `HUGINN_CORS_ORIGINS` |
 | `huginn doctor` says Chromium FAIL | Run `uv run playwright install chromium` |
 | `captcha_detected` | The site showed a bot check. Huginn does not try to pass it |
+| `ssl_error` | The site's certificate is not valid, so StarSearch did not load the page |

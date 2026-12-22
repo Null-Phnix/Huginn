@@ -554,6 +554,19 @@ async def test_a_command_that_fails_for_another_reason_keeps_the_session(daemon,
 
 
 @pytest.mark.asyncio
+async def test_a_visit_to_a_site_with_an_invalid_certificate_says_so_and_keeps_the_session(daemon, config):
+    async with _client(config) as client:
+        await _open(client, allow_downloads=True)
+        daemon.errors["navigate"] = ("CertificateInvalid", "the site's certificate is not valid: net::ERR_CERT_DATE_INVALID")
+        response = await _navigate(client, "https://expired.example/")
+
+    detail = response.json()["detail"]
+    assert (response.status_code, detail["code"], detail["retryable"]) == (502, "ssl_error", False)
+    assert "certificate is not valid" in detail["message"] and "ERR_CERT_DATE_INVALID" in detail["message"]
+    assert SID in get_state().browser_sessions
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("category", ["SessionNotFound", "SessionClosed"])
 async def test_closing_a_session_the_daemon_no_longer_has_is_already_closed(daemon, config, category):
     async with _client(config) as client:

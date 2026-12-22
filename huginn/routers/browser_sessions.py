@@ -34,6 +34,7 @@ from ..models import (
     BrowserSessionCreateRequest,
     BrowserSessionListResponse,
     BrowserSessionResponse,
+    ErrorCode,
 )
 from ..proxy import ProxyConfigurationError, ProxyEndpoint, ProxyUnavailable
 from ..session_downloads import (
@@ -982,6 +983,16 @@ def create_browser_sessions_router(config: HuginnConfig, verify_api_key) -> APIR
                         "which downloads began in the tab. List the session's downloads to see "
                         "what it holds.",
                         layer="starsearch",
+                    ) from exc
+                if category == "CertificateInvalid":
+                    raise HTTPException(
+                        status_code=502,
+                        detail={
+                            "code": ErrorCode.SSL_ERROR.value,
+                            "message": own_words(exc, req.url),
+                            "layer": "starsearch",
+                            "retryable": False,
+                        },
                     ) from exc
                 message = _safe_daemon_error(exc)
                 if gone:

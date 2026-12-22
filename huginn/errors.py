@@ -11,7 +11,7 @@ from typing import Any
 
 # The kinds StarSearch gives. Any other first word may come from a page.
 _DAEMON_KINDS = frozenset(
-    "AmbiguousDownload AuditUnavailable AuthenticationFailed BrowserLaunchFailed CapabilityDenied CapacityExceeded ClickFailed "
+    "AmbiguousDownload AuditUnavailable AuthenticationFailed BrowserLaunchFailed CapabilityDenied CapacityExceeded CertificateInvalid ClickFailed "
     "ContextAlreadyExists ContextConfigMismatch ContextCorrupt ContextInUse ContextLimitExceeded ContextNotFound "
     "ContextQuarantined ContextRequiresProcessIsolation ContextStoreIO ContextStoreUnsafe DNSResolutionFailed "
     "DaemonShuttingDown DocumentChanged DocumentMismatch DocumentUnknown DownloadListFailed DownloadNotComplete "
@@ -54,3 +54,20 @@ class StarSearchError(HuginnRuntimeError):
         super().__init__(f"StarSearch {command} failed: {error}" + (f": {detail}" if detail else ""))
         kind = error.partition(":")[0]
         self.public = f"StarSearch {command} failed: {kind if kind in _DAEMON_KINDS else 'no known kind of error'}"
+
+
+class CertificateInvalidError(StarSearchError):
+    """The site's certificate is not valid, and the browser did not load the page.
+
+    Asking again gives the same answer. No other browser is asked either, because it could skip the check.
+    """
+
+    def __init__(self, command: str, error: Any, detail: Any = None):
+        super().__init__(command, error, detail)
+        self.public = "The site's certificate is not valid, so the page was not loaded"
+
+
+def daemon_error(command: str, error: Any, detail: Any = None) -> StarSearchError:
+    """The error for a command that the daemon refused."""
+    kind = CertificateInvalidError if error == "CertificateInvalid" else StarSearchError
+    return kind(command, error, detail)

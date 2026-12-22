@@ -30,7 +30,7 @@ from .documents import (
     looks_like_pdf_url,
 )
 from .domain_rate_limiter import DomainRateLimiter, get_domain_rate_limiter
-from .errors import HuginnRuntimeError, text_of
+from .errors import CertificateInvalidError, HuginnRuntimeError, text_of
 from .models import OutputFormat, ScrapeData
 from .pdf import extract_pdf_text
 from .selector_memory import SelectorMemory, get_selector_memory
@@ -309,8 +309,8 @@ def _host_answered(error: Exception) -> bool:
 
 
 def _host_not_asked(error: Exception) -> bool:
-    """True when the request was refused here, before anything was sent."""
-    return is_browser_full(error) or isinstance(error, (UnsupportedStarSearchOptionError, UnsupportedRenderModeError))
+    """True when the request was refused here, before the site was asked for the page."""
+    return is_browser_full(error) or isinstance(error, (UnsupportedStarSearchOptionError, UnsupportedRenderModeError, CertificateInvalidError))
 
 
 # What the document reader can make. A PDF has no HTML, and the browser draws
@@ -710,8 +710,8 @@ class Scraper:
                     raise
                 raise FileDownloadError(url, failed_download) from download
             except Exception as e:
-                # After a refusal no other browser asks the same host.
-                refused = ss is not None and (ss.metadata or {}).get("status_code") == 429
+                # After a refusal no other browser asks the same host. Playwright would skip the certificate check.
+                refused = isinstance(e, CertificateInvalidError) or ss is not None and (ss.metadata or {}).get("status_code") == 429
                 if starsearch_enforced or refused:
                     raise
                 if text_of(e) == "StarSearch TCP is not configured":

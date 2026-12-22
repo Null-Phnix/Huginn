@@ -31,7 +31,13 @@ from . import browser_places
 from .browser_places import BrowserBusyError, is_browser_full, when_free
 from .config import read_secret_file
 from .documents import PDF_CONTENT_TYPE
-from .errors import HuginnRuntimeError, HuginnValueError, StarSearchError
+from .errors import (
+    CertificateInvalidError,
+    HuginnRuntimeError,
+    HuginnValueError,
+    StarSearchError,
+    daemon_error,
+)
 from .models import OutputFormat, ScrapeData
 from .page_content import (
     absolute_links,
@@ -364,7 +370,7 @@ async def daemon_command(payload: dict, timeout: float = 30.0) -> dict:
 
 
 def _response_error(response: dict, command: str) -> StarSearchError:
-    return StarSearchError(command, response.get("error"), response.get("detail"))
+    return daemon_error(command, response.get("error"), response.get("detail"))
 
 
 def validate_egress_descriptor(
@@ -883,8 +889,8 @@ async def scrape(
             if (navigation.get("blank") or no_text) and not _supplies_any(result, formats):
                 raise empty
             return result
-        except BrowserBusyError:
-            raise  # The time to wait for a session is used up.
+        except (BrowserBusyError, CertificateInvalidError):
+            raise  # The time to wait for a session is used up, or a new one would get the same answer.
         except StarSearchEmptyPageError as blank:
             if navigation.get("refused") and blank.status != 429:
                 raise StarSearchEmptyPageError(url, navigation.get("refused_at"), 429) from blank

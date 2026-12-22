@@ -8245,7 +8245,7 @@
           "skipTlsVerification": {
             "type": "boolean",
             "title": "Skiptlsverification",
-            "description": "Skip TLS certificate verification. Default True (matches Firecrawl).",
+            "description": "Skip TLS certificate verification. Default True (matches Firecrawl). StarSearch always checks the certificate.",
             "default": true
           },
           "summary": {

@@ -50,6 +50,7 @@ def _map_exception_to_error_code(e: Exception) -> Optional[str]:
         "starsearchemptypageerror": ErrorCode.EMPTY_CONTENT,
         "filedownloaderror": ErrorCode.FILE_DOWNLOAD,
         "browserbusyerror": ErrorCode.BROWSER_BUSY,
+        "certificateinvaliderror": ErrorCode.SSL_ERROR,
         "valueerror": ErrorCode.INVALID_URL,
         "urllib.error.httperror": ErrorCode.UPSTREAM_ERROR,
         "playwright.timeout": ErrorCode.TIMEOUT,

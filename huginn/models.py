@@ -250,7 +250,7 @@ class ScrapeRequest(FirecrawlRequest):
     skip_tls_verification: bool = Field(
         True,
         alias="skipTlsVerification",
-        description="Skip TLS certificate verification. Default True (matches Firecrawl).",
+        description="Skip TLS certificate verification. Default True (matches Firecrawl). StarSearch always checks the certificate.",
     )
     # Firecrawl parity: auto-generate a 1-2 sentence summary of the page
     summary: bool = Field(
