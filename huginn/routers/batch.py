@@ -52,14 +52,10 @@ async def _do_flock_scrape(req: FlockRequest, config: HuginnConfig) -> FlockResp
         if not _is_valid_http_url(url):
             if req.ignore_invalid_urls:
                 warnings.append(f"Skipped invalid URL: {url}")
-                return FlockResultItem(
-                    url=url, success=False,
-                    error=f"Invalid URL (bad scheme or missing host): {url}",
-                    error_code=ErrorCode.INVALID_URL,
-                )
-            raise HTTPException(
-                status_code=422,
-                detail=f"Invalid URL (bad scheme or missing host): {url}",
+            return FlockResultItem(
+                url=url, success=False,
+                error=f"Invalid URL (bad scheme or missing host): {url}",
+                error_code=ErrorCode.INVALID_URL,
             )
 
         async with sem:

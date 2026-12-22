@@ -11,6 +11,7 @@ import json
 import shutil
 import signal
 import socket
+import uuid
 from contextlib import asynccontextmanager
 
 import httpx
@@ -21,6 +22,7 @@ from aiohttp.test_utils import TestServer
 
 from huginn import webhook
 from huginn.api import create_app
+from huginn.circuit_breaker import get_circuit_breaker
 from huginn.config import HuginnConfig
 from huginn.crawler import Crawler, RobotsChecker
 from huginn.models import ScrapeData
@@ -285,6 +287,56 @@ async def test_ctrl_c_ends_a_crawl_with_the_pages_it_has(site):
     result = await soon(crawl)
     assert [page.metadata["url"] for page in result.pages] == [HOME]
     assert site.idle.is_set()
+
+
+# ─── Batches ─────────────────────────────────────────────────────────────────
+
+
+@pytest.fixture(params=["/v1/flock", "/v1/batch/scrape"])
+def scrape_batch(request, client):
+    """A batch by both routes: the one that answers at once, and the one that starts a job."""
+
+    async def run(urls, **options):
+        if request.param == "/v1/flock":
+            answer = (await client.post("/v1/flock", json={"urls": urls, **options})).json()
+        else:
+            answer = await ended(client, await start(client, "/v1/batch/scrape", urls=urls, **options))
+        return answer, {item["url"]: item for item in answer["data"]}
+
+    return run
+
+
+async def test_batch_says_for_each_page_how_it_went(scrape_batch, site, monkeypatch):
+    async def is_slow(scraper, url, **options):
+        if url.endswith("slow"):
+            raise asyncio.TimeoutError
+        return await site.scrape(scraper, url, **options)
+
+    monkeypatch.setattr(Scraper, "scrape", is_slow)
+    site.answers[f"{HOME}gone"] = {"status_code": 404, "error": "HTTP 404"}
+    monkeypatch.setattr(get_circuit_breaker(), "is_open", lambda host: host == "shut.example")
+    urls = [f"{HOME}good", f"{HOME}gone", f"{HOME}slow", "https://shut.example/", "nonsense"]
+    answer, pages = await scrape_batch(urls, timeout=50)
+
+    assert list(pages) == urls
+    assert answer["partial"] is True
+    assert pages[f"{HOME}good"]["success"] and pages[f"{HOME}good"]["data"]["markdown"] == f"The page {HOME}good"
+    failed = {url: (page["error_code"], page["error"]) for url, page in pages.items() if not page["success"]}
+    assert failed == {
+        f"{HOME}gone": ("not_found", "HTTP 404"),
+        f"{HOME}slow": ("timeout", "Request timed out after 50ms"),
+        "https://shut.example/": ("circuit_open", "Circuit breaker open for shut.example"),
+        "nonsense": ("invalid_url", "Invalid URL (bad scheme or missing host): nonsense"),
+    }
+
+
+async def test_batch_takes_a_page_it_has_from_the_cache(scrape_batch, site):
+    options = {"include_tags": [f"p.{uuid.uuid4().hex}"]}  # Its own cache entry.
+    _, first = await scrape_batch([HOME], **options)
+    _, second = await scrape_batch([HOME], **options)
+    assert (first[HOME]["cached"], second[HOME]["cached"]) == (False, True)
+    assert first[HOME]["data"]["markdown"] == second[HOME]["data"]["markdown"]
+    assert site.read == [HOME]
 
 
 # ─── Streams ─────────────────────────────────────────────────────────────────
