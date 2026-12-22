@@ -15,6 +15,7 @@ from croniter import CroniterError, croniter
 
 from .background import Background
 from .errors import HuginnValueError
+from .masking import GivenAddresses
 from .web_address import own_words, own_words_and_place
 
 logger = logging.getLogger(__name__)
@@ -247,14 +248,15 @@ class Scheduler:
         try:
             from .webhook import send_webhook
 
+            given = GivenAddresses.of_request(schedule["request"], webhook=url)
             payload = {
                 "event": "schedule.fired",
                 "schedule_id": schedule["id"],
-                "schedule_name": schedule["name"],
+                "schedule_name": given.hide(schedule["name"]),
                 "job_type": schedule["job_type"],
                 "job_id": job_id,
                 "fired_at": fired_at.isoformat(),
-                "request": schedule["request"],
+                "request": given.hide_request(schedule["request"]),
             }
             if error:
                 payload["error"] = error

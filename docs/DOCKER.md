@@ -42,9 +42,9 @@ docker compose run --rm --no-deps --user 0:0 --cap-add CHOWN huginn chown -R 100
 ```
 
 Then set `HUGINN_CONTAINER_USER=1000:1000` and start it with
-`docker compose up -d`. Without the second command Huginn does not start, and
-its log says `attempt to write a readonly database`. To go back, remove the
-setting: root can still use the volume.
+`docker compose up -d`. Without the second command Huginn does not start,
+because it uses only a database of its own user, and its log says so. To go back,
+remove the setting and run the second command with `0:0` in place of `1000:1000`.
 
 `HUGINN_SECRET_OWNER_UID` is the owner of the key files. Set it too when that is
 not 1000.

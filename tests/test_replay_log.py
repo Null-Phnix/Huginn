@@ -12,6 +12,7 @@ import pytest
 import pytest_asyncio
 
 from huginn import replay_log as replay_log_module
+from huginn.database import forget_old_secrets
 from huginn.replay_log import ReplayLog
 
 
@@ -457,3 +458,38 @@ async def test_log_that_did_not_open_leaves_no_connection(temp_db, monkeypatch, 
             break
         await asyncio.sleep(0.05)
     assert threading.active_count() == before
+
+
+async def test_old_entries_are_all_as_they_were_when_a_start_ends_among_them(temp_db, monkeypatch):
+    """The next start does the whole work, and writes the file anew."""
+    log = ReplayLog(temp_db)
+    await log.init()
+    await forget_old_secrets(log._db)
+    await log.close()
+    with sqlite3.connect(temp_db) as old:
+        old.executemany(
+            "INSERT INTO scrape_replay_log (id, url, created_at) VALUES (?, 'https://site.example/?key=hush', '9999')", [(str(n),) for n in range(150)]
+        )
+
+    def rows():
+        with sqlite3.connect(temp_db) as db:
+            [(masked,)], [(done,)] = db.execute("SELECT count(*) FROM scrape_replay_log WHERE url LIKE '%***'"), db.execute("PRAGMA user_version")
+        return masked, done
+
+    execute, stored = aiosqlite.Connection.execute, []
+
+    async def ends_at_the_second(self, sql, *given):
+        stored.extend([sql] if sql == "COMMIT" else [])
+        if len(stored) == 2:
+            raise sqlite3.OperationalError("database or disk is full")
+        return await execute(self, sql, *given)
+
+    with monkeypatch.context() as full:
+        full.setattr(aiosqlite.Connection, "execute", ends_at_the_second)
+        with pytest.raises(sqlite3.OperationalError):
+            await log.init()
+    assert rows() == (100, 0)
+    await log.init()
+    await forget_old_secrets(log._db)
+    await log.close()
+    assert rows() == (150, 1) and b"hush" not in Path(temp_db).read_bytes()

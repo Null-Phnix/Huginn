@@ -3,7 +3,7 @@ info:
   title: Huginn
   description: "Huginn \u2014 Autonomous web scraping, crawling, and extraction API.\
     \ Firecrawl-compatible, stealth-first, self-hosted."
-  version: 1.4.0
+  version: 1.4.1
 paths:
   /health:
     get:

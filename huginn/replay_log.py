@@ -106,14 +106,20 @@ class ReplayLog:
         ):
             if not done:
                 await note_old_secrets(self._db)
-            await self._db.executemany(
-                "UPDATE scrape_replay_log SET url = ?, request_json = ?, error = ?, response_summary = ?, masked = ? WHERE id = ?",
-                [
-                    (*_without_secrets(row["url"], _stored_request(row["request_json"]), row["error"], row["response_summary"]),
-                     _MASKED, row["id"])
-                    for row in rows
-                ],
-            )
+            await self._db.execute("BEGIN IMMEDIATE")  # To store each row by itself takes a hundred times as long.
+            try:
+                await self._db.executemany(
+                    "UPDATE scrape_replay_log SET url = ?, request_json = ?, error = ?, response_summary = ?, masked = ? WHERE id = ?",
+                    [
+                        (*_without_secrets(row["url"], _stored_request(row["request_json"]), row["error"], row["response_summary"]),
+                         _MASKED, row["id"])
+                        for row in rows
+                    ],
+                )
+                await self._db.execute("COMMIT")
+            except BaseException:
+                await self._db.rollback()
+                raise
             done += len(rows)
         if done:
             logger.info("Took the secrets out of %s old entries of the replay log", done)

@@ -36,6 +36,9 @@ _SECRET_PARTS = re.compile(
     "|authori[sz]ation|authentication"
 )
 
+# What stands before the secret in the value of an Authorization header.
+_SCHEME = re.compile(r"^(basic|bearer|digest|token) +", re.IGNORECASE)
+
 
 def _without_values(address: str) -> str:
     """The address without user name, password and the values of its query and fragment. The names stay.
@@ -65,7 +68,7 @@ def _secrets_of(address: str) -> set[str]:
     found = {text for part in login[1].split(":", 1) for text in (part, unquote(part))} if login else set()
     for name, value in re.findall(r"[?&#]([^=&#]*)=([^&#]+)", address):
         if _names_a_secret(name):
-            found |= {value, unquote(value), unquote_plus(value)}
+            found |= {value, unquote(value), unquote_plus(value), _SCHEME.sub("", unquote_plus(value))}
     return found
 
 

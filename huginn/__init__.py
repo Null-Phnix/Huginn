@@ -16,7 +16,7 @@ browser engine, DOM walker, and mental model system.
 - All self-hosted, all free, no cloud tier holding back features
 """
 
-__version__ = "1.4.0"
+__version__ = "1.4.1"
 __author__ = "Phnix"
 
 # Public SDK (sdk/python/huginn_client/) is the canonical source for

@@ -310,7 +310,7 @@ async def test_one_connection_to_the_guard_carries_one_request(browser, sites):
     assert b"Proxy-Authorization" not in sent
 
 
-@pytest.mark.parametrize("moment", ["after the actions", "while it is read"])
+@pytest.mark.parametrize("moment", ["after the actions", "while it is read", "and away again"])
 async def test_page_that_moves_on_to_a_private_address_is_given_to_nobody(sites, monkeypatch, moment):
     monkeypatch.delenv("HUGINN_STARSEARCH_TCP", raising=False)
     page = AsyncMock(url=f"{sites.outer}/page")
@@ -324,9 +324,11 @@ async def test_page_that_moves_on_to_a_private_address_is_given_to_nobody(sites,
 
     scraper.browser.execute_actions = move_on if moment == "after the actions" else AsyncMock()
     scraper.browser.to_markdown.side_effect = move_on if moment == "while it is read" else None
+    if moment == "and away again":
+        scraper.browser.extract_content.return_value = {"url": sites.inner, "text": "Secret of the house"}
     with pytest.raises(ValueError, match="SSRF blocked non-public address: 127.0.0.1"):
         await scraper.scrape(f"{sites.outer}/page", actions=[{"type": "wait"}], max_retries=0)
-    assert scraper.browser.extract_content.called == (moment == "while it is read")
+    assert scraper.browser.extract_content.called == (moment != "after the actions")
 
 
 @pytest.fixture

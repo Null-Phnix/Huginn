@@ -63,28 +63,33 @@ those clients add. A Firecrawl option that Huginn does not have is refused too.
 
 ## Watch and schedule
 
-Schedules are stored, with the whole request and any cookies or headers in it.
+Schedules are stored with the whole request, because each run needs it: the
+values in its addresses, its cookies, its headers and its webhook. The database
+is the only place that keeps them, and only its owner can read it. On a drive
+without permissions the log says `Other users of this machine may read <path>`.
+An answer shows `***` for the secrets.
+
 Watches are not stored: after a restart of the server they are gone,
 and you have to start them again.
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/v1/watch` | POST | Start page change detection. `selectors` limits it to parts of the page |
-| `/v1/watch/{url}` | GET | Watch status |
+| `/v1/watch/{url}` | GET | Watch status. Each route of a watch takes its whole address, or the one that `/v1/watches` shows, with `***` for the values. 409 when that one stands for more than one watch |
 | `/v1/watch/{url}/check` | POST | Manual check |
 | `/v1/watch/{url}` | DELETE | Stop watching |
-| `/v1/watches` | GET | List all watches |
+| `/v1/watches` | GET | List all watches. The values in an address are `***`, and a webhook is shown as `https://host/***` |
 | `/v1/schedule` | POST/GET | Create or list cron and interval schedules. `job_type` is `sweep`, `distill` or `flock`, and `request` is the body of that job. Times are UTC. A schedule skips a turn while its last job still runs. After the last turn of a cron with a year, `next_run` is empty. `webhook_url` hears of each start, with the `job_id`. `last_job_id` is the job of the last run, and `last_error` says why that run failed |
-| `/v1/schedule/{id}` | GET/DELETE | Read or delete a schedule |
+| `/v1/schedule/{id}` | GET/DELETE | Read or delete a schedule. An answer shows the secrets of a schedule as `***`, as `/v1/jobs` does, and so does what its webhook hears. Each run still uses them |
 | `/v1/schedule/{id}/pause`, `/v1/schedule/{id}/resume` | POST | Pause or resume a schedule. Resume answers 400 with the reason when it can never run again |
 
 ## Jobs, replay and circuit breakers
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
-| `/v1/jobs` | GET | List jobs |
+| `/v1/jobs` | GET | List jobs. `request_json` shows the query of an address as names with `***` for the values, no user name or password, and of a webhook only its site, as `https://host/***`. In a result, a secret of the addresses that were sent is `***` wherever a page has it: a value of 8 or more characters whose name says that it is a secret, such as `token`, `key`, `sig`, `authorization` or `session`. Other values, such as the words of a search, stay in the text |
 | `/v1/jobs/{id}` | DELETE | Delete a job and its result, and stop it when it still runs. Without this, a job is deleted one hour after it ended |
-| `/v1/replay`, `/v1/replay/{id}`, `/v1/replay/stats` | GET | The log of past scrapes. The values of headers and cookies and typed text are stored as `***`. A query in an address is kept |
+| `/v1/replay`, `/v1/replay/{id}`, `/v1/replay/stats` | GET | The log of past scrapes. The values of headers, cookies and the query of an address, and typed text, are stored as `***`. Entries are deleted after 7 days |
 | `/v1/replay/cleanup` | DELETE | Delete old entries of that log |
 | `/v1/circuit-breakers` | GET | Hosts Huginn has stopped asking for a while, and when it tries again |
 | `/v1/circuit-breakers/reset` | POST | Reset one host with `{"domain": "..."}`, or all with `{}` |
