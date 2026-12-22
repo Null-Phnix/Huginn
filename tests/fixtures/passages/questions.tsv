@@ -47,3 +47,4 @@ pep8	PEP 8 – Style Guide for Python Code | peps.python.org	Should I use tabs o
 nasa_mars	Mars: Facts - NASA Science	How long is a day on Mars?	24\.6|24 hours	yes	yes	yes	yes	yes	yes	yes	yes	yes
 nasa_mars	Mars: Facts - NASA Science	How many moons does Mars have?	Phobos	yes	yes	yes	yes	yes	yes	yes	yes	yes
 nasa_mars	Mars: Facts - NASA Science	How far is Mars from the Sun?	142 million|228 million|1\.5	yes	yes	yes	yes	yes	yes	yes	yes	yes
+so_delete_remote_branch	How do I delete a Git branch locally and remotely?	How do I delete a branch on a remote git repository from the command line?	git push \S+ --delete|git push origin :	yes	yes	yes	no	yes	yes	no	yes	yes

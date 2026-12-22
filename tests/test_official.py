@@ -587,7 +587,7 @@ class TestFailures:
     async def test_failed_source_is_named_and_not_called_empty(self, api):
         api["esearch"] = NOTHING_FOUND["esearch"]
         api["wikipedia"] = official._RefusedError(refused(500))
-        with pytest.raises(official.OfficialSourceError, match=r"these failed \(Wikipedia: The API answered HTTP 500"):
+        with pytest.raises(official.OfficialSourceError, match=r"these failed \(English Wikipedia: The API answered HTTP 500"):
             await official.search("do vaccines purr")
 
     async def test_failed_source_is_named_beside_the_hits_of_others(self, api):

@@ -19,5 +19,6 @@ Relative links in the pages from outside Wikipedia point at a wrong host. Nothin
 | plos | journals.plos.org, 10.1371/journal.pone.0000308, Piwowar and others | CC BY |
 | postgres | www.postgresql.org documentation | PostgreSQL licence |
 | irs_p1635 (a PDF), nasa_mars, usgs | US government | public domain |
+| so_delete_remote_branch | stackoverflow.com/questions/2003505, through its API: the question and its 5 best answers | CC BY-SA 4.0, and older versions for older answers |
 | pep8 | peps.python.org | public domain |
 | wikinews | en.wikinews.org, 2005 | public domain |

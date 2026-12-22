@@ -1,12 +1,16 @@
 """Evidence is quoted from pages that were read, and every unread page is named."""
 
 import asyncio
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
+from urllib.parse import unquote
 
+import httpx
 import pytest
 from httpx import ASGITransport, AsyncClient
 
 from huginn import evidence as evidence_module
+from huginn import official
 from huginn.api import create_app
 from huginn.evidence import Candidate, gather, spread_over_sites
 from huginn.models import (
@@ -18,6 +22,7 @@ from huginn.models import (
 )
 from huginn.official import Found, Hit, NothingToSearchError, OfficialSourceError
 from huginn.routers import evidence as evidence_router
+from huginn.routers.scrape import _page_response
 
 
 def page(url, text="Cats purr."):
@@ -158,14 +163,34 @@ class TestGather:
     async def test_two_addresses_of_one_page_are_one_source(self):
         same = "https://real.example/page"
         fetch = reader(a=page(same), b=page(f"{same}#part"))
-        sources, skipped = await gather(urls("a", "b", "c"), fetch, 2, distinct=True)
+        sources, skipped = await gather(urls("a", "b", "c"), fetch, 2, per_site=2)
         assert [s.url for s in sources] == [same, "https://c.example/c"]
         assert skipped[0].url == "https://b.example/b"
         assert "already a source" in skipped[0].reason
 
+    async def test_password_in_a_repeated_address_is_not_repeated(self):
+        found = [*urls("a"), Candidate("https://alice:Secret@b.example/b"), *urls("c")]
+        _, skipped = await gather(found, reader(b=page("https://a.example/a")), 2, per_site=2)
+        assert [s.url for s in skipped] == ["https://b.example/b"]
+
+    async def test_page_read_after_enough_others_is_named(self, monkeypatch):
+        """The stand-in for a slow page is ready in the same moment as that page."""
+        monkeypatch.setattr(evidence_module, "SLOW_AFTER", 0.01)
+        stand_in_opened = asyncio.Event()
+
+        async def fetch(url):
+            if url[8] == "b":
+                stand_in_opened.set()
+            await stand_in_opened.wait()
+            return page(url)
+
+        sources, skipped = await asyncio.wait_for(gather(urls("a", "b"), fetch, 1), 5)
+        assert [s.url[8] for s in sources] == ["a"]
+        assert [(s.url[8], s.reason) for s in skipped] == [("b", "Enough other pages had already been read")]
+
     async def test_redirects_do_not_get_around_the_limit_for_a_site(self):
         fetch = reader(**{name: page(f"https://www.one.example/{name}") for name in "abc"})
-        sources, skipped = await gather(urls("a", "b", "c", "d"), fetch, 3, distinct=True)
+        sources, skipped = await gather(urls("a", "b", "c", "d"), fetch, 3, per_site=2)
         assert [s.url[-1] for s in sources] == ["a", "b", "d"]
         assert "from this site" in skipped[0].reason
 
@@ -317,11 +342,11 @@ class TestRoute:
 
     async def test_official_source_that_failed_is_named_beside_the_answer(self, ask, monkeypatch):
         ask.asked["found"] = SearchResponse(success=False, error="all down", error_code="search_failed")
-        found = Found([Hit("https://wiki.example/Cat", "Cat", "")], ("PubMed: The API answered HTTP 500",))
+        found = Found([Hit("https://wiki.example/Cat", "Cat", "")], ("PubMed: The API answered HTTP 500",), ("PubMed",))
         monkeypatch.setattr(evidence_router.official, "search", AsyncMock(return_value=found))
         answer = await ask()
         assert answer["success"]
-        assert answer["warnings"] == ["An official source was left out. PubMed: The API answered HTTP 500"]
+        assert answer["warnings"][1:] == ["An official source was left out. PubMed: The API answered HTTP 500"]
 
     async def test_unread_pages_still_say_where_they_were_found(self, ask):
         ask.asked["found"] = SearchResponse(
@@ -365,11 +390,122 @@ class TestRoute:
         assert (await ask())["searched"] == "official_sources"
 
 
+PAUSED = SearchResponse(success=False, error="all paused", error_code="circuit_open", retry_after_seconds=22)
+
+
+@pytest.fixture
+def wikipedia(monkeypatch):
+    """The titles that each search gives, by its words, and the address of each search."""
+    shelf = {"asked": []}
+
+    async def get(url, params):
+        shelf["asked"].append(url)
+        titles = shelf.get(params["q"], [])
+        if isinstance(titles, Exception):
+            raise titles
+        pages = [{"key": t.replace(" ", "_"), "title": t, "excerpt": params["q"], "description": None} for t in titles]
+        return httpx.Response(200, json={"pages": pages})
+
+    monkeypatch.setattr(official, "_get", get)
+    monkeypatch.setattr(official, "_quiet_until", {})
+    return shelf
+
+
+class TestWithoutWebSearch:
+    """The real choice of official pages, with the answers of Wikipedia given."""
+
+    @pytest.fixture(autouse=True)
+    def paused(self, ask, monkeypatch):
+        ask.asked["found"] = PAUSED
+
+        async def scrape(request, req, config):
+            name = unquote(req.url.rsplit("/", 1)[-1]).replace("_", " ")
+            answer = page(req.url, f"All about {name}.")
+            answer.data.metadata["title"] = name
+            return answer
+
+        monkeypatch.setattr(evidence_router, "_do_scrape", scrape)
+
+    async def test_answer_says_that_no_web_search_was_made_and_when_to_try_again(self, ask, wikipedia):
+        wikipedia["Eiffel Tower"] = ["Eiffel Tower"]
+        answer = await ask(query="When was the Eiffel Tower built?")
+        [warning] = answer["warnings"]
+        assert "Web search is not available" in warning
+        assert "English Wikipedia" in warning
+        assert "22 seconds" in warning
+        assert answer["retry_after_seconds"] == 22
+
+    async def test_answer_of_a_web_search_has_no_warning(self, ask, wikipedia):
+        ask.asked["found"] = None
+        answer = await ask()
+        assert (answer["searched"], answer["warnings"], answer["retry_after_seconds"]) == ("web", [], None)
+
+    async def test_search_that_found_nothing_fitting_is_not_called_unavailable(self, ask, wikipedia):
+        ask.asked["found"] = SearchResponse(success=True, data=[])
+        wikipedia["Eiffel Tower"] = ["Eiffel Tower"]
+        [warning] = (await ask(query="When was the Eiffel Tower built?"))["warnings"]
+        assert warning.startswith("The web search found no page that fits")
+
+    async def test_german_question_is_asked_in_german(self, ask, wikipedia):
+        wikipedia["Kölner Dom"] = ["Kölner Dom"]
+        answer = await ask(query="In welchem Jahr wurde der Kölner Dom fertiggestellt und wie hoch ist er?")
+        assert [s["title"] for s in answer["sources"]] == ["Kölner Dom"]
+        assert "German Wikipedia" in answer["warnings"][0]
+        assert {url.split("/")[2] for url in wikipedia["asked"]} == {"de.wikipedia.org"}
+
+    async def test_page_that_names_nothing_of_the_question_is_refused(self, ask, wikipedia):
+        """Wikipedia finds a word anywhere on a page, such as in a list of books."""
+        wikipedia["Kölner Dom"] = ["Wolf Schneider", "Kölner Dom"]
+        answer = await ask(query="Wie hoch ist der Kölner Dom?")
+        assert [s["title"] for s in answer["sources"]] == ["Kölner Dom"]
+        [skipped] = answer["skipped"]
+        assert skipped["url"].endswith("/Wolf_Schneider")
+        assert "name Kölner Dom" in skipped["reason"]
+
+    async def test_question_about_two_people_gives_both(self, ask, wikipedia):
+        """One search for both gives the page of one, and pages where they meet."""
+        wikipedia["Marie Curie Albert Einstein older"] = ["Albert Einstein", "Solvay Conference", "Mileva Marić"]
+        wikipedia["Marie Curie"] = ["Marie Curie", "Marie Curie Actions"]
+        wikipedia["Albert Einstein"] = ["not asked"]
+        answer = await ask(query="Is Marie Curie or Albert Einstein older?", max_sources=2)
+        assert [s["title"] for s in answer["sources"]] == ["Albert Einstein", "Marie Curie"]
+        assert len(wikipedia["asked"]) == 2
+
+    async def test_pages_about_several_names_do_not_push_out_the_best_ones(self, ask, wikipedia):
+        wikipedia["river longer Nile Amazon"] = ["List of rivers with Nile", "Nile basin"]
+        wikipedia.update({"Nile": ["Nile"], "Amazon": ["Amazon"]})
+        answer = await ask(query="Which river is longer, the Nile or the Amazon?")
+        titles = {s["title"] for s in answer["sources"]}
+        assert titles == {"List of rivers with Nile", "Nile basin", "Nile", "Amazon"}
+
+    async def test_failed_search_for_one_name_is_told_beside_the_other(self, ask, wikipedia):
+        wikipedia["Marie Curie Albert Einstein older"] = ["Albert Einstein"]
+        wikipedia["Marie Curie"] = OfficialSourceError("The API could not be reached")
+        answer = await ask(query="Is Marie Curie or Albert Einstein older?")
+        assert [s["title"] for s in answer["sources"]] == ["Albert Einstein"]
+        assert "asked for Marie Curie: The API could not be reached" in answer["warnings"][1]
+
+
+async def test_a_long_answer_page_gives_its_answer_at_the_default_size(ask, monkeypatch):
+    """At 2,500 characters this page came back without the command."""
+    markdown = (Path(__file__).parent / "fixtures/passages/so_delete_remote_branch.md").read_text(encoding="utf-8")
+
+    async def scrape(request, req, config):
+        found = page(req.url, markdown)
+        found.data.metadata = {"url": req.url, "title": "How do I delete a Git branch locally and remotely?"}
+        return await _page_response(req, found.data)
+
+    monkeypatch.setattr(evidence_router, "_do_scrape", scrape)
+    question = "How do I delete a branch on a remote git repository from the command line?"
+    [source] = (await ask(query=question, urls=["https://a.example/a"]))["sources"]
+    assert "git push <remote_name> --delete <branch_name>" in source["text"]
+
+
 async def test_parts_of_one_page_do_not_use_up_the_places_of_a_site():
     found = [Candidate(f"https://one.example/{path}") for path in ("a#one", "a#two", "b")]
     kept = spread_over_sites(found)
     assert [c.url for c in kept] == ["https://one.example/a#one", "https://one.example/b"]
-    sources, _ = await gather(kept, reader_by_address, 2, distinct=True)
+    sources, _ = await gather(kept, reader_by_address, 2, per_site=2)
     assert len(sources) == 2
 
 

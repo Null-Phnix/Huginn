@@ -3,7 +3,7 @@
 ## [Unreleased]
 
 ### Added
-- **Evidence**: `POST /v1/evidence` searches, reads the best pages, and returns only the passages that fit a question, each with its address. `urls` reads up to 20 given pages instead. It uses no model. When the web search fails or does not fit, it searches Wikipedia, PubMed and Stack Exchange, and `searched` says so.
+- **Evidence**: `POST /v1/evidence` searches, reads the best pages, and returns only the passages that fit a question, each with its address. `urls` reads up to 20 given pages instead. It uses no model. When the web search fails or does not fit, it searches Wikipedia, PubMed and Stack Exchange. `searched` says so, and `warnings` says which sources were searched and when web search can be tried again.
 - **PDFs**: `/v1/scrape` reads a PDF as text, with a heading for each page.
 - **Long pages in parts**: `max_chars` and `start_char` on `/v1/scrape` return one part, with an outline and the start of the next part. `page_version` makes a changed page the error `page_changed`. `query` returns only the passages that fit a question. `link_text_only` leaves the addresses of links and images out.
 - **Official sources**: when Stack Exchange, PubMed or PMC refuses the browser, the Markdown comes from the site's own free API, and `metadata.official_source` names it. This is not done for a request with a proxy, cookies, headers, actions, element selectors or change tracking.
@@ -19,6 +19,11 @@
 - `huginn doctor` also checks the key of the configured model, change tracking, webhook signatures and the server.
 
 ### Changed
+- `/v1/evidence` returns up to 5,000 characters for each page by default, up from 2,500. More answers are in the text, and the whole reply is about twice as long. Send `chars_per_source: 2500` for the old size.
+- Without web search, `/v1/evidence` asks the Wikipedia in the language of the question (German, French, Spanish, Italian, Portuguese, Dutch, or else English).
+- Without web search, a question about several names, such as "Marie Curie or Albert Einstein", gets a page about each. It could get only one of them.
+- Without web search, a Wikipedia page that holds none of the names in the question is refused and stands in `skipped`.
+- `skipped` of `/v1/evidence` also lists a page that was read after enough others, and leaves the password out of the address of a repeated page.
 - **Passages for a question** (`/v1/evidence`, and `query` of `/v1/scrape`):
   - The introduction of a page goes in first, up to 40% of the size. The best passages and the rows of the info table that hold a word of the question get the rest. A page where no word of the question is found still gives no text.
   - The other rows of the info table get up to 20% of the size, after the passages that hold a word of the question that is not in the page title. What is still free goes to them too. A row without a value is never handed over.

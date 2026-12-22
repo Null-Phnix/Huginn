@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
 
@@ -28,6 +30,48 @@ _DONE = frozenset(
     "born built closed completed constructed created designed die died established founded headquartered located made "
     "opened published released signed situated".split()
 )
+# The words of a question in another language that do not say what it is about: the small
+# ones, the ones that ask, and what was done with a thing. They also tell the language.
+_SMALL_WORDS = {
+    language: frozenset(words.split())
+    for language, words in {
+        "de": "ab aber alle als am an auf aus bei bis da damit das dass dem den denn der des die diese dieser dieses doch du "
+        "durch ein eine einem einen einer eines er es für gab ging gibt habe haben hat hatte hatten ich ihr ihre im in ist ja "
+        "kann können kein keine man mehr mein mit nach nicht noch nur ob oder ohne sehr sein seine seit sich sie sind so "
+        "soll über um und uns unter vom von vor wann war waren warum was weil welche welchem welchen welcher welches wenn wer "
+        "werden wem wen wessen wie wieso wird wo woher wohin wofür womit wurde wurden zu zum zur zwischen "
+        "alt breit fertiggestellt gebaut geboren gegründet gemacht geschrieben gestorben groß hoch lang lange schwer starb tief viel viele weit",
+        "fr": "a à ai alors après au aux avant avec c ce ces cet cette combien comment d dans de depuis des deux donc du elle elles en "
+        "entre es est et eté été était étaient être eu fait faut il ils j je l la là le les leur lui m mais me même moi n ne nous on ont "
+        "ou où par pas pendant peut plus pour pourquoi qu quand que quel quelle quelles quels qui quoi s sa sans se ses si son sont sous "
+        "sur t tu un une vers vous y "
+        "a-t-elle a-t-il a-t-on est-ce est-elle est-il an ans année années construit construite date écrit écrite fondé fondée grand grande haut haute jour long longue mesure mort morte né née peint",
+        "es": "a al antes aún como cómo con cuál cuáles cuando cuándo cuánta cuántas cuánto cuántos de del desde donde dónde dos e el "
+        "él ella ellos en entre era eran es esa ese eso esta está este esto fue fueron ha hace hacia han hasta hay la las le les lo los "
+        "más me mi mide muy ni no nos o para pero por porque puede qué que quien quién quiénes se ser si sí sin sobre son su sus también "
+        "tiene tienen un una uno y ya "
+        "año años alta alto construida construido construyó día escribió escrito fecha fundada fundado grande larga largo murió nació pintó",
+        "it": "a ad agli ai al alla alle allo anche c che chi ci come con cosa cui da dal dalla dei del della delle dello di dopo dov dove due e è ed "
+        "era erano essere fa fra fu furono gli ha hanno i il in io l la le lo loro ma mi ne nei nel nella nelle non o ogni per perché "
+        "più prima può quale quali quando quanta quante quanti quanto questa questo qui se si sia sono stata stato su sua sul sulla suo "
+        "tra un una uno "
+        "alta alto anni anno costruita costruito data dipinto fondata fondato giorno grande lunga lungo misura morì morto nacque nato nata scritto scrisse",
+        "pt": "a à ao aos antes após as às até com como da das de dela dele depois desde do dos duas e é ela ele em entre era eram essa "
+        "esse esta está este eu foi foram há isso isto já lhe mais mas me muito na não nas nem no nos num numa o onde os ou para pela "
+        "pelo pode por porque qual quais quando quanta quantas quanto quantos que quê quem se sem ser seu são sob sobre sua são também "
+        "tem têm um uma "
+        "alta alto ano anos construída construído data dia escreveu escrito fundada fundado grande longa longo mede morreu nasceu pintou",
+        "nl": "aan al als bij dan dat de deze die dit door dus een en er had hadden heb hebben heeft het hij hoe hoeveel ik in is ja je kan "
+        "kunnen maar me meer met mijn na naar niet nog nu om omdat onder ons ook op over sinds te tegen tot tussen uit van veel "
+        "voor waar waarom waren was wat wanneer welk welke werd werden wie wij worden wordt zal ze zich zij zijn zo zonder "
+        "bouwde datum dag gebouwd geboren geschreven gesticht groot hoog jaar lang opgericht oud overleden schreef stierf ver zwaar",
+    }.items()
+}
+# "Tour de France" is no French question, and "Rio de Janeiro" no Portuguese one.
+_ENOUGH_SMALL_WORDS = 2
+# These join two parts of one name: "Bank of England", "Nobel Prize in Physics".
+_INSIDE_A_NAME = re.compile(r"\s+(?:(?:of|the|in|de|del|della|di|da|do|du|der|von|van|la)\s+)*", re.I)
+_MOST_NAMES = 3
 # "The" and "I" are written with a capital for no reason of meaning. "Go" is a language.
 _CAPITAL_SAYS_NOTHING = frozenset("a an and i of or the".split())
 
@@ -45,6 +89,8 @@ _WORDINGS = [
     (r"^what (?:does|do|did) (.+?) (?:stand for|mean)\b", r"\1"),
     (r"\b(in the (whole |entire )?world|on earth|of all time)\b", ""),
     (r"\bwhat (is|was|are|were) the (full |real )?names? of\b", ""),
+    # German writes the year with a capital, like a name.
+    (r"\b(in |an )?welche[mnrs]? (genauen? )?(datum|jahr|jahrhundert|monat|tag|uhrzeit)\b", ""),
 ]
 
 # Forms that no ending explains, and words that are compared.
@@ -112,6 +158,8 @@ _FOR_AN_ENCYCLOPEDIA = re.compile(
 class _Word:
     text: str
     kept: bool  # In quotation marks, or with a capital that means something.
+    start: int
+    end: int
 
 
 def stem(word: str) -> str:
@@ -146,17 +194,41 @@ def _words(question: str) -> list[_Word]:
         named = has_small_letters and position > 0 and text[0].isupper() and text.lower() not in _CAPITAL_SAYS_NOTHING
         if text == "I" and position > 1 and words[-1].kept:
             named = True  # The number in "World War I".
-        words.append(_Word(text, named or any(start < match.start() < end for start, end in quoted)))
+        kept = named or any(start < match.start() < end for start, end in quoted)
+        words.append(_Word(text, kept, match.start(), match.start() + len(text)))
     return words
+
+
+def language_of(question: str) -> str:
+    """The language of a question, as in the address of its Wikipedia. "en" when in doubt.
+
+    A word with a capital inside the question can be part of a foreign name, so it does not count.
+    """
+    words = [word.text.lower() for word in _words(question) if not word.kept]
+    counts = {language: sum(word in small for word in words) for language, small in _SMALL_WORDS.items()}
+    best = max(counts, key=counts.__getitem__)
+    english = [word for word in words if _is_small(word) or word in _DONE]
+    if english and words[0] == english[0] and words[0] not in _SMALL_WORDS[best]:
+        return "en"  # "Who wrote Cien años de soledad?" asks in English, whatever the title holds.
+    return best if counts[best] >= _ENOUGH_SMALL_WORDS and counts[best] > len(english) else "en"
+
+
+def _without_wordings(question: str) -> str:
+    for wording, noun in _WORDINGS:
+        question = re.sub(wording, noun, question, flags=re.I)
+    return question
+
+
+def _telling_words(question: str) -> list[_Word]:
+    small = _SMALL_WORDS.get(language_of(question), frozenset())
+    words = _words(_without_wordings(question))
+    given = [word for word in words if word.kept or not (_is_small(word.text) or word.text.lower() in small)]
+    return [word for word in given if word.kept or word.text.lower() not in _DONE] or given
 
 
 def search_words(question: str) -> list[str]:
     """The words to send, in their order. Empty when the question holds only small words."""
-    for wording, noun in _WORDINGS:
-        question = re.sub(wording, noun, question, flags=re.I)
-    given = [word for word in _words(question) if word.kept or not _is_small(word.text)]
-    without = [word for word in given if word.kept or word.text.lower() not in _DONE]
-    return [word.text for word in without or given]
+    return [word.text for word in _telling_words(question)]
 
 
 def _is_small(word: str) -> bool:
@@ -169,6 +241,53 @@ def names_in(question: str) -> list[str]:
     if all(word[0].isupper() for word in given):
         return given
     return [word for word in given if len(word) > 1 and (word[0].isupper() or word[0].isdecimal())]
+
+
+def names_apart(question: str) -> list[str]:
+    """Each thing the question names: "Marie Curie" and "Albert Einstein".
+
+    Empty when every word has a capital, because then none of them tells a name.
+    """
+    text = _without_wordings(question)
+    if not any(word.text[0].islower() for word in _words(text)):
+        return []
+    names: list[tuple[int, int]] = []
+    for word in _telling_words(question):
+        if not (word.text[0].isdecimal() or any(letter.isupper() for letter in word.text)):
+            continue
+        if names and _INSIDE_A_NAME.fullmatch(text, names[-1][1], word.start):
+            names[-1] = (names[-1][0], word.end)
+        else:
+            names.append((word.start, word.end))
+    found = [text[start:end] for start, end in names]
+    return [name for name in dict.fromkeys(found) if any(letter.isupper() for letter in name)]
+
+
+def names_to_look_up(question: str) -> list[str]:
+    """The names that each need a page of their own. Empty when there are fewer than two.
+
+    German writes every noun with a capital, so only names of several words count there.
+    """
+    names = names_apart(question)
+    if language_of(question) == "de":
+        names = [name for name in names if " " in name]
+    return names[:_MOST_NAMES] if len(names) > 1 else []
+
+
+def is_named_in(names: Sequence[str], text: str) -> bool:
+    """Whether the text holds a word of any of these names, whatever its accents.
+
+    True when there is nothing to look for. An abbreviation counts as nothing to look
+    for: a page about the US can say "United States" all the way.
+    """
+    words = [word for name in names for word in re.findall(r"\w+", name) if not word.isdecimal()]
+    if not words or any(len(word) > 1 and word.isupper() for word in words):
+        return True
+    return bool(stems(_plain_letters(" ".join(words))) & stems(_plain_letters(text)))
+
+
+def _plain_letters(text: str) -> str:
+    return "".join(letter for letter in unicodedata.normalize("NFKD", text) if not unicodedata.combining(letter))
 
 
 def stems(text: str) -> set[str]:
