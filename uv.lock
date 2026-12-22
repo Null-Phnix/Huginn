@@ -1341,7 +1341,7 @@ wheels = [
 
 [[package]]
 name = "huginn"
-version = "1.4.0"
+version = "1.4.1"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp", marker = "python_full_version >= '3.11.5'" },
