@@ -19,8 +19,10 @@ On a bare Linux machine Chromium can miss system libraries. Then run
 
 ## 2. Make a key
 
-Without a key every caller on this machine is let in, and downloads from browser
-sessions stay off.
+Without a key every program on this machine is let in, and downloads from browser
+sessions stay off. Such a server listens only on this machine. It refuses pages
+of other sites, and requests that call it by any name but `localhost` or a
+loopback address such as `127.0.0.1`.
 
 ```bash
 mkdir -p ~/.config/huginn
@@ -39,6 +41,12 @@ uv run huginn serve
 
 It listens on `127.0.0.1:7432`. Use `--port` for another port. Data goes to
 `~/.huginn`, or to `HUGINN_DATA_DIR`.
+
+To reach it from other machines or through a reverse proxy, set a key and then
+choose the address with `--host`. With a key any host name works. Without one,
+`huginn serve` does not start on such an address. If you start the app with
+`uvicorn huginn.api:app` instead, that check of the address does not run, so set
+a key there too.
 
 ## 4. Try it
 
@@ -80,5 +88,7 @@ Set these before you start the server.
 | `search_engines_unavailable` | Web search needs StarSearch, which is not public yet |
 | 503 from `/v1/browser/sessions` | Browser sessions need StarSearch too |
 | 401 | The `Authorization: Bearer` header is missing or wrong |
+| 421 | The server has no key, and the request used another name than `localhost` or `127.0.0.1`. Set a key |
+| 403 `refuses pages of other sites` | The server has no key, and a web page sent the request. Set a key, or name the page's origin in `HUGINN_CORS_ORIGINS` |
 | `huginn doctor` says Chromium FAIL | Run `uv run playwright install chromium` |
 | `captcha_detected` | The site showed a bot check. Huginn does not try to pass it |

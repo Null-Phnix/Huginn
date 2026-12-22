@@ -161,11 +161,7 @@ def create_app(config: Optional[HuginnConfig] = None) -> FastAPI:
 
     # Browser-origin access is disabled by default. A wildcard plus anonymous
     # local API would let any visited website drive localhost endpoints.
-    cors_origins = [
-        origin.strip()
-        for origin in config.server.cors_origins.split(",")
-        if origin.strip()
-    ]
+    cors_origins = config.server.trusted_origins()
     if "*" in cors_origins and not config.server.api_key:
         raise HuginnRuntimeError(
             "HUGINN_CORS_ORIGINS=* requires HUGINN_API_KEY or HUGINN_API_KEY_FILE"

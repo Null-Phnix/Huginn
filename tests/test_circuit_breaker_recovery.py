@@ -513,7 +513,7 @@ class TestCircuitEndpoints:
         config = HuginnConfig()
         config.server.api_key = "test-key"
         app = create_app(config)
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1") as c:
             yield c
 
     AUTH = {"Authorization": "Bearer test-key"}

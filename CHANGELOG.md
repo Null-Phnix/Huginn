@@ -116,6 +116,7 @@
 - A PDF that the browser was sent to is read like every other PDF. For a scan, the words "no extractable text" are no longer given as its text.
 
 ### Security
+- **A server without a key serves only this machine.** It refuses requests that call it by any name but `localhost` or a loopback address (421), and pages of other sites (403). A web page could reach it through a name that points at 127.0.0.1. `huginn serve` no longer starts on another address without a key. Nothing changes for a server with a key.
 - `robots.txt` is fetched only from public addresses, checked again at each redirect, like a page.
 - Pages stand between markers with a random code in what a model is asked, so that a page cannot pass for the question or for another page.
 - `/v1/map` checks each address on the way to a sitemap: `robots.txt`, the index, the sitemap and where they lead. A private one is refused. It asked them without a check.

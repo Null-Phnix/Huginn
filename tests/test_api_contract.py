@@ -18,7 +18,7 @@ def app(monkeypatch):
 
 
 async def _refused_fields(app, path, body):
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://api") as client:
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as client:
         answer = await client.post(path, json=body)
     assert answer.status_code == 422, f"{path} took {body}"
     return [error["loc"] for error in answer.json()["detail"] if error["type"] == "extra_forbidden"]

@@ -159,7 +159,7 @@ def config() -> HuginnConfig:
 
 
 def _client(config: HuginnConfig) -> AsyncClient:
-    return AsyncClient(transport=ASGITransport(app=create_app(config)), base_url="http://test")
+    return AsyncClient(transport=ASGITransport(app=create_app(config)), base_url="http://127.0.0.1")
 
 
 async def _open(client: AsyncClient, **options) -> dict:

@@ -88,10 +88,10 @@ class TestPage:
     async def test_full_browser_is_waited_for_without_any_retries_asked_for(self, daemon):
         daemon.open = daemon.capacity
         reading = asyncio.create_task(page_scraper().scrape(PAGE, max_retries=0, timeout=5000))
-        await asyncio.sleep(0.1)
+        while daemon.refused < 2:
+            await asyncio.sleep(0.01)
         daemon.open -= 1
         assert "Cats purr" in (await reading).markdown
-        assert daemon.refused > 1
 
     async def test_wait_ends_with_the_time_of_the_request(self, daemon):
         daemon.open, began = daemon.capacity, time.monotonic()

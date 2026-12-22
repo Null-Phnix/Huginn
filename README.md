@@ -109,8 +109,9 @@ curl -X POST http://127.0.0.1:7432/v1/scrape \
   -d '{"url": "https://example.com", "formats": ["markdown"]}'
 ```
 
-Without an API key every caller on this machine is let in. Set `HUGINN_API_KEY`,
-or `HUGINN_API_KEY_FILE`, before you listen on anything but `127.0.0.1`.
+Without an API key every program on this machine is let in, and nobody else.
+Huginn does not start on another address than this machine's own until you set
+`HUGINN_API_KEY` or `HUGINN_API_KEY_FILE`.
 [docs/QUICKSTART.md](docs/QUICKSTART.md) has the longer version.
 
 ## Without StarSearch
@@ -428,7 +429,7 @@ fails when `pyproject.toml` and the lock differ.
 |---|---|
 | `HUGINN_HOST` | `127.0.0.1`; opt into wider exposure deliberately |
 | `HUGINN_PORT` | `7432` |
-| `HUGINN_API_KEY` | Bearer key callers have to send. Empty means no check |
+| `HUGINN_API_KEY` | Bearer key callers have to send. Without one Huginn serves only this machine, and no pages of other sites |
 | `HUGINN_API_KEY_FILE` | The same key from a file, and it wins over `HUGINN_API_KEY`. Bearer key file; must be regular, non-symlinked, owner-only (`0600` or stricter) |
 | `HUGINN_SECRET_OWNER_UID` | Explicit owner UID for a host secret bind-mounted into the root-run Compose container; omit for direct installs |
 | `HUGINN_DATA_DIR` | Persistent state root. `~/.huginn` by default; Compose uses `/data` |

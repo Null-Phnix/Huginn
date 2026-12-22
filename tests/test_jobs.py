@@ -129,7 +129,7 @@ async def running(config):
     lifespan = app.router.lifespan_context(app)
     await lifespan.__aenter__()
     try:
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as client:
             yield client
     finally:
         # Without the error of a failed test: the service would skip its shutdown for it.

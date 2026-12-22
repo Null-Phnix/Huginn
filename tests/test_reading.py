@@ -280,7 +280,7 @@ class TestContinuation:
         monkeypatch.setattr(Scraper, "scrape", scrape)
         monkeypatch.setattr(get_state(), "browser", object())
         await cache.invalidate_cache()
-        async with AsyncClient(transport=ASGITransport(app=create_app(HuginnConfig())), base_url="http://test") as client:
+        async with AsyncClient(transport=ASGITransport(app=create_app(HuginnConfig())), base_url="http://127.0.0.1") as client:
 
             async def run(**options):
                 body = {"url": "https://parts.example/guide", "max_chars": 500, **options}
@@ -368,7 +368,7 @@ async def test_long_error_page_is_cut_as_asked(monkeypatch):
     page = ScrapeData(markdown=GUIDE * 20, metadata={"status_code": 404})
     monkeypatch.setattr(Scraper, "scrape", AsyncMock(return_value=page))
     monkeypatch.setattr(get_state(), "browser", object())
-    async with AsyncClient(transport=ASGITransport(app=create_app(HuginnConfig())), base_url="http://test") as client:
+    async with AsyncClient(transport=ASGITransport(app=create_app(HuginnConfig())), base_url="http://127.0.0.1") as client:
         body = {"url": "https://x.example/gone", "max_chars": 500, "start_char": 10, "page_version": "0" * 16}
         answer = (await client.post("/v1/probe", json=body)).json()
     assert (answer["success"], answer["error_code"]) == (False, "not_found")

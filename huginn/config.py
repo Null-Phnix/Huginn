@@ -89,6 +89,10 @@ class ServerConfig:
     request_timeout: int = 300  # seconds
     rate_limit: str = "100/minute"  # slowapi rate limit string
 
+    def trusted_origins(self) -> list[str]:
+        """The origins in cors_origins, whose pages may use the API from a browser."""
+        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
 
 @dataclass
 class SearchConfig:
