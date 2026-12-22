@@ -37,6 +37,7 @@ _BREAKS = (
     re.compile(r"\s"),
     _WORD_END,  # A cut inside a word would hide it from a question.
 )
+_OPENS_WITH_CODE = re.compile(r"\s*(?:#{1,6} [^\n]*\n\s*)?(?:`{3}|~{3})")
 _OUTLINE_MAX = 60
 _PASSAGE_CHARS = 350  # A few sentences, so that several fit next to the introduction.
 _CUT_SMALLER = 8  # How many passages are cut again for the room that is left.
@@ -45,7 +46,7 @@ _TITLE_BREAK = re.compile(r"\s+[-\u2013\u2014|\u00b7]\s+")
 _GAP = "\n\n[...]\n\n"
 # The part of the size that the introduction may fill. The larger part is for the best
 # passages and rows of the info table, so a long introduction takes nothing from them.
-# What it leaves over is theirs too. At the default of 2,500 four passages fit whole.
+# What it leaves over is theirs too.
 _INTRO_SHARE = 0.4
 # For the rows that no word of the question names. A long table would take all that is left.
 _OTHER_ROWS_SHARE = 0.2
@@ -440,6 +441,18 @@ def _select(
     return sorted(selection.passages, key=_place)
 
 
+def _code_after(page: str, passages: list[_Passage]) -> dict[int, _Passage]:
+    """The passages that open with a code block, by where they start.
+
+    A text says what a command is for, and the block below it holds hardly a word of the question.
+    """
+    return {
+        passage.start: passage
+        for passage in passages
+        if passage.size <= _PASSAGE_CHARS and _OPENS_WITH_CODE.match(page, passage.start, passage.end)
+    }
+
+
 def _fill(
     selection: _Selection, page: str, found: list[_Passage], rows: list[_Passage], wanted: set[str], query: str
 ) -> None:
@@ -457,7 +470,13 @@ def _fill(
         for passage in found
         if count_words(wanted, _words(f"{passage.heading} {page[passage.start : passage.end]}"))
     ]
-    waiting = [passage for passage in matching if not selection.add(passage)]
+    code = _code_after(page, found)
+    waiting = []
+    for passage in matching:
+        if not selection.add(passage):
+            waiting.append(passage)
+        elif passage.end in code:
+            selection.add(code[passage.end])
     keep = max(0, int(selection.room - selection.max_chars * _OTHER_ROWS_SHARE))
     for row in rows:
         selection.add(row, keep)

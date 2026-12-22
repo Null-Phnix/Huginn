@@ -363,3 +363,15 @@ async def test_selector_that_is_not_valid_is_refused_before_the_visit(service, o
     assert service.visits == []
     service.html = "<main><p>Still read</p></main>"
     assert (await service(url=PAGE, include_tags=["p"]))["data"]["markdown"] == "Still read"
+
+
+async def test_command_comes_with_the_text_that_introduces_it(service):
+    near = "To remove a branch from a remote repository on the command line, the branch must be merged in the remote repository."
+    service.html = (
+        "<title>Branches</title><main><h1>Branches</h1><p>All about them.</p><h2>In short</h2>"
+        "<p>You can remove a branch from the remote repository on the command line like this:</p>"
+        "<h3>Command</h3><pre><code>tool push -d origin NAME</code></pre>"
+        + "".join(f"<h2>Note {number}</h2><p>{near} {'It is so. ' * 15}</p>" for number in range(12)) + "</main>"
+    )
+    answer = await service(url=PAGE, query="How do I remove a remote branch on the command line?", max_chars=1200)
+    assert "tool push -d origin NAME" in answer["data"]["markdown"]

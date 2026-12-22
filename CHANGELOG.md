@@ -71,6 +71,7 @@
 - **A CSS selector that is not valid is refused as `bad_request`.** It visited the site three times and could make Huginn leave the whole host alone. Now `include_tags` and `exclude_tags` are checked before the visit, and `wait_for` and actions cost one visit. An element that does not appear no longer counts against the host either.
 - **A timeout of the browser is a `timeout`.** It was reported as `navigation_failed`.
 - **`wait_for: "load"` works.** It waited for an element with the name `load` and failed.
+- **A command comes with the text that introduces it.** With `query` and in `/v1/evidence`, a code block right after a chosen passage was often left out, because it holds hardly a word of the question.
 
 ### Removed
 - **`failure_rate_5m` in the circuit breaker's numbers.** It was always 0, because nothing was ever counted for it.
