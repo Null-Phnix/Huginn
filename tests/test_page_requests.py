@@ -2,7 +2,6 @@
 
 import asyncio
 import base64
-import sys
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
@@ -223,8 +222,7 @@ class TestLightMode:
         assert sent.startswith("GET http://site.invalid/page ")
         assert base64.b64encode(b"ann:word").decode() in sent
 
-    async def test_proxy_that_cannot_be_used_is_not_passed_by(self, service, site, monkeypatch):
-        monkeypatch.setitem(sys.modules, "socksio", None)
+    async def test_proxy_that_cannot_be_used_is_not_passed_by(self, service, site):
         get_state().proxy_provider = StaticProxyProvider([ProxyEndpoint.parse("socks5://127.0.0.1:9")])
         answer = await service(url=f"{site.url}/", render_mode="light")
         assert answer["error_code"] == "unsupported_option"

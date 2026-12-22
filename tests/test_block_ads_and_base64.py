@@ -75,7 +75,6 @@ class TestBlockAds:
         mock_browser.to_markdown = AsyncMock(return_value="# Test\n\nContent")
 
         scraper = Scraper(mock_browser)
-        scraper._get_http_client = MagicMock()
 
         await scraper.scrape(
             url="https://example.com",
@@ -160,7 +159,6 @@ class TestRemoveBase64Images:
         mock_browser.to_markdown = AsyncMock(return_value=markdown_with_b64)
 
         scraper = Scraper(mock_browser)
-        scraper._get_http_client = MagicMock()
 
         result = await scraper.scrape(
             url="https://example.com",
@@ -195,7 +193,6 @@ class TestRemoveBase64Images:
         mock_browser.to_markdown = AsyncMock(return_value=markdown_with_b64)
 
         scraper = Scraper(mock_browser)
-        scraper._get_http_client = MagicMock()
 
         result = await scraper.scrape(
             url="https://example.com",

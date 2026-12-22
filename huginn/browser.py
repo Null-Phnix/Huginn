@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 
 from .config import BrowserConfig
 from .errors import HuginnRuntimeError, StarSearchError, text_of
+from .guarded_proxy import GuardedProxy
 
 logger = logging.getLogger(__name__)
 
@@ -313,6 +314,8 @@ class BrowserManager:
         self._playwright = None
         self._browser: Optional[Browser] = None
         self._contexts: List[BrowserContext] = []
+        self._guards: Dict[tuple, Tuple[GuardedProxy, str]] = {}  # One for each proxy in use.
+        self._guards_lock = asyncio.Lock()
         self.last_status_code: int = 0
         self.last_url: str = ""
         # Firecrawl parity: per-request TLS verification toggle.
@@ -357,6 +360,9 @@ class BrowserManager:
             "--disable-dev-shm-usage",
             "--disable-gpu",
         ]
+        if not self.allow_private_network:
+            # WebRTC sends UDP past every proxy, so past GuardedProxy too.
+            launch_args.append("--force-webrtc-ip-handling-policy=disable_non_proxied_udp")
 
         try:
             self._browser = await self._playwright.chromium.launch(
@@ -390,6 +396,9 @@ class BrowserManager:
             except Exception:
                 pass
             self._browser = None
+        for guard, _ in self._guards.values():
+            await guard.close()
+        self._guards.clear()
         if self._playwright:
             try:
                 await self._playwright.stop()
@@ -398,6 +407,15 @@ class BrowserManager:
             self._playwright = None
 
     # ── context / page creation ───────────────────────────────────────────
+
+    async def _guard(self, proxy: Optional[Dict[str, str]]) -> str:
+        """The address of the proxy that keeps the browser off private addresses, on the way to *proxy*."""
+        key = tuple(sorted((proxy or {}).items()))
+        async with self._guards_lock:
+            if key not in self._guards:
+                guard = GuardedProxy(proxy)
+                self._guards[key] = guard, await guard.start()
+            return self._guards[key][1]
 
     async def new_context(
         self,
@@ -432,7 +450,10 @@ class BrowserManager:
             "java_script_enabled": True,
             "ignore_https_errors": ignore_https_errors,
         }
-        if proxy:
+        if not self.allow_private_network:
+            # Chromium goes around a proxy for this machine's own addresses, unless told not to.
+            context_kwargs["proxy"] = {"server": await self._guard(proxy), "bypass": "<-loopback>"}
+        elif proxy:
             context_kwargs["proxy"] = proxy
         if locale:
             context_kwargs["locale"] = locale
@@ -477,6 +498,13 @@ class BrowserManager:
         # Playwright path
         self.last_status_code = 0
         self.last_url = url
+        visited = [url]
+
+        def note(request) -> None:
+            if request.is_navigation_request() and request.frame == page.main_frame:
+                visited.append(request.url)
+
+        page.on("request", note)
         try:
             response = await page.goto(url, wait_until=wait_until)
             if not response:
@@ -495,8 +523,10 @@ class BrowserManager:
             return response.ok
         except Exception as e:
             logger.error(f"Navigation failed for {url}: {text_of(e)}")
-            self.last_status_code = 0
+            self.last_status_code, self.last_url = 0, visited[-1]
             return False
+        finally:
+            page.remove_listener("request", note)
 
     async def smart_wait(self, page: Page, strategy: WaitStrategy, value, timeout_ms: int = 10000):
         """Apply intelligent wait strategy to the page.

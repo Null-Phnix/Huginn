@@ -8,14 +8,10 @@ execute optional actions, then extract content in requested formats.
 import asyncio
 import logging
 import re
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Dict, List, Optional, Union
 from urllib.parse import urlparse
-
-import httpx
 
 from . import official
 from .browser import BrowserManager, parse_wait_for
@@ -27,13 +23,15 @@ from .documents import (
     DocumentFetchError,
     UnsupportedDocumentFormatError,
     UnsupportedDocumentOptionError,
+    fetch_file,
     fetch_pdf,
     looks_like_pdf_url,
 )
 from .domain_rate_limiter import DomainRateLimiter, get_domain_rate_limiter
-from .errors import HuginnRuntimeError, text_of
+from .errors import HuginnRuntimeError, HuginnValueError, text_of
 from .models import OutputFormat, ScrapeData
 from .pdf import extract_pdf_text
+from .security import refuse_credentials, validate_public_url
 from .selector_memory import SelectorMemory, get_selector_memory
 from .session_downloads import daemon_category
 from .starsearch_scrape import (
@@ -165,7 +163,7 @@ class RenderMode(str, Enum):
     """Rendering mode for page content extraction."""
     AUTO = "auto"    # Detect automatically
     FULL = "full"    # Always use the configured full-browser path
-    LIGHT = "light"  # Always use lightweight (httpx + markdownify)
+    LIGHT = "light"  # Always use lightweight (one HTTP request)
     STARSEARCH = "starsearch"  # Force StarSearch and fail closed
 
 
@@ -336,6 +334,14 @@ def _unhealthy_status(status: int) -> bool:
     return status == 429 or status >= 500
 
 
+def _refuse_socks(proxy: Optional[Dict[str, str]]) -> None:
+    """Only the browsers can go through a SOCKS proxy, and a proxy that is set is never passed by."""
+    if proxy and not proxy["server"].lower().startswith(("http://", "https://")):
+        raise UnsupportedRenderModeError(
+            "A page cannot be fetched without a browser through a SOCKS proxy. Use another render_mode"
+        )
+
+
 def _bad_request(url: str, error: Exception) -> ScrapeData:
     return ScrapeData(metadata={"url": url, "error": own_words(error), "status_code": 400})
 
@@ -405,8 +411,8 @@ def _led_to(url: str, outcome: Union[ScrapeData, Exception, None]) -> Optional[s
 class Scraper:
     """Scrapes a single URL and returns content in requested formats.
 
-    Uses a persistent httpx client for connection pooling on lightweight
-    fetches. Call ``await scraper.close()`` when done to release resources.
+    What it downloads without a browser goes through documents.fetch_file, which
+    checks the address of each redirect.
     """
 
     def __init__(
@@ -421,8 +427,6 @@ class Scraper:
         self._rl = rate_limiter
         self._proxy_pool = proxy_pool or []
         self._cb_domain_failures: dict[str, int] = {}  # domain -> consecutive failures
-        # Persistent HTTP client for connection pooling
-        self._http_client: Optional[httpx.AsyncClient] = None
         # ChangeTracker for /v1/scrape changeTracking=True. Lazily initialized
         # on first use; tests can override `self._change_tracker` directly.
         self._change_tracker = None  # type: ignore[assignment]
@@ -430,42 +434,19 @@ class Scraper:
         # Lazily initialized on first use; tests can override directly.
         self._selector_memory: Optional[SelectorMemory] = None
 
-    def _get_http_client(self) -> httpx.AsyncClient:
-        """Lazy-init shared httpx client with keep-alive / connection pooling."""
-        if self._http_client is None:
-            limits = httpx.Limits(
-                max_keepalive_connections=20,
-                max_connections=50,
-                keepalive_expiry=30.0,
-            )
-            self._http_client = httpx.AsyncClient(
-                limits=limits,
-                follow_redirects=True,
-                timeout=httpx.Timeout(30.0, connect=5.0),
-            )
-        return self._http_client
+    @property
+    def _allow_private(self) -> bool:
+        return getattr(self.browser, "allow_private_network", False) is True
 
-    @asynccontextmanager
-    async def _client_through(self, proxy: Optional[Dict[str, str]]) -> AsyncIterator[httpx.AsyncClient]:
-        """A client that sends everything through *proxy*, or the shared one when none is set."""
-        if not proxy:
-            yield self._get_http_client()
-            return
-        login = (proxy["username"], proxy.get("password") or "") if proxy.get("username") else None
-        try:
-            client = httpx.AsyncClient(proxy=httpx.Proxy(proxy["server"], auth=login), follow_redirects=True)
-        except ImportError as exc:  # httpx needs one more package for SOCKS.
-            raise UnsupportedRenderModeError(
-                "A page cannot be fetched without a browser through a SOCKS proxy. Use another render_mode"
-            ) from exc
-        async with client:
-            yield client
+    async def _refuse_private_page(self, address: Any) -> None:
+        """Raise ValueError when the browser went on to a private address. What it shows is then given to nobody."""
+        if web_parts(address):
+            await validate_public_url(
+                address, allow_private=self._allow_private, resolve_dns=isinstance(self.browser, BrowserManager)
+            )
 
     async def close(self) -> None:
-        """Close persistent HTTP client. Safe to call multiple times."""
-        if self._http_client is not None:
-            await self._http_client.aclose()
-            self._http_client = None
+        """Nothing stays open between two scrapes. Kept for the callers that close what they made."""
 
     async def scrape(
         self,
@@ -506,12 +487,10 @@ class Scraper:
         verification (e.g. when scraping sites you don't control and
         don't want to be MITM'd).
         """
-        from .security import refuse_credentials, validate_public_url
-
         refuse_credentials(url)
         await validate_public_url(
             url,
-            allow_private=getattr(self.browser, "allow_private_network", False) is True,
+            allow_private=self._allow_private,
             resolve_dns=isinstance(self.browser, BrowserManager),
         )
 
@@ -759,9 +738,7 @@ class Scraper:
                     cookies=cookies,
                     proxy=proxy,
                     locale=locale,
-                    allow_private_network=(
-                        getattr(self.browser, "allow_private_network", False) is True
-                    ),
+                    allow_private_network=self._allow_private,
                 )
                 if ss and any((
                     ss.markdown,
@@ -851,13 +828,19 @@ class Scraper:
             try:
                 context = await self._new_context(request, proxy)
                 page = await self._open_page(context, request)
-                if not await self.browser.navigate(page, request.url):
+                arrived = await self.browser.navigate(page, request.url)
+                await self._refuse_private_page(getattr(self.browser, "last_url", None))
+                if not arrived:
                     return self._failed_navigation(request.url, failed_download, empty_status)
                 if pdf := await self._pdf_in_viewer(page, request.url, proxy):
                     return pdf
                 await self._act_on_page(page, request)
+                await self._refuse_private_page(page.url)
                 result = await self._formats_of_page(page, request)
+                await self._refuse_private_page(page.url)  # It can move on by itself while it is read.
                 return await self._finished(request, result, backend="playwright")
+            except HuginnValueError:
+                raise  # The rules refuse the address, and would again.
             except Exception as e:
                 error_type, status = classify_error(e)
                 logger.warning(
@@ -954,19 +937,21 @@ class Scraper:
             if not (url.lower().endswith(".pdf") or "application/pdf" in content_type):
                 return None
             logger.info(f"PDF detected for {shown(url)}, using PDF extractor")
-            async with self._client_through(proxy) as pdf_client:
-                pdf_resp = await pdf_client.get(url)
-            if pdf_resp.status_code != 200:
+            _refuse_socks(proxy)
+            file = await fetch_file(url, allow_private=self._allow_private, proxy=proxy)
+            if file.status != 200:
                 return None
             return ScrapeData(
-                markdown=await extract_pdf_text(pdf_resp.content),
+                markdown=await extract_pdf_text(file.body),
                 metadata={
                     "url": url,
                     "title": url.split("/")[-1],
-                    "status_code": pdf_resp.status_code,
+                    "status_code": file.status,
                     "content_type": "pdf",
                 },
             )
+        except HuginnValueError:
+            raise
         except Exception as e:
             logger.warning(f"PDF extraction attempt failed for {shown(url)}: {own_words(e)}")
             return None
@@ -1148,7 +1133,7 @@ class Scraper:
         found = await fetch_pdf(
             url,
             timeout=max(1.0, timeout / 1000),
-            allow_private=getattr(self.browser, "allow_private_network", False) is True,
+            allow_private=self._allow_private,
         )
         if not found:
             return None
@@ -1210,25 +1195,34 @@ class Scraper:
             "Accept-Language": "en-US,en;q=0.9",
             **(headers or {}),
         }
+        _refuse_socks(proxy)
         try:
-            async with self._client_through(proxy) as client:
-                resp = await client.get(url, headers=request_headers, timeout=max(1.0, timeout / 1000))
-        except httpx.TimeoutException as exc:
-            raise asyncio.TimeoutError(f"No answer within {timeout} ms") from exc
-        landed = without_credentials(str(resp.url))
+            file = await fetch_file(
+                url,
+                timeout=max(1.0, timeout / 1000),
+                allow_private=self._allow_private,
+                headers=request_headers,
+                proxy=proxy,
+                with_error_pages=True,
+            )
+        except DocumentFetchError as exc:
+            if isinstance(exc.__cause__, asyncio.TimeoutError):
+                raise asyncio.TimeoutError(f"No answer within {timeout} ms") from exc
+            raise
+        html = file.text
         result = await asyncio.to_thread(
             _html_to_scrapedata,
-            resp.text,
+            html,
             url,
             formats,
             only_main_content,
             include_tags=include_tags,
             exclude_tags=exclude_tags,
-            final_url=landed,
-            status_code=resp.status_code,
+            final_url=file.url,
+            status_code=file.status,
             render_mode="light",
         )
-        is_blank = await asyncio.to_thread(_needs_another_look, resp.text)
+        is_blank = await asyncio.to_thread(_needs_another_look, html)
         if _gives_nothing(result, formats, is_blank=is_blank, picked=include_tags or exclude_tags):
-            raise StarSearchEmptyPageError(url, landed, resp.status_code, reader="The fetch without a browser")
+            raise StarSearchEmptyPageError(url, file.url, file.status, reader="The fetch without a browser")
         return result

@@ -230,7 +230,6 @@ class TestScraperChangeTrackingIntegration:
         mock_browser.to_markdown = AsyncMock(return_value="# Test\n\nContent")
 
         scraper = Scraper(mock_browser)
-        scraper._get_http_client = MagicMock()
 
         result = await scraper.scrape(
             url="https://example.com",
@@ -261,7 +260,6 @@ class TestScraperChangeTrackingIntegration:
         mock_browser.to_markdown = AsyncMock(return_value="# Test\n\nContent v1")
 
         scraper = Scraper(mock_browser)
-        scraper._get_http_client = MagicMock()
         scraper._change_tracker = ChangeTracker()  # inject a fresh tracker
 
         result = await scraper.scrape(

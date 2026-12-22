@@ -143,7 +143,6 @@ class TestScraperMobileWiring:
         mock_browser.to_markdown = AsyncMock(return_value="# Mobile\n\nContent")
 
         scraper = Scraper(mock_browser)
-        scraper._get_http_client = MagicMock()
 
         await scraper.scrape(
             url="https://example.com",
@@ -178,7 +177,6 @@ class TestScraperMobileWiring:
         mock_browser.to_markdown = AsyncMock(return_value="# Desktop\n\nContent")
 
         scraper = Scraper(mock_browser)
-        scraper._get_http_client = MagicMock()
 
         await scraper.scrape(
             url="https://example.com",
