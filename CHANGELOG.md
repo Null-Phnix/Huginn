@@ -33,7 +33,7 @@
   - Text before the first section has the page title as its heading, where it was empty.
   - Rows of the info table are never cut.
 - `/v1/evidence` hands over the text of a link without its address and title, and an image as its alt text or not at all. `chars_per_source`, the ranges in `passages` and `page_version` count that text. To read on from a passage, send its `start_char` and the `page_version` to `/v1/scrape` with `link_text_only: true`. Code and addresses written as `<https://...>` stay. `/v1/scrape` with a `query` keeps its links.
-- Search results have to share words with the question. An engine whose results do not is marked down and the next one is asked. When none fit, the best ones come back with `low_relevance: true`.
+- Search results have to share words with the question. When the results of an engine do not, the next one is asked. When none fit, the best ones come back with `low_relevance: true`.
 - A bot check is the error `captcha_detected`, whatever its HTTP status, and the message names the service. Huginn does not try to pass it.
 - A page with no text is the error `empty_content`. It was a success with nothing in it.
 - An address that gives a file and no page is the error `file_download`, at once. It was a slow `internal_error` or `navigation_failed`.
@@ -72,6 +72,7 @@
 - `/v1/research` with `urls` reads those pages and searches nothing. `warnings` says how many were not read because of `max_sources`.
 - Ollama's cloud is not asked for JSON mode, which it does not support. A local Ollama is.
 - The cache holds at most 100 MB and 10,000 pages. The oldest leave first, and an expired page leaves without anybody asking for it.
+- **Bing gets the words that carry the question.** It could answer a whole question with pages about one word of it: "How many bones does an adult human have?" gave dictionary pages for "many". Names, numbers, quoted words and operators stay as they are. A short query, and one that is not clearly English, goes unchanged.
 
 ### Fixed
 - **Schedules fire.** None ever did, and `GET /v1/schedule` failed as soon as one existed. A schedule made with `enabled: false` is stored, `sweep` works as a `job_type`, and a long job no longer holds up the other schedules. Pause and resume a schedule from an older version once, to give it a next run. Resume answers 400 when the schedule can never run.
@@ -115,6 +116,22 @@
 - `huginn jobs` gives an error and ends with 1 when it cannot read the jobs. The menu of `huginn` shows all its keys, reaches memory, watch and graph, and comes back after `templates` and `config`.
 - The demo page sends what the API takes and reads its schedule list.
 - A PDF that the browser was sent to is read like every other PDF. For a scan, the words "no extractable text" are no longer given as its text.
+- **Questions in Chinese, Japanese and Thai find their passages.** A sentence without spaces counted as one word, so `/v1/evidence` and `query` found nothing on such pages.
+- **Warnings, titles and author lines inside the text stay.** Every `<aside>` and `<header>` was removed. In the main part of a page only menus go now, and with `only_main_content: false` or `include_tags` none is removed.
+- **`render_mode: light` does what it is asked.** It goes through the proxy that is set, keeps to `include_tags` and `exclude_tags`, gives full addresses, and reads short pages. It never opens a browser: a page with no text is `empty_content`, an HTTP error keeps its status, and actions, cookies, `wait_for`, `scroll`, `mobile`, `block_ads` and screenshots are refused with `unsupported_option`.
+- **A search without results pauses no engine.** Two such searches by anyone paused both engines for 30 seconds. Now only an engine that refuses, fails or shows a page that cannot be read is paused. When Bing says it has nothing and DuckDuckGo then finds results that fit, that still counts against Bing, because it can answer a visitor it distrusts that way.
+- **A search result says why its page is missing.** The item of a page that was blocked or could not be read looked like one that nobody had tried. Its `metadata` now has `error` and `error_code`, and `status_code` and `blocked_by` when they are known.
+- **The row with the year of your question comes back whole.** With `query` and in `/v1/evidence`, a table row or list item that begins with a number of the question, such as `2026` in a list of winners, was often pushed out by text that repeats the other words. "Score" now finds "scored" too.
+- **The `press` action sends a form with Enter.** It reported success and nothing happened. Enter in a field now sends its form as a browser does, and the answer holds the page that follows. A key that did nothing, and a form that could not be sent, is named in `warnings`.
+- **A CSS selector that is not valid is refused as `bad_request`.** It visited the site three times and could make Huginn leave the whole host alone. Now `include_tags` and `exclude_tags` are checked before the visit, and `wait_for` and actions cost one visit. An element that does not appear no longer counts against the host either.
+- **A timeout of the browser is a `timeout`.** It was reported as `navigation_failed`.
+- **`wait_for: "load"` works.** It waited for an element with the name `load` and failed.
+- **A command comes with the text that introduces it.** With `query` and in `/v1/evidence`, a code block right after a chosen passage was often left out, because it holds hardly a word of the question.
+- `timeout` is for the whole scrape: every try, the waits between them and the wait for a free browser. It counted for each try, so 4 seconds could become 13. `/v1/scrape` and `/v1/evidence` also count the polite wait for the site, and stop when the caller hangs up.
+- A Huginn that stops in the middle of a page no longer holds a browser session for an hour. While every session is taken, a scrape or a search now waits in StarSearch's own line.
+
+### Removed
+- **`failure_rate_5m` in the circuit breaker's numbers.** It was always 0, because nothing was ever counted for it.
 
 ### Security
 - `robots.txt` is fetched only from public addresses, checked again at each redirect, like a page.
@@ -125,6 +142,8 @@
 - Queries, fragments, user names and passwords in addresses are kept out of logs and errors. Failed jobs no longer repeat a library's error text.
 - A PDF is fetched only from public addresses, checked again at each redirect, and read in a separate process with a time limit.
 - On Python older than 3.11.5, pip installs a `soupsieve` with known faults, because no fixed version runs there.
+- A public page can no longer lead Huginn to a private address. Each redirect is checked in light mode and for a PDF. Without StarSearch, every connection of the browser is checked too: redirects, frames, scripts, workers, WebSockets and WebRTC. `browser.allow_private_network` still turns this off.
+- In light mode, the headers of a request go only to the site it names. A redirect to another site no longer gets them, whatever they are called.
 
 ## [1.2.0] - 2026-05-06
 

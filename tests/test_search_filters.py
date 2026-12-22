@@ -87,7 +87,7 @@ class TestOtherEngines:
 def search(monkeypatch):
     asked = []
 
-    async def fake_search(engine, query, limit, *, proxy=None, params=None):
+    async def fake_search(engine, query, limit, *, proxy=None, params=None, **_):
         asked.append((engine, params))
         return [] if engine in search_for.down else RESULT
 

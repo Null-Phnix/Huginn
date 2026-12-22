@@ -170,6 +170,7 @@ async def test_fetch_page_accepts_pydantic_action_enum(monkeypatch):
         {"starsearch": "1.0", "compatible": True},
         {"ok": True, "sid": "sid-1", "result": {"sid": "sid-1", "egress": egress()}},
         {"ok": True, "sid": "sid-1", "result": {}},  # navigate
+        {"ok": True, "sid": "sid-1", "result": {"value": True}},  # the selector is valid
         {"ok": True, "sid": "sid-1", "result": {}},  # wait_for
         {"ok": True, "sid": "sid-1", "result": {"html": "<main>ok</main>"}},
         {"ok": True, "sid": "sid-1", "result": {}},  # close
@@ -190,7 +191,7 @@ async def test_fetch_page_accepts_pydantic_action_enum(monkeypatch):
 
     assert html == "<main>ok</main>"
     assert descriptor["gateway_enforced"] is True
-    wait_command = writer.payloads[3]
+    wait_command = writer.payloads[4]
     assert wait_command["cmd"] == "wait_for"
     assert wait_command["selector"] == "h1"
     assert wait_command["timeout_s"] == 5

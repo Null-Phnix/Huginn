@@ -56,7 +56,7 @@ class Engines:
         self.answer = lambda engine, query: RESULT
         monkeypatch.setattr(starsearch_scrape, "search_web", self._search)
 
-    async def _search(self, engine, query, limit, *, proxy=None, params=None):
+    async def _search(self, engine, query, limit, *, proxy=None, params=None, **_):
         self.asked.append((engine, query, time.monotonic()))
         self.running += 1
         self.peak = max(self.peak, self.running)

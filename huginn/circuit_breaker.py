@@ -50,19 +50,16 @@ class CircuitBreaker:
         failure_threshold: int = 5,
         recovery_timeout: float = 60.0,
         half_open_max_calls: int = 1,
-        monitor_window: float = 120.0,
     ):
         """
         Args:
             failure_threshold: consecutive failures before opening circuit
             recovery_timeout: seconds to wait before transitioning OPEN -> HALF_OPEN
             half_open_max_calls: number of calls allowed in HALF_OPEN state
-            monitor_window: window in seconds for tracking failure rate
         """
         self.failure_threshold = failure_threshold
         self.recovery_timeout = recovery_timeout
         self.half_open_max_calls = half_open_max_calls
-        self.monitor_window = monitor_window
 
         # Per-domain state: domain -> CircuitInfo
         self._domains: dict[str, _CircuitInfo] = {}
@@ -107,6 +104,9 @@ class CircuitBreaker:
         # Allow the call
         try:
             result = await fn(*args, **kwargs)
+        except asyncio.CancelledError:
+            await self._release(domain, window)  # The caller left, which says nothing about the host.
+            raise
         except Exception as exc:
             if not_asked_if is not None and not_asked_if(exc):
                 await self._release(domain, window)
@@ -194,7 +194,6 @@ class CircuitBreaker:
                     "total_successes": info.total_successes,
                     "last_failure_time": info.last_failure_time,
                     "last_success_time": info.last_success_time,
-                    "failure_rate_5m": info.recent_failure_rate(),
                     "retry_after_seconds": round(self.retry_after(domain), 1),
                 }
                 for domain, info in self._domains.items()
@@ -309,7 +308,6 @@ class _CircuitInfo:
         "half_open_calls",
         "last_probe_at",
         "window",
-        "_failure_timestamps",
     )
 
     def __init__(self, window: int):
@@ -324,20 +322,6 @@ class _CircuitInfo:
         self.last_probe_at = 0.0
         # Changes with each change of state, and when a probe is given up on.
         self.window = window
-        self._failure_timestamps: list[float] = []
-
-    def recent_failure_rate(self) -> float:
-        """Return fraction of failures in the last monitor_window seconds."""
-        if not self._failure_timestamps:
-            return 0.0
-        now = time.monotonic()
-        cutoff = now - 120.0
-        recent = [t for t in self._failure_timestamps if t >= cutoff]
-        self._failure_timestamps = recent
-        total_calls = self.total_successes + self.total_failures
-        if total_calls == 0:
-            return 0.0
-        return len(recent) / min(total_calls, len(recent) + self.total_successes)
 
 
 class CircuitOpenError(Exception):

@@ -21,6 +21,7 @@ from urllib.parse import unquote, urlparse
 import aiohttp
 from anyio import CapacityLimiter, fail_after
 from anyio.lowlevel import RunVar
+from bs4.dammit import EncodingDetector
 
 from .page_content import absolute_link
 from .security import (
@@ -28,8 +29,9 @@ from .security import (
     UnresolvedHostnameError,
     refuse_credentials,
     resolve_public_url_target,
+    validate_public_url,
 )
-from .web_address import own_words, resolve, shown
+from .web_address import origin, own_words, resolve, shown
 
 PDF_CONTENT_TYPE = "application/pdf"
 MAX_DOCUMENT_BYTES = 50 * 1024 * 1024
@@ -77,6 +79,17 @@ class FetchedFile:
     url: str
     status: int
     body: bytes
+    content_type: str = ""
+
+    @property
+    def text(self) -> str:
+        """The body as text, in the encoding that the server or the page names."""
+        named = re.search(r"charset=[\"']?([\w.:-]+)", self.content_type, re.IGNORECASE)
+        encoding = named[1] if named else EncodingDetector.find_declared_encoding(self.body, is_html=True)
+        try:
+            return self.body.decode(encoding or "utf-8", "replace")
+        except LookupError:  # No encoding has this name.
+            return self.body.decode("utf-8", "replace")
 
     @property
     def is_pdf(self) -> bool:
@@ -111,41 +124,77 @@ async def fetch_file(
     timeout: float = 30.0,
     allow_private: bool = False,
     max_bytes: int = MAX_DOCUMENT_BYTES,
+    headers: Optional[dict[str, str]] = None,
+    callers_headers: Optional[dict[str, str]] = None,
+    proxy: Optional[dict[str, str]] = None,
+    with_error_pages: bool = False,
 ) -> FetchedFile:
-    """Download one file directly.
+    """Download one file directly, or through an HTTP *proxy*.
 
+    *headers* go to every site on the way. *callers_headers* can hold a secret
+    under any name, so a redirect to another site does not get them.
+    The body of an HTTP error is left out, unless *with_error_pages* asks for it.
     Raises DocumentFetchError when it does not arrive, DocumentError when it is
     a PDF over the size limit, and ValueError when a hop is not a public address.
     """
     try:
-        return await asyncio.wait_for(_follow(url, allow_private, max_bytes), timeout)
+        visit = _follow(
+            url, allow_private, max_bytes, headers or _HEADERS, callers_headers or {}, proxy, with_error_pages
+        )
+        return await asyncio.wait_for(visit, timeout)
     except (aiohttp.ClientError, OSError, asyncio.TimeoutError, UnresolvedHostnameError) as exc:
         raise DocumentFetchError(f"Could not download {shown(url)}: {own_words(exc)}") from exc
 
 
-async def _follow(url: str, allow_private: bool, max_bytes: int) -> FetchedFile:
+async def _connector_for(url: str, allow_private: bool, proxied: bool) -> aiohttp.TCPConnector:
+    """A connector that goes only where the rules allow.
+
+    A proxy looks the name up again by itself, so its address cannot be pinned.
+    """
+    if proxied:
+        await validate_public_url(url, allow_private=allow_private)
+        return aiohttp.TCPConnector()
+    target = await resolve_public_url_target(url, allow_private=allow_private)
+    return aiohttp.TCPConnector(resolver=PinnedResolver(target), family=socket.AF_UNSPEC)
+
+
+async def _follow(
+    url: str,
+    allow_private: bool,
+    max_bytes: int,
+    headers: dict[str, str],
+    callers_headers: dict[str, str],
+    proxy: Optional[dict[str, str]],
+    with_error_pages: bool,
+) -> FetchedFile:
+    through: dict[str, Any] = {}
+    if proxy:
+        through["proxy"] = proxy["server"]
+        if proxy.get("username"):
+            through["proxy_auth"] = aiohttp.BasicAuth(proxy["username"], proxy.get("password") or "")
     for _ in range(MAX_REDIRECTS + 1):
         refuse_credentials(url)  # A redirect can bring them too.
-        target = await resolve_public_url_target(url, allow_private=allow_private)
-        connector = aiohttp.TCPConnector(
-            resolver=PinnedResolver(target), family=socket.AF_UNSPEC
-        )
+        connector = await _connector_for(url, allow_private, bool(proxy))
         async with aiohttp.ClientSession(connector=connector, trust_env=False) as client:
-            async with client.get(url, headers=_HEADERS, allow_redirects=False) as response:
+            sent = {**headers, **callers_headers}
+            async with client.get(url, headers=sent, allow_redirects=False, **through) as response:
                 location = response.headers.get("Location")
                 if response.status in _REDIRECT_STATUSES and location:
-                    url = resolve(location, url)
+                    before, url = url, resolve(location, url)
+                    if origin(before) != origin(url):
+                        callers_headers = {}
                     continue
-                if not _is_whole_file(response.status):
+                content_type = response.headers.get("Content-Type", "")
+                if not (_is_whole_file(response.status) or with_error_pages):
                     # The status says enough. Reading on could only hide it.
-                    return FetchedFile(url, response.status, b"")
+                    return FetchedFile(url, response.status, b"", content_type)
                 body = bytearray()
                 async for chunk in response.content.iter_chunked(64 * 1024):
                     body += chunk
                     if len(body) > max_bytes:
                         problem = DocumentError if body.startswith(b"%PDF-") else DocumentFetchError
                         raise problem(f"Document is larger than {max_bytes // (1024 * 1024)} MB")
-                return FetchedFile(url, response.status, bytes(body))
+                return FetchedFile(url, response.status, bytes(body), content_type)
     raise DocumentFetchError(f"More than {MAX_REDIRECTS} redirects")
 
 

@@ -46,7 +46,6 @@ class TestLanguageDetection:
         mock_browser.to_markdown = AsyncMock(return_value="# Test\n\nPage content.")
 
         scraper = Scraper(mock_browser)
-        scraper._get_http_client = MagicMock()
 
         result = await scraper.scrape(
             url="https://example.com",
@@ -81,7 +80,6 @@ class TestLanguageDetection:
         mock_browser.to_markdown = AsyncMock(return_value="# Page française\n\nContenu français")
 
         scraper = Scraper(mock_browser)
-        scraper._get_http_client = MagicMock()
 
         result = await scraper.scrape(
             url="https://example.com/fr/page",
@@ -115,7 +113,6 @@ class TestLanguageDetection:
         mock_browser.to_markdown = AsyncMock(return_value="# Page\n\nSome content")
 
         scraper = Scraper(mock_browser)
-        scraper._get_http_client = MagicMock()
 
         result = await scraper.scrape(
             url="https://example.com",
@@ -138,21 +135,7 @@ class TestLanguageDetection:
 
         mock_browser.last_status_code = 200
 
-        # lightweight_scrape uses httpx, not playwright
         scraper = Scraper(mock_browser)
-        scraper._get_http_client = MagicMock()
-
-        # Mock the lightweight path to return a result with language
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_response.headers = {"content-type": "text/html"}
-        mock_response.text = '<html lang="de"><body>Deutsche Inhalt</body></html>'
-        mock_response.url = "https://example.com/de"
-
-        mock_client = AsyncMock()
-        mock_client.head = AsyncMock(return_value=mock_response)
-        mock_client.get = AsyncMock(return_value=mock_response)
-        scraper._get_http_client = MagicMock(return_value=mock_client)
 
         result = await scraper.scrape(
             url="https://example.com/de",

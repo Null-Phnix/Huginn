@@ -9,13 +9,13 @@ from __future__ import annotations
 import hashlib
 import math
 import re
-from collections import Counter
 from dataclasses import dataclass, replace
 from typing import Any
 
 from .errors import HuginnValueError
 from .link_text import LinkText
 from .page_structure import Part, Row, Structure, read_structure, without_addresses
+from .words import count_words, split_words
 
 # The start of a line that opens or closes a code block, or is a heading.
 _MARKED_LINE = re.compile(r"^ {0,3}(`{3,}|~{3,}|#{1,6}(?=[ \t]))(.*)", re.MULTILINE)
@@ -23,6 +23,9 @@ _WORD = re.compile(r"\w+")
 # A heading is repeated with every passage under it, so a huge one is cut.
 _HEADING_CHARS = 200
 _WORD_END = re.compile(r"\W")
+# The past of a verb that ends in "e". Other verbs in "ed" stay as they are: cutting
+# those too loses answers that tests/fixtures/passages holds.
+_PAST_OF_E = re.compile(r"\w[aeiou][crsvz]ed$")
 # Where a long text may be cut, best first. A PDF breaks its lines anywhere, so
 # a sentence end is better than a line break, unless a list or table line follows.
 _BREAKS = (
@@ -34,6 +37,7 @@ _BREAKS = (
     re.compile(r"\s"),
     _WORD_END,  # A cut inside a word would hide it from a question.
 )
+_OPENS_WITH_CODE = re.compile(r"\s*(?:#{1,6} [^\n]*\n\s*)?(?:`{3}|~{3})")
 _OUTLINE_MAX = 60
 _PASSAGE_CHARS = 350  # A few sentences, so that several fit next to the introduction.
 _CUT_SMALLER = 8  # How many passages are cut again for the room that is left.
@@ -42,10 +46,15 @@ _TITLE_BREAK = re.compile(r"\s+[-\u2013\u2014|\u00b7]\s+")
 _GAP = "\n\n[...]\n\n"
 # The part of the size that the introduction may fill. The larger part is for the best
 # passages and rows of the info table, so a long introduction takes nothing from them.
-# What it leaves over is theirs too. At the default of 2,500 four passages fit whole.
+# What it leaves over is theirs too.
 _INTRO_SHARE = 0.4
 # For the rows that no word of the question names. A long table would take all that is left.
 _OTHER_ROWS_SHARE = 0.2
+# A row of a table, or an item of a list, that begins with a number: the year, the rank, the code.
+_NUMBERED_ROW = re.compile(r"^[ \t]*(?:\|[ \t]*|[-*+][ \t]+)[*_]*(\d{2,})\b.*", re.MULTILINE)
+_NUMBERED_ROW_CHARS = 600
+# A number that begins more rows than this names none of them.
+_NUMBERED_ROWS = 3
 # A page without headings would be one long introduction.
 _INTRO_CHARS = 4_000
 # A question with one of these asks for the lists that are left out otherwise. The
@@ -202,17 +211,19 @@ def _row_edge(page: str, start: int, end: int) -> int:
 
 
 def _stem(word: str) -> str:
-    """Remove a plural "s", so "task" finds "tasks"."""
-    return word[:-1] if len(word) > 3 and word.endswith("s") and not word.endswith("ss") else word
+    """One name for "task" and "tasks", and for "score" and "scored"."""
+    if len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
+        return word[:-1]
+    return word[:-1] if _PAST_OF_E.search(word) else word
 
 
 def _words(text: str) -> list[str]:
-    return [_stem(word) for word in _WORD.findall(text.lower())]
+    return [_stem(word) for word in split_words(text)]
 
 
 def content_words(text: str) -> set[str]:
     """The words of a question that say what it is about."""
-    return {_stem(word) for word in _WORD.findall(text.lower()) if word not in _STOP_WORDS}
+    return {_stem(word) for word in split_words(text) if word not in _STOP_WORDS}
 
 
 def _asked_words(query: str) -> set[str]:
@@ -246,7 +257,7 @@ def _scores(passages: list[_Passage], markdown: str, query: str) -> list[float]:
     for passage in passages:
         # A heading says what its passage is about, so its words count for each part.
         words = _words(f"{passage.heading} {_whole_words(markdown, passage)}")
-        counts.append(Counter(word for word in words if word in terms))
+        counts.append(count_words(terms, words))
         sizes.append(len(words))
     average = sum(sizes) / len(sizes)
     weights = {}
@@ -326,6 +337,44 @@ def _table_rows(passages: list[_Passage], rows: list[Row]) -> list[_Passage]:
     return [replace(owner, start=row.start, end=row.end, is_row=True) for row in rows]
 
 
+def _with_what_follows(page: str, start: int, end: int) -> int:
+    """The end of the row at *start* with the lines that belong to it.
+
+    A year with three winners is a full row and two shorter ones, or an item with
+    more items below it.
+    """
+    first = page[start:end]
+    cells, indent = first.count("|"), len(first) - len(first.lstrip(" \t"))
+    while end < len(page) and end - start <= _NUMBERED_ROW_CHARS:
+        until = page.find("\n", end + 1)
+        until = len(page) if until < 0 else until
+        line = page[end + 1 : until]
+        if first.lstrip().startswith("|"):
+            texts = [cell.strip() for cell in line.split("|")[1:-1]]
+            belongs = any(texts) and (not texts[0] or line.count("|") < cells)
+        else:
+            belongs = bool(line.strip()) and len(line) - len(line.lstrip(" \t")) > indent
+        if not belongs:
+            break
+        end = until
+    return end
+
+
+def _numbered_rows(page: str, passages: list[_Passage], numbers: set[str]) -> list[_Passage]:
+    """The rows that begin with a number of the question, whole. None when it begins too many."""
+    rows = []
+    for passage in passages if numbers else []:
+        if passage.part is not Part.BODY:
+            continue
+        for match in _NUMBERED_ROW.finditer(page, passage.start, passage.end):
+            if match[1] in numbers and (not rows or match.start() >= rows[-1].end):
+                end = min(_with_what_follows(page, match.start(), match.end()), passage.end)
+                rows.append(replace(passage, start=match.start(), end=end, is_row=True))
+                if len(rows) > _NUMBERED_ROWS:
+                    return []
+    return [row for row in rows if row.size <= _NUMBERED_ROW_CHARS]
+
+
 def _asks_for_sources(query: str) -> bool:
     return bool(_SOURCE_PHRASES.search(query) or _SOURCE_WORDS.intersection(_WORD.findall(query.lower())))
 
@@ -364,7 +413,7 @@ def _select(
     page = without_addresses(markdown)
     headings = _headings(page)
     # The name of the site often follows the title, and each notice of the site has it.
-    subject = _WORD.findall(f"{_TITLE_BREAK.split(title)[0]} {query}".lower())
+    subject = split_words(f"{_TITLE_BREAK.split(title)[0]} {query}")
     structure = read_structure(page, headings, {word for word in subject if word not in _STOP_WORDS})
     if linkless:  # A menu is known by its links, so the parts are found before those go.
         page = without_addresses(linkless.text)
@@ -377,24 +426,48 @@ def _select(
     if structure.intro:
         _add_intro(selection, page, parts, structure.intro)
     intro = set(selection.passages)
-    rest = _without(parts, sorted(intro.union(table), key=_place))
-    pieces = [piece for passage in rest for piece in _cut(page, passage, _PASSAGE_CHARS)]
-    found = _candidates(page, sorted(intro.union(rows, pieces), key=_place), query)
-    if not found:
-        return []
     # What the title says holds for each passage, so its words tell no passage from another.
     wanted = _asked_words(query) - content_words(title)
-    _fill(selection, page, [passage for passage in found if passage not in intro], rows, wanted, query)
+    free = _without(parts, sorted(intro.union(table), key=_place))
+    numbered = _numbered_rows(page, free, {word for word in wanted if word.isdecimal()})
+    rest = _without(free, numbered)
+    pieces = [piece for passage in rest for piece in _cut(page, passage, _PASSAGE_CHARS)]
+    found = _candidates(page, sorted(intro.union(rows, numbered, pieces), key=_place), query)
+    if not found:
+        return []
+    for row in numbered:
+        selection.add(row, selection.room // 2)
+    found = [passage for passage in found if passage not in intro]
+    _fill(selection, page, found, rows, _code_blocks(page, pieces), wanted, query)
     return sorted(selection.passages, key=_place)
 
 
+def _code_blocks(page: str, passages: list[_Passage]) -> dict[int, _Passage]:
+    """The passages that open with a code block, by where they start.
+
+    A text says what a command is for, and the block below it holds hardly a word of the question.
+    """
+    return {
+        passage.start: passage
+        for passage in passages
+        if passage.size <= _PASSAGE_CHARS and _OPENS_WITH_CODE.match(page, passage.start, passage.end)
+    }
+
+
 def _fill(
-    selection: _Selection, page: str, found: list[_Passage], rows: list[_Passage], wanted: set[str], query: str
+    selection: _Selection,
+    page: str,
+    found: list[_Passage],
+    rows: list[_Passage],
+    code: dict[int, _Passage],
+    wanted: set[str],
+    query: str,
 ) -> None:
     """Take the passages found, best first, and the rows that no word of the question names.
 
     Such a row can hold the answer: "Elevation" to "How tall is it?". It goes in after the
-    passages with a wanted word, so it pushes none of them out.
+    passages with a wanted word, so it pushes none of them out. A code block goes in with
+    the passage right before it.
     """
     room = selection.room - len(_GAP)
     found = [passage for passage in found if not passage.is_row or passage.size <= room]
@@ -403,9 +476,14 @@ def _fill(
     matching = [
         passage
         for passage in found
-        if wanted.intersection(_words(f"{passage.heading} {page[passage.start : passage.end]}"))
+        if count_words(wanted, _words(f"{passage.heading} {page[passage.start : passage.end]}"))
     ]
-    waiting = [passage for passage in matching if not selection.add(passage)]
+    waiting = []
+    for passage in matching:
+        if not selection.add(passage):
+            waiting.append(passage)
+        elif passage.end in code:
+            selection.add(code[passage.end])
     keep = max(0, int(selection.room - selection.max_chars * _OTHER_ROWS_SHARE))
     for row in rows:
         selection.add(row, keep)
