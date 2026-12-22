@@ -189,7 +189,6 @@ async def test_change_is_seen_with_playwright_too(monkeypatch):
     monkeypatch.delenv("HUGINN_STARSEARCH_TCP", raising=False)
     store = WatchStore()
     watcher = PageWatcher(pages, store)
-    monkeypatch.setattr(watcher.scraper, "_get_http_client", MagicMock(side_effect=RuntimeError("no network")))
     await store.watch(PAGE)
     await watcher.check_and_notify(PAGE)
     assert (await watcher.check_and_notify(PAGE)).detected_changes == ["+ Added: Price: 12 euros", "- Removed: Price: 10 euros"]

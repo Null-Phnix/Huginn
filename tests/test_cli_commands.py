@@ -38,7 +38,7 @@ def run(site, model, monkeypatch, tmp_path):  # noqa: F811
     site.pages[WALL] = BOT_CHECK
     model.answer = lambda prompt: {"product_name": "Lamp", "price": "40 EUR"}
 
-    async def search(engine, query, limit, *, proxy=None, params=None):
+    async def search(engine, query, limit, **_):
         if query == "nothing":
             return []
         return [{"title": "Brass lamp", "link": LAMP, "snippet": "A brass lamp."}]

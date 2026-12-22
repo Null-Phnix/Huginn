@@ -55,7 +55,7 @@ class Site:
         navigation.update(final_url=url, status=status)
         return html, None, EGRESS
 
-    async def download(self, url, allow_private, max_bytes):
+    async def download(self, url, allow_private, max_bytes, *_):
         await self._refuse_private(url, allow_private)
         self.downloads.append(url)
         url = self.moved.get(url, url)

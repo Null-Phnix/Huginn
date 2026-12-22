@@ -65,7 +65,7 @@ def test_distill(run, server):  # noqa: F811
 def test_seek(run, monkeypatch):
     asked = []
 
-    async def search(engine, query, limit, *, proxy=None, params=None):
+    async def search(engine, query, limit, *, params=None, **_):
         asked.append((query, params))
         return [{"title": "Brass lamp", "link": f"{HOME}a", "snippet": "A brass lamp."}]
 
