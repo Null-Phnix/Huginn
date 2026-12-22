@@ -7,8 +7,15 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from ..config import HuginnConfig
 from ..errors import text_of
-from ..models import OutputFormat, SearchEngineHealthResponse, SearchRequest, SearchResponse
+from ..models import (
+    OutputFormat,
+    SearchEngineHealthResponse,
+    SearchMetadata,
+    SearchRequest,
+    SearchResponse,
+)
 from ..proxy import ProxyConfigurationError, ProxyUnavailable
+from ..search_queue import SearchBusyError
 from ..searcher import SEARCH_ENGINE_HEALTH, Searcher
 from ..state import get_state, limiter
 from ..utils import get_proxy_provider, scrape_options_kwargs
@@ -61,25 +68,37 @@ async def _do_search(req: SearchRequest) -> SearchResponse:
         )
         if results:
             return SearchResponse(success=True, data=results, metadata=searcher.last_metadata)
-        attempt_codes = [
-            attempt.error.code
-            for attempt in searcher.last_metadata.attempts
-            if attempt.error is not None
-        ]
-        error_code = (
-            "circuit_open"
-            if attempt_codes and all(code == "circuit_open" for code in attempt_codes)
-            else "search_engines_unavailable"
-        )
+        return _nothing_found(searcher.last_metadata)
+    except SearchBusyError as busy:
         return SearchResponse(
             success=False,
-            error="No StarSearch-rendered search engine returned results",
-            error_code=error_code,
+            error=own_words(busy),
+            error_code="search_busy",
+            retry_after_seconds=busy.retry_after,
             metadata=searcher.last_metadata,
         )
     except Exception as e:
         logger.error(f"Search failed: {text_of(e)}", exc_info=True)
         return SearchResponse(success=False, error=own_words(e), error_code="search_failed")
+
+
+def _nothing_found(metadata: SearchMetadata) -> SearchResponse:
+    """The answer when each engine failed or is left alone for now."""
+    failures = [attempt for attempt in metadata.attempts if attempt.error is not None]
+    if failures and all(attempt.status == "circuit_open" for attempt in failures):
+        return SearchResponse(
+            success=False,
+            error="Every search engine is left alone for now, after it failed or refused",
+            error_code="circuit_open",
+            retry_after_seconds=min((a.error.retry_after_seconds or 1) for a in failures),
+            metadata=metadata,
+        )
+    return SearchResponse(
+        success=False,
+        error="No StarSearch-rendered search engine returned results",
+        error_code="search_engines_unavailable",
+        metadata=metadata,
+    )
 
 
 def create_search_router(config: HuginnConfig, verify_api_key) -> APIRouter:

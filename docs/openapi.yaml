@@ -3462,6 +3462,11 @@ components:
           - type: 'null'
           title: Searched
           description: Where was searched last. Empty when the caller named the pages.
+        search_cached:
+          type: boolean
+          title: Search Cached
+          description: The same search was just made, so its results were used again.
+          default: false
         error:
           anyOf:
           - type: string
@@ -3472,6 +3477,12 @@ components:
           - type: string
           - type: 'null'
           title: Error Code
+        retry_after_seconds:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Retry After Seconds
+          description: When to try again, if that is known.
       type: object
       required:
       - success
@@ -4529,7 +4540,10 @@ components:
           - empty
           - error
           - circuit_open
+          - busy
           title: Status
+          description: '''circuit_open'' and ''busy'' mean that the engine was not
+            asked.'
         latency_ms:
           type: integer
           minimum: 0.0
@@ -4540,6 +4554,12 @@ components:
           minimum: 0.0
           title: Result Count
           default: 0
+        cached:
+          type: boolean
+          title: Cached
+          description: The engine gave this answer a moment ago and was not asked
+            again.
+          default: false
         ignored_filters:
           items:
             $ref: '#/components/schemas/IgnoredSearchFilter'
@@ -4569,6 +4589,12 @@ components:
           type: boolean
           title: Retryable
           default: true
+        retry_after_seconds:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Retry After Seconds
+          description: When to try again, if that is known.
       type: object
       required:
       - code
@@ -4669,6 +4695,17 @@ components:
           description: No engine gave results that fit the question. These are the
             best there were.
           default: false
+        cached:
+          type: boolean
+          title: Cached
+          description: The same search was just made, so its answer is served again.
+          default: false
+        cached_age_seconds:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Cached Age Seconds
+          description: How old a cached answer is.
         applied_filters:
           items:
             type: string
@@ -4798,6 +4835,14 @@ components:
           - type: string
           - type: 'null'
           title: Error Code
+          description: 'search_busy means that other searches are ahead in the queue:
+            see retry_after_seconds.'
+        retry_after_seconds:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Retry After Seconds
+          description: When to try again, if that is known.
         metadata:
           anyOf:
           - $ref: '#/components/schemas/SearchMetadata'

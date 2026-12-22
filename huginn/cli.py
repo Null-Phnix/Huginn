@@ -387,8 +387,10 @@ async def _i_search():
 
 
 async def _do_search(q, limit, out):
+    from .config import HuginnConfig
     from .models import OutputFormat
-    from .searcher import Searcher
+    from .searcher import Searcher, configure_search
+    configure_search(HuginnConfig().search)
     browser = None
     try:
         with Progress(SpinnerColumn(), TextColumn("[bold cyan]Searching..."),

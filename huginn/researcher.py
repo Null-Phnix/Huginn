@@ -41,12 +41,13 @@ from urllib.parse import urlparse
 
 import httpx
 
+from . import search_queue
 from .browser import BrowserManager
 from .circuit_breaker import extract_domain, get_circuit_breaker
 from .errors import text_of
 from .extractor import Extractor
 from .mapper import Mapper
-from .models import OutputFormat
+from .models import OutputFormat, ScrapeData
 from .scraper import Scraper
 
 logger = logging.getLogger(__name__)
@@ -570,12 +571,7 @@ class DeepResearcher:
             bing_url = f"https://www.bing.com/search?q={question.replace(' ', '+')}&count=5"
             domain = extract_domain(bing_url)
             if not self._cb.is_open(domain):
-                scraped = await self.scraper.scrape(
-                    url=bing_url,
-                    formats=[OutputFormat.MARKDOWN],
-                    only_main_content=False,
-                    timeout=15000,
-                )
+                scraped = await self._read_bing(bing_url)
                 if scraped and scraped.markdown:
                     found = re.findall(r'https?://[^\s<>"\']+', scraped.markdown)
                     seen = set(urls)
@@ -598,6 +594,23 @@ class DeepResearcher:
                 unique.append(url)
 
         return unique[:10]
+
+    async def _read_bing(self, bing_url: str) -> Optional[ScrapeData]:
+        """Bing's result page, on Bing's next turn in the queue that all searches share."""
+        queue = search_queue.SEARCH_QUEUE
+
+        async def read() -> list[ScrapeData]:
+            page = await self.scraper.scrape(
+                url=bing_url,
+                formats=[OutputFormat.MARKDOWN],
+                only_main_content=False,
+                timeout=15000,
+            )
+            return [page] if page and page.markdown else []
+
+        question = search_queue.Question("bing", bing_url)
+        answer = await queue.ask(question, 1, read, wait_until=time.monotonic() + queue.pace.wait_seconds)
+        return answer.results[0] if answer.results else None
 
     async def _scrape_and_extract(
         self, question: str, url: str, beliefs: BeliefState

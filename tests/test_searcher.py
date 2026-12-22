@@ -625,14 +625,15 @@ def test_brave_result_hidden_behind_its_redirect_is_dropped():
 @pytest.mark.parametrize(
     ("html", "status", "code", "asked"),
     [
-        ("<body>Service unavailable</body>", 503, "upstream_error", 3),
+        ("<body>Service unavailable</body>", 503, "upstream_error", 1),
         ("<body>Slow down</body>", 429, "rate_limited", 1),
-        ("<body></body>", 200, "upstream_error", 3),
-        ("", 200, "upstream_error", 3),
-        (GOOD_PAGE, 500, "upstream_error", 3),
+        ("<body></body>", 200, "upstream_error", 1),
+        ("", 200, "upstream_error", 1),
+        (GOOD_PAGE, 500, "upstream_error", 1),
         (GOOD_PAGE + "Unfortunately, bots use DuckDuckGo too.", 200, "captcha_detected", 1),
         (RuntimeError("get_content failed"), 429, "rate_limited", 1),
-        (RuntimeError("get_content failed"), 200, "upstream_error", 3),
+        (RuntimeError("get_content failed"), 200, "upstream_error", 1),
+        (RuntimeError("no session"), None, "upstream_error", 3),
     ],
 )
 async def test_failed_page_of_an_engine_is_no_empty_search(monkeypatch, html, status, code, asked):
@@ -640,7 +641,8 @@ async def test_failed_page_of_an_engine_is_no_empty_search(monkeypatch, html, st
 
     async def fetch(addr, url, *, navigation, **_):
         calls.append(url)
-        navigation["status"] = status
+        if status:  # Without one the engine was never contacted, so trying again asks nobody twice.
+            navigation.update(status=status, asked=True)
         if isinstance(html, Exception):
             raise html
         return html, None, {}

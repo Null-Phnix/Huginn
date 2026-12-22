@@ -426,7 +426,7 @@ async def _fetch_page(
     When *navigation* is a dict it is filled with what is known about the
     document that was read: ``final_url`` (after redirects), ``status`` (its
     own HTTP status), ``is_pdf``, and ``blank`` (a visitor sees nothing).
-    The first two are None when neither the daemon nor the page reports them.
+    ``asked`` is set just before the site is contacted. The first two are None when neither the daemon nor the page reports them.
     """
     host, _, port = addr.partition(":")
     # limit= raises asyncio's 64 KB readline cap so large SERPs/pages don't throw
@@ -560,6 +560,8 @@ async def _fetch_page(
             ]
             await command("set_cookies", cookies=cookie_params)
 
+        if navigation is not None:
+            navigation.update(asked=True)
         nav = await command("navigate", url=url, timeout_s=max(1, int(timeout)))
         nav_result = _result_object(nav, "navigate")
         # The refusal first: a fault in the rest of the reply must not hide it.
@@ -1096,11 +1098,11 @@ async def search_web(
 ) -> List[Dict[str, Any]]:
     """Run one keyless, browser-rendered search engine through StarSearch.
 
-    The engine URL is explicit and never substituted. Transport/navigation
-    failures are raised after bounded retries so Huginn can distinguish an
-    unhealthy engine from a valid empty result set and update its circuit.
-    An HTTP error and a blank page are failures too. A bot check or a 429 is
-    raised at once as SearchBlockedError. *params* are more
+    The engine URL is explicit and never substituted. A failure before the
+    engine was contacted is tried again. Later ones are raised at once: a second
+    request belongs to another turn in the search queue. An HTTP error and a
+    blank page are failures too, so Huginn can tell an unhealthy engine from a
+    valid empty result set. A bot check or a 429 is a SearchBlockedError. *params* are more
     options for the engine's address, such as its time range.
     """
     config = STARSEARCH_SEARCH_ENGINES.get(engine)
@@ -1112,12 +1114,12 @@ async def search_web(
     url = config["url"].format(query=urllib.parse.quote_plus(query))
     if params:
         url += "&" + urllib.parse.urlencode(params)
-    last_error: Optional[Exception] = None
     too_many = SearchBlockedError(f"{engine} answered HTTP 429, too many requests")
     for attempt in range(retries):
         navigation: dict[str, Any] = {}
         try:
             html, _, egress = await _fetch_page(addr, url, proxy=proxy, navigation=navigation)
+            navigation["asked"] = True
             if navigation.get("refused"):
                 raise too_many
             status = navigation.get("status") or 200
@@ -1135,12 +1137,10 @@ async def search_web(
         except Exception as exc:
             if navigation.get("refused") or navigation.get("status") == 429:
                 raise too_many from exc
-            last_error = exc
-            if attempt == retries - 1:
-                break
+            if navigation.get("asked") or attempt == retries - 1:
+                raise
             await asyncio.sleep(0.4 * (attempt + 1))
-    assert last_error is not None
-    raise last_error
+    raise HuginnRuntimeError(f"{engine} was not asked")
 
 
 async def search_bing(

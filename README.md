@@ -235,7 +235,7 @@ huginn config                   # Show current config
 |----------|--------|-------------|
 | `/health`, `/health/ready` | GET | Liveness/readiness and StarSearch capacity |
 | `/health/detailed`, `/v1/metrics` | GET | Authenticated egress, pool, and operation detail |
-| `/v1/search` | POST | Browser-rendered keyless search. `search_options` takes `country`, `language` and `tbs` (a time range). An engine that can keep to them goes first, and `metadata.ignored_filters` names each one the results do not keep to. When an automatic search finds nothing, look in `metadata.attempts` instead |
+| `/v1/search` | POST | Browser-rendered keyless search. `search_options` takes `country`, `language` and `tbs` (a time range). An engine that can keep to them goes first, and `metadata.ignored_filters` names each one the results do not keep to. When an automatic search finds nothing, look in `metadata.attempts` instead. All callers share one queue: an engine gets one search at a time, with a pause after each. The same search within some minutes is answered from memory (`metadata.cached`). When no engine has a turn in time the answer is `search_busy` with `retry_after_seconds`, never an empty list |
 | `/v1/search/engines` | GET | Live Bing/Brave health scores and circuit state |
 | `/v1/scrape` | POST | Scrape one URL with formats/actions/screenshot. `max_chars` and `start_char` read a long page in parts, and `page_version` from the last part makes sure the page is still the same; `query` returns only the passages that fit a question. PDFs are read as text. When Stack Exchange, PubMed or PMC refuses the browser, markdown comes from the site's own free API and `metadata.official_source` names it. A request with a proxy, cookies, headers, actions, element selectors or change tracking gets the refusal |
 | `/v1/crawl` | POST | Start a durable crawl job |
@@ -342,6 +342,10 @@ production settings are:
 | `HUGINN_PROXY_PROVIDER` | `direct` or `static`; direct means host egress |
 | `HUGINN_PROXY_URLS_FILE` | Secret proxy-endpoint file; same regular-file, owner, and mode checks apply |
 | `HUGINN_PROXY_ROTATION` | `round_robin` or `sticky` |
+| `HUGINN_SEARCH_GAP_SECONDS` | `6`; how long a search engine rests after each search. Up to half longer by chance |
+| `HUGINN_SEARCH_WAIT_SECONDS` | `30`; how long a caller waits for a turn before it gets `search_busy` |
+| `HUGINN_SEARCH_CACHE_SECONDS` | `300`; how long the same search is answered from memory. `0` turns that off |
+| `HUGINN_SEARCH_BLOCK_PAUSE_SECONDS` | `300`; how long an engine is left alone after a bot check or HTTP 429. Doubles each time until a search works, up to one hour |
 | `HUGINN_DB_PATH` | Explicit SQLite path, otherwise derived from `HUGINN_DATA_DIR` |
 
 ---

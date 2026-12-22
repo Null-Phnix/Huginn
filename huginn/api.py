@@ -40,6 +40,7 @@ from .metrics import MetricsMiddleware
 from .proxy import build_proxy_provider
 from .replay_log import ReplayLog
 from .scheduler import Scheduler
+from .searcher import configure_search
 from .state import get_state, limiter, reset_state
 from .tasks import register_scheduler_handlers
 from .utils import make_verify_api_key
@@ -132,6 +133,7 @@ def create_app(config: Optional[HuginnConfig] = None) -> FastAPI:
     state = get_state()
     state.config = config
     state.proxy_provider = build_proxy_provider(config)
+    configure_search(config.search)
 
     app = FastAPI(
         title=_branding.name,

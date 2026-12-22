@@ -42,6 +42,7 @@ def create_evidence_router(config: HuginnConfig, verify_api_key) -> APIRouter:
         No model is used, so the text is always quoted from the page.
         """
         broken: list[SkippedSource] = []  # Results of the search that nobody can open.
+        search_cached = False
         if req.urls is not None:
             wanted = len(req.urls)
             searched = None
@@ -57,6 +58,7 @@ def create_evidence_router(config: HuginnConfig, verify_api_key) -> APIRouter:
                     search_options=SearchOptions(engine=req.engine),
                 )
             )
+            search_cached = bool(found.metadata and found.metadata.cached)
             results = [item.metadata or {} for item in found.data or []]
             candidates = [
                 Candidate(r["url"], r["title"] if isinstance(r.get("title"), str) else "")
@@ -93,7 +95,14 @@ def create_evidence_router(config: HuginnConfig, verify_api_key) -> APIRouter:
                     error += ". The official sources are not searched when a proxy is set"
             if not candidates:
                 return EvidenceResponse(
-                    success=False, query=req.query, skipped=broken, error=error, error_code=code, searched=searched
+                    success=False,
+                    query=req.query,
+                    skipped=broken,
+                    error=error,
+                    error_code=code,
+                    retry_after_seconds=found.retry_after_seconds,
+                    searched=searched,
+                    search_cached=search_cached,
                 )
             candidates = spread_over_sites(candidates)
 
@@ -117,9 +126,15 @@ def create_evidence_router(config: HuginnConfig, verify_api_key) -> APIRouter:
                 error="None of the pages gave evidence for this question",
                 error_code="no_evidence",
                 searched=searched,
+                search_cached=search_cached,
             )
         return EvidenceResponse(
-            success=True, query=req.query, sources=sources, skipped=skipped, searched=searched
+            success=True,
+            query=req.query,
+            sources=sources,
+            skipped=skipped,
+            searched=searched,
+            search_cached=search_cached,
         )
 
     return router

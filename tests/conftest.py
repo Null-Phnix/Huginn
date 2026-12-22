@@ -6,6 +6,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from huginn import search_queue
+from huginn.config import SearchConfig
 from huginn.state import limiter
 
 
@@ -86,3 +88,10 @@ def no_request_limits(monkeypatch):
     """Every create_app() adds the route limits to one shared limiter again, so a
     request in a test counts once for each app built before it."""
     monkeypatch.setattr(limiter, "enabled", False)
+
+
+@pytest.fixture(autouse=True)
+def own_search_queue(monkeypatch):
+    """No pause between searches, and no answer left over from another test."""
+    monkeypatch.setenv("HUGINN_SEARCH_GAP_SECONDS", "0")
+    monkeypatch.setattr(search_queue, "SEARCH_QUEUE", search_queue.SearchQueue(SearchConfig(gap_seconds=0)))
