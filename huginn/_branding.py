@@ -2,7 +2,7 @@
 Huginn — branding.
 
 Single source of truth for every user-facing string. If you want to
-rebrand (different name, different color, different UA template), edit
+rebrand (different name, different color), edit
 this file and re-run the tests.
 
 Why this exists: the codebase had "Huginn" hardcoded in cli.py, api.py,
@@ -13,12 +13,12 @@ module is the cheaper way.
 
 What lives here:
   - name / short_name / binary / package — the obvious surface
-  - ua_template — the user-agent string (uses __version__ at call time)
+  - ua() — the user-agent string
   - color — for ASCII art / rich console (purple to match the existing
     purple Huginn brand in README badges / docs)
   - ascii_banner — the post-launch banner (set to None to disable)
   - env_prefix — env var prefix (HUGINN_*, used by config._apply_env)
-  - docs_url / support_url — outbound links
+  - repo_url — outbound link
 
 What does NOT live here:
   - the package version (__version__) — that stays in __init__.py so
@@ -29,6 +29,8 @@ What does NOT live here:
 
 from __future__ import annotations
 
+import os
+import re
 from typing import Optional
 
 from . import __version__
@@ -53,17 +55,26 @@ rebrand can decouple them later — e.g. package 'huginn-enterprise',
 module 'huginn'.)"""
 
 
+#: Prefix for every Huginn env var (HUGINN_API_KEY, HUGINN_PORT, etc.).
+env_prefix: str = "HUGINN"
+
+
 # ─── user agent ────────────────────────────────────────────────────────────
 
-#: User-Agent template. The default is f-evaluated against `version` once
-#: at access time so a version bump takes effect without a config reload.
-ua_template: str = "Huginn/{version} (+https://huginn.dev/bot)"
+def printable(contact: str) -> str:
+    """A contact as it may stand between the brackets of a User-Agent header."""
+    return re.sub(r"[^ -~]|[()]", "", contact).strip()
 
 
-def ua(version: Optional[str] = None) -> str:
-    """Build the default User-Agent string for a given version (defaults
-    to the current package version)."""
-    return ua_template.format(version=version or __version__)
+def ua() -> str:
+    """The name Huginn gives itself wherever it asks a site for something.
+
+    HUGINN_CONTACT adds how to reach whoever runs it. Every site gets to see
+    that, so it is empty unless someone sets it. It is read at each call,
+    because `huginn serve` reads a .env file after this module is loaded.
+    """
+    contact = printable(os.environ.get(f"{env_prefix}_CONTACT", ""))
+    return f"{name}/{__version__}" + (f" ({contact})" if contact else "")
 
 
 # ─── user-facing text ──────────────────────────────────────────────────────
@@ -79,30 +90,21 @@ tagline: str = "Odin's raven — flies out, brings back knowledge."
 description: str = "Autonomous web scraping, crawling, and extraction API"
 
 #: The post-launch ASCII banner. Set to None to disable the banner.
-#: Built last so it can reference the constants above + ua() helper.
+#: Built last so it can reference the constants above.
 ascii_banner: Optional[str] = f"""
 {color}  ╔══════════════════════════════════════════════════════════╗
   ║                                                          ║
   ║    {name} — Odin's Raven                                   ║
   ║    {tagline:<52s} ║
   ║                                                          ║
-  ║    1M context · xhigh thinking · {ua().split(' ')[0]:<24s} ║
+  ║    1M context · xhigh thinking · {f'{name}/{__version__}':<24s} ║
   ║    {package} {__version__:<47s} ║
   ║                                                          ║
   ╚══════════════════════════════════════════════════════════╝
 """.strip()
 
 
-# ─── env vars + URLs ───────────────────────────────────────────────────────
-
-#: Prefix for every Huginn env var (HUGINN_API_KEY, HUGINN_PORT, etc.).
-env_prefix: str = "HUGINN"
-
-#: Project URL used in the UA and docs links.
-project_url: str = "https://huginn.dev"
-
-#: Docs URL (used in --help, error messages).
-docs_url: str = f"{project_url}/docs"
+# ─── URLs ───────────────────────────────────────────────────────
 
 #: Repo URL.
 repo_url: str = "https://github.com/Null-Phnix/Huginn"

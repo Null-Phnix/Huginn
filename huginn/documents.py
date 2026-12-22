@@ -22,6 +22,7 @@ import aiohttp
 from anyio import CapacityLimiter, fail_after
 from anyio.lowlevel import RunVar
 
+from ._branding import ua
 from .page_content import absolute_link
 from .security import (
     PinnedResolver,
@@ -41,10 +42,7 @@ _reader_limit: RunVar[CapacityLimiter] = RunVar("pdf_reader_limit")
 # How a complete PDF ends. An HTML page that quotes one still has tags to close.
 _PDF_END = re.compile(rb"startxref\s+\d+\s+%%EOF[^<]*\Z")
 _REDIRECT_STATUSES = {301, 302, 303, 307, 308}
-_HEADERS = {
-    "User-Agent": "Huginn/Bot (+https://huginn.dev/bot)",
-    "Accept": "application/pdf,*/*;q=0.5",
-}
+_ACCEPT = "application/pdf,*/*;q=0.5"
 
 
 class DocumentError(RuntimeError):
@@ -131,7 +129,7 @@ async def _follow(url: str, allow_private: bool, max_bytes: int) -> FetchedFile:
             resolver=PinnedResolver(target), family=socket.AF_UNSPEC
         )
         async with aiohttp.ClientSession(connector=connector, trust_env=False) as client:
-            async with client.get(url, headers=_HEADERS, allow_redirects=False) as response:
+            async with client.get(url, headers={"User-Agent": ua(), "Accept": _ACCEPT}, allow_redirects=False) as response:
                 location = response.headers.get("Location")
                 if response.status in _REDIRECT_STATUSES and location:
                     url = resolve(location, url)

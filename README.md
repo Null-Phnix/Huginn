@@ -449,7 +449,8 @@ fails when `pyproject.toml` and the lock differ.
 | `HUGINN_SEARCH_WAIT_SECONDS` | `30`; how long a caller waits for a turn before it gets `search_busy` |
 | `HUGINN_SEARCH_CACHE_SECONDS` | `300`; how long the same search is answered from memory. `0` turns that off |
 | `HUGINN_SEARCH_BLOCK_PAUSE_SECONDS` | `300`; how long an engine is left alone after a bot check or HTTP 429. Doubles each time until a search works, up to one hour |
-| `HUGINN_API_CONTACT` | Empty. A page or address that says who runs this Huginn. When set, it is sent to Wikipedia, PubMed, PMC and Stack Exchange in the `User-Agent` header |
+| `HUGINN_CONTACT` | Empty. A page or a mail address that says who runs this Huginn. When set, it stands in the `User-Agent` header, so every site that Huginn asks under its own name gets to see it |
+| `HUGINN_API_CONTACT` | The same for Wikipedia, PubMed, PMC and Stack Exchange only. Without it they get `HUGINN_CONTACT` |
 | `HUGINN_DB_PATH` | Explicit SQLite path, otherwise derived from `HUGINN_DATA_DIR` |
 
 ---

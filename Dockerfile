@@ -41,7 +41,6 @@ EXPOSE 7432
 
 ENV HUGINN_DATA_DIR=/data
 ENV HUGINN_PORT=7432
-ENV HUGINN_USER_AGENT="Huginn/Bot (+https://huginn.dev/bot)"
 
 # Install an immutable package into the image (creates the `huginn` CLI).
 RUN uv sync --locked --no-dev --no-editable

@@ -14,11 +14,13 @@
 - A caller that has no turn within 30 seconds gets `search_busy` with `retry_after_seconds`. `circuit_open` names a time too.
 - Settings: `HUGINN_SEARCH_GAP_SECONDS`, `HUGINN_SEARCH_WAIT_SECONDS`, `HUGINN_SEARCH_CACHE_SECONDS`, `HUGINN_SEARCH_BLOCK_PAUSE_SECONDS`.
 - The official APIs are told the exact version of Huginn in the `User-Agent` header. `HUGINN_API_CONTACT` adds a contact, and is empty unless you set it.
+- `HUGINN_CONTACT` adds a contact of your own to the `User-Agent` header of direct requests. It is empty unless you set it.
 - `DELETE /v1/memory/reports/{id}`, which the README named and which did not exist.
 - `/v1/map` has `warnings`: the sitemaps that could not be read.
 - `huginn doctor` also checks the key of the configured model, change tracking, webhook signatures and the server.
 
 ### Changed
+- Huginn calls itself `Huginn/<version>` everywhere. The `User-Agent` named an address that is not a page of this project.
 - `/v1/evidence` returns up to 5,000 characters for each page by default, up from 2,500. More answers are in the text, and the whole reply is about twice as long. Send `chars_per_source: 2500` for the old size.
 - Without web search, `/v1/evidence` asks the Wikipedia in the language of the question (German, French, Spanish, Italian, Portuguese, Dutch, or else English).
 - Without web search, a question about several names, such as "Marie Curie or Albert Einstein", gets a page about each. It could get only one of them.

@@ -17,9 +17,7 @@ from .errors import HuginnRuntimeError, HuginnValueError
 
 
 def _default_user_agent() -> str:
-    """Default browser UA. Reads template from _branding so a rebrand
-    of the UA template (e.g. dropping the URL, adding a contact email)
-    is a one-file change."""
+    """Default browser UA, looked up in _branding for each new config."""
     return _branding.ua()
 
 

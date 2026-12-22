@@ -148,7 +148,7 @@ class BrowserAction(BaseModel):
 
 ### 4.2 OpenAPI Spec
 - Auto-generate from FastAPI models (we already have them)
-- Publish to huginn.dev (or GitHub Pages)
+- Publish to GitHub Pages
 - Enables SDK generation in any language
 
 ### 4.3 MCP Server
@@ -157,7 +157,7 @@ class BrowserAction(BaseModel):
 - Package as `huginn-mcp` pip installable
 
 ### 4.4 Identifiable User-Agent
-- Set `Huginn/Bot (+https://huginn.dev/bot)` as default user-agent
+- Set `Huginn/<version>` as default user-agent
 - Make it configurable: `Huginn/Bot (+{contact_url})` or custom
 - Include link to bot policy page in UA string
 - Be a good web citizen — the ethical alternative

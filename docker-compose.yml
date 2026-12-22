@@ -23,7 +23,9 @@ services:
       # The root-run container reads a 0600 host secret owned by this explicit
       # UID. Direct service installs omit this and require process ownership.
       HUGINN_SECRET_OWNER_UID: "${HUGINN_SECRET_OWNER_UID:-1000}"
-      HUGINN_USER_AGENT: "Huginn/Bot (+https://huginn.dev/bot)"
+      # Who runs this Huginn, such as a page or a mail address. Every site it reads
+      # directly sees it in the User-Agent header, so it is empty unless you set it.
+      HUGINN_CONTACT: "${HUGINN_CONTACT:-}"
       HUGINN_BROWSER_BACKEND: "starsearch"
       HUGINN_ALLOW_PLAYWRIGHT_FALLBACK: "false"
       # Route scraping through the host StarSearch daemon (anti-detect browser).

@@ -17,6 +17,7 @@ import markdownify
 from bs4 import BeautifulSoup
 
 from . import official
+from ._branding import ua
 from .browser import BrowserManager, parse_wait_for
 from .browser_places import is_browser_full
 from .circuit_breaker import CircuitBreaker, CircuitOpenError, extract_domain, get_circuit_breaker
@@ -733,7 +734,7 @@ class Scraper:
                 client = self._get_http_client()
                 head_resp = await client.head(
                     url,
-                    headers={"User-Agent": "Huginn/Bot (+https://huginn.dev/bot)"},
+                    headers={"User-Agent": ua()},
                 )
                 head_headers = dict(head_resp.headers)
 
@@ -1190,7 +1191,7 @@ class Scraper:
             formats = [OutputFormat.MARKDOWN]
 
         request_headers = {
-            "User-Agent": "Huginn/Bot (+https://huginn.dev/bot)",
+            "User-Agent": ua(),
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             "Accept-Language": "en-US,en;q=0.9",
         }
