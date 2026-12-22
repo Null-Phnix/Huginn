@@ -51,6 +51,7 @@ class Scheduler:
         self._running = False
         self._task: Optional[asyncio.Task] = None
         self._webhooks = Background()
+        self._unreadable: set[str] = set()  # The stored schedules that the log has named.
 
     # ─── Schedule CRUD ───────────────────────────────────────────────────────
 
@@ -84,14 +85,21 @@ class Scheduler:
     async def get_schedule(self, schedule_id: str) -> Optional[Dict[str, Any]]:
         """Get a schedule by ID."""
         row = await self.job_store.get_schedule(schedule_id)
-        if not row:
-            return None
-        return self._row_to_schedule(row)
+        return self._readable(row) if row else None
 
     async def list_schedules(self) -> List[Dict[str, Any]]:
-        """List all schedules."""
+        """List all schedules that can be read."""
         rows = await self.job_store.list_schedules()
-        return [self._row_to_schedule(row) for row in rows]
+        return [schedule for schedule in map(self._readable, rows) if schedule]
+
+    def _readable(self, row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """The schedule of a stored row. None for a row whose request cannot be read, which the log names once."""
+        if isinstance(row["request_json"], dict) and "request" in row["request_json"]:
+            return self._row_to_schedule(row)
+        if row["id"] not in self._unreadable:
+            self._unreadable.add(row["id"])
+            logger.error("Schedule %s is stored with a request that cannot be read. It never runs. Delete it", row["id"])
+        return None
 
     async def delete_schedule(self, schedule_id: str) -> bool:
         """Delete a schedule."""
@@ -174,8 +182,8 @@ class Scheduler:
 
         for row in await self.job_store.list_schedules():
             try:
-                schedule = self._row_to_schedule(row)
-                if not schedule["enabled"] or not schedule["next_run"] or schedule["next_run"] > now:
+                schedule = self._readable(row)
+                if not schedule or not schedule["enabled"] or not schedule["next_run"] or schedule["next_run"] > now:
                     continue
                 if await self._fire_schedule(schedule, turn=row["next_run"]):
                     fired_ids.append(schedule["id"])

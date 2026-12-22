@@ -11,6 +11,7 @@ from huginn.crawler import Crawler
 from huginn.job_store import JobStore
 from huginn.models import ScrapeData
 from huginn.replay_log import ReplayLog
+from huginn.scheduler import Scheduler
 from huginn.scraper import Scraper
 from huginn.state import get_state, reset_state
 from huginn.web_address import joined, parts_of, shown, without_credentials
@@ -153,7 +154,7 @@ async def test_start_reads_past_old_rows_with_broken_addresses_and_does_so_once(
         assert old.execute("SELECT COUNT(*) FROM scrape_replay_log WHERE masked = 0").fetchone() == (0,)
 
 
-async def test_start_ends_an_interrupted_job_whose_stored_request_cannot_be_read(temp_db):
+async def test_start_ends_an_interrupted_job_whose_stored_request_cannot_be_read(temp_db, caplog):
     reset_state()
     store = get_state().job_store = JobStore(temp_db)
     await store.init()
@@ -164,6 +165,38 @@ async def test_start_ends_an_interrupted_job_whose_stored_request_cannot_be_read
             old.execute("UPDATE jobs SET request_json = ? WHERE id = ?", ('{"url": "http://[x', job_id))
         await tasks.end_interrupted_jobs()
         assert (await store.get_job(job_id))["status"] == "failed"
+        assert [record.getMessage() for record in caplog.records if "cannot be read" in record.getMessage()] == [
+            f"The stored request of job {job_id} cannot be read, so no webhook is told that it was interrupted"
+        ]
     finally:
         await store.close()
         reset_state()
+
+
+@pytest.mark.parametrize("stored", ['{"request": {"url": "http://[x', "null", "[1]", "{}"])
+async def test_stored_schedule_that_cannot_be_read_costs_only_itself(temp_db, caplog, stored):
+    store = JobStore(temp_db)
+    await store.init()
+    try:
+        scheduler = Scheduler(store)
+        good = (await scheduler.add_schedule("good", "scrape", {"url": HOME}, interval_seconds=60))["id"]
+        broken = (await scheduler.add_schedule("broken", "scrape", {"url": HOME}, interval_seconds=60))["id"]
+        with sqlite3.connect(temp_db) as old:
+            old.execute("UPDATE schedules SET request_json = ? WHERE id = ?", (stored, broken))
+            old.execute("UPDATE schedules SET next_run = '2000-01-01T00:00:00+00:00'")
+        fired = []
+
+        async def fire(schedule, turn):
+            fired.append(schedule["id"])
+            return True
+
+        scheduler._fire_schedule = fire
+        assert [schedule["id"] for schedule in await scheduler.list_schedules()] == [good]
+        assert await scheduler.get_schedule(broken) is None
+        assert (await scheduler.tick(), await scheduler.tick(), fired) == ([good], [good], [good, good])
+        said = [record.getMessage() for record in caplog.records if broken in record.getMessage()]
+        assert said == [f"Schedule {broken} is stored with a request that cannot be read. It never runs. Delete it"]
+        assert stored not in caplog.text
+        assert await scheduler.delete_schedule(broken) and await store.get_schedule(broken) is None
+    finally:
+        await store.close()

@@ -70,6 +70,14 @@ CREATE INDEX IF NOT EXISTS idx_schedules_enabled ON schedules(enabled);
 """
 
 
+def _stored_request(text: Optional[str]) -> Any:
+    """What a row holds as its request. None for text that is no JSON, so that one row costs only itself."""
+    try:
+        return json.loads(text) if text else None
+    except ValueError:
+        return None
+
+
 class JobStore:
     """Async SQLite job store."""
 
@@ -230,7 +238,7 @@ class JobStore:
         if not row:
             return None
         result = dict(row)
-        result["request_json"] = json.loads(result["request_json"]) if result.get("request_json") else None
+        result["request_json"] = _stored_request(result.get("request_json"))
         return result
 
     async def list_schedules(self) -> List[dict]:
@@ -240,7 +248,7 @@ class JobStore:
         results = []
         for row in rows:
             result = dict(row)
-            result["request_json"] = json.loads(result["request_json"]) if result.get("request_json") else None
+            result["request_json"] = _stored_request(result.get("request_json"))
             results.append(result)
         return results
 

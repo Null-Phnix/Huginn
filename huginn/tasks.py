@@ -79,6 +79,7 @@ def _webhook_of(job: dict) -> Optional[str]:
     try:
         return json.loads(job["request_json"]).get("webhook_url")
     except (ValueError, TypeError, AttributeError):
+        logger.warning("The stored request of job %s cannot be read, so no webhook is told that it was interrupted", job["id"])
         return None
 
 
