@@ -20,6 +20,7 @@
 - `huginn doctor` also checks the key of the configured model, change tracking, webhook signatures and the server.
 
 ### Changed
+- The extras `openai`, `anthropic`, `google` and `all` are gone. Nothing used them: extraction calls the model over HTTP. `click` and `rich`, which the command line needs, are named as dependencies.
 - The log has one line for each request, such as `POST /v1/scrape 200 in 812 ms`. It names the route and never the query, so the access log of `uvicorn` is off in `huginn serve`. `/v1/metrics` counts by the same route, such as `GET /health`. It said `GET GET /health`.
 - `skip_tls_verification` is now `false` unless you ask for it. It was `true`, so a site with a self-signed or expired certificate was read without a word. It now answers `ssl_error`. Send `true` for a site you trust. StarSearch always checks, and the error then says which `render_mode` can skip the check.
 - Huginn calls itself `Huginn/<version>` everywhere. The `User-Agent` named an address that is not a page of this project.
