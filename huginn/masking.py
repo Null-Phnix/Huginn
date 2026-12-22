@@ -4,7 +4,7 @@ import functools
 import html
 import json
 import re
-from typing import Any, Callable, Dict, Iterable, Type
+from typing import Any, Callable, Dict, Iterable, List, Tuple, Type
 from urllib.parse import quote, quote_plus, unquote, unquote_plus
 
 from pydantic import BaseModel
@@ -25,10 +25,11 @@ from .models import (
     ScrapeOptions,
     ScrapeRequest,
 )
-from .web_address import parts_of, without_credentials
+from .web_address import cut, parts_of, without_credentials
 
 MASK = "***"
 _SHORTEST_SECRET = 8  # A shorter one stands in too many ordinary words.
+_LONGER_THAN_A_WORD = 16
 # What the name of a secret holds, as a whole word or anywhere in it.
 _SECRET_WORDS = frozenset("key sig auth oauth session sid code pass pwd jwt hmac otp pin ticket bearer cookie saml".split())
 _SECRET_PARTS = re.compile(
@@ -37,7 +38,12 @@ _SECRET_PARTS = re.compile(
 )
 
 # What stands before the secret in the value of an Authorization header.
-_SCHEME = re.compile(r"^(basic|bearer|digest|token) +", re.IGNORECASE)
+_SCHEME = re.compile(r"^(basic|bearer|digest|token)( |\+|%20)+", re.IGNORECASE)
+
+
+def _pairs(part: str) -> List[Tuple[str, str, str]]:
+    """The name, "=" and value of each pair in a query or a fragment, which starts with its mark. One without "=" is all name."""
+    return [pair.partition("=") for pair in part[1:].split("&")]
 
 
 def _without_values(address: str) -> str:
@@ -45,10 +51,10 @@ def _without_values(address: str) -> str:
 
     A part of the query that has no name is masked whole, because nobody can say what it is.
     """
-    before, mark, rest = re.split(r"([?#]|$)", without_credentials(address), maxsplit=1)
-    query, hash_mark, fragment = rest.partition("#") if mark == "?" else ("", "", rest)
-    query = re.sub(r"(^|&)[^=&]+(?=&|$)", rf"\1{MASK}", query)
-    return before + mark + re.sub(r"(^|[&#])([^=&#]*)=[^&#]+", rf"\1\2={MASK}", query + hash_mark + fragment)
+    site, path, query, fragment = cut(without_credentials(address))
+    in_query = [name + sign + (value and MASK) if sign else name and MASK for name, sign, value in _pairs(query)]
+    in_fragment = [name + sign + (value and MASK) for name, sign, value in _pairs(fragment)]
+    return site + path + query[:1] + "&".join(in_query) + fragment[:1] + "&".join(in_fragment)
 
 
 def without_values(address: str) -> str:
@@ -58,18 +64,41 @@ def without_values(address: str) -> str:
 
 def _names_a_secret(name: str) -> bool:
     """Whether a value of this name is a secret: `api_key` and `X-Amz-Signature` are one, `keyword` and `author` are not."""
-    words = re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])", unquote(name))
+    words = re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])", unquote(name).rpartition("?")[2])  # As in "#/login?token=".
     return any(word.lower() in _SECRET_WORDS for word in words) or bool(_SECRET_PARTS.search("".join(words).lower()))
 
 
+def _forms(value: str) -> set[str]:
+    """A value as it was given and as it is meant. None of them when it is too short for a secret."""
+    meant = unquote(value)
+    return {value, meant, unquote_plus(value)} if len(meant) >= _SHORTEST_SECRET else set()
+
+
 def _secrets_of(address: str) -> set[str]:
-    """The user name, the password and each value whose name says that it is a secret."""
-    login = re.search(r"^\w+://([^/?#]*)@", address)
-    found = {text for part in login[1].split(":", 1) for text in (part, unquote(part))} if login else set()
-    for name, value in re.findall(r"[?&#]([^=&#]*)=([^&#]+)", address):
-        if _names_a_secret(name):
-            found |= {value, unquote(value), unquote_plus(value), _SCHEME.sub("", unquote_plus(value))}
+    """The user name, the password and each value whose name says that it is a secret, also of an address in the address."""
+    found: set[str] = set()
+    addresses = [address]
+    for one in addresses:  # It grows.
+        site, _, query, fragment = cut(one)
+        for part in site.partition("//")[2].rpartition("@")[0].split(":", 1):
+            found |= _forms(part)
+        for name, _, value in _pairs(query) + _pairs(fragment):
+            if _names_a_secret(name):
+                found |= _forms(value) | _forms(_SCHEME.sub("", value))
+            addresses += [unquote(value)] if value else []
     return found
+
+
+def _secrets_of_webhook(address: str) -> set[str]:
+    """All that stands behind the site, the path of it, and each part of both. Any of them can be the key."""
+    _, path, query, fragment = cut(address)
+    behind = path + query + fragment
+    values = [value if sign else name for name, sign, value in _pairs(query) + _pairs(fragment)]
+    return set().union(*map(_forms, [address if behind.strip("/") else "", behind.strip("/"), path.strip("/"), *path.split("/"), *values]))
+
+
+def _looks_like_a_word(part: str) -> bool:
+    return len(part) < _LONGER_THAN_A_WORD and part[1:] == part[1:].lower() and not any(sign in "/?#" or sign.isdigit() for sign in part)
 
 
 def _ways_to_write(secret: str) -> set[str]:
@@ -124,6 +153,9 @@ class GivenAddresses:
     address loses all values. Any other value, such as the words of a search, is what the page is about,
     so it stays in the text.
 
+    The path of a webhook goes too, and each of its parts with 8 characters or more. In what a page says,
+    a part stays when it looks like a word, because "services" or "completed" is seldom a key.
+
     hide() is for what a user or a page wrote. The other methods know a record of Huginn. They keep its names
     and its own words, also when a secret is the same word.
     """
@@ -132,10 +164,10 @@ class GivenAddresses:
         webhooks = {webhook for webhook in webhooks if isinstance(webhook, str)}
         given = sorted(webhooks.union(address for address in addresses if isinstance(address, str)), key=len, reverse=True)
         self._shown = {address: without_path(address) if address in webhooks else _without_values(address) for address in given}
-        secrets = {secret for address in given for secret in _secrets_of(address) if len(unquote(secret)) >= _SHORTEST_SECRET}
-        # The key of a webhook can be any part of its path, so the address goes as a whole.
-        secrets |= {webhook for webhook in webhooks if parts_of(webhook)[2:] not in (("", "", ""), ("/", "", ""))}
-        self._cores = {secret: _core_of(secret) for secret in secrets}
+        named = set().union(*map(_secrets_of, given))
+        in_webhooks = set().union(*map(_secrets_of_webhook, webhooks))
+        self._in_logs = {secret: _core_of(secret) for secret in named | in_webhooks}
+        self._cores = {secret: core for secret, core in self._in_logs.items() if secret in named or not _looks_like_a_word(secret)}
         self._ways = functools.cache(_ways_to_write)  # For this object only, so that no secret stays in the memory.
         self._sites = sorted({site for address in given if (site := parts_of(address).netloc.rpartition("@")[2])})
         self._login = re.compile(rf"(?<=//|\\/)[^/?#\s\"'<>\\]+@(?=(?:{'|'.join(map(re.escape, self._sites))})(?![\w.-]))")
@@ -154,7 +186,7 @@ class GivenAddresses:
         if isinstance(found, list):
             return [self.hide(value) for value in found]
         if isinstance(found, str):
-            return self._without_secrets(self._shown.get(found, found))
+            return self._without_secrets(self._shown.get(found, found), self._cores)
         is_number = isinstance(found, (int, float)) and not isinstance(found, bool)
         return MASK if is_number and str(found) in self._cores else found
 
@@ -237,7 +269,7 @@ class GivenAddresses:
         for address, shown in self._shown.items():
             for before, after in {address: shown, json.dumps(address)[1:-1]: json.dumps(shown)[1:-1]}.items():
                 text = text.replace(before, after)
-        return self._without_secrets(text)
+        return self._without_secrets(text, self._in_logs)
 
     def _hide_in_dict(self, found: Dict[Any, Any]) -> Dict[Any, Any]:
         hidden: Dict[Any, Any] = {}
@@ -250,11 +282,11 @@ class GivenAddresses:
             hidden[shown] = self.hide(value)
         return hidden
 
-    def _without_secrets(self, text: str) -> str:
+    def _without_secrets(self, text: str, cores: Dict[str, str]) -> str:
         """Plain searches first, because most texts hold no secret and a pattern of all ways to write them is slow."""
         if any(f"@{site}" in text for site in self._sites):
             text = self._login.sub("", text)
-        ways = {way for secret, core in self._cores.items() if core in text for way in self._ways(secret)}
+        ways = {way for secret, core in cores.items() if core in text for way in self._ways(secret)}
         for way in sorted(ways, key=len, reverse=True):
             text = text.replace(way, MASK)
         return text

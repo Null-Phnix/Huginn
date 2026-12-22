@@ -109,13 +109,18 @@ async def _run_job(job_id: str, req: BaseModel, work: Callable[[], Awaitable[dic
         # Nothing changes for a job that was cancelled or deleted: that is stored already.
         await job_store.update_job(job_id, status="failed", error=INTERRUPTED)
     except Exception as e:
-        logger.error("Job %s failed: %s", job_id, own_words_and_place(e))
+        logger.error("Job %s failed: %s", job_id, _for_log(req, e))
         await job_store.update_job(job_id, **_without_secrets(req, {"status": "failed", "error": own_words(e)}))
     finally:
         # From here on nobody can cancel it, so the webhook is always told.
         state.crawl_tasks.pop(job_id, None)
     if req.webhook_url:
         await _tell_webhook(req.webhook_url, job_id)
+
+
+def _for_log(req: BaseModel, error: Exception) -> str:
+    """The error and its place, without the secrets of the request."""
+    return GivenAddresses.of_request(req.model_dump()).hide_in_log(own_words_and_place(error))
 
 
 def _without_secrets(req: BaseModel, end: dict) -> dict:
@@ -327,7 +332,7 @@ async def _stream_crawl(
         try:
             result = await _read_site(req, on_page=pages.put_nowait)
         except Exception as e:
-            logger.error("Stream crawl failed: %s", own_words_and_place(e))
+            logger.error("Stream crawl failed: %s", _for_log(req, e))
             return {"success": False, "status": "failed", "error": own_words(e)}
         finally:
             pages.put_nowait(None)
@@ -406,5 +411,5 @@ async def stream_distill(req: DistillRequest):
         yield sse_event("done", {"type": "done", "data": result})
 
     except Exception as e:
-        logger.error("Stream extract failed: %s", own_words_and_place(e))
+        logger.error("Stream extract failed: %s", _for_log(req, e))
         yield sse_event("done", {"type": "done", "data": {"success": False, "status": "failed", "error": own_words(e)}})

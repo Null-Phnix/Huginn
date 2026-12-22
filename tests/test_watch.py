@@ -240,8 +240,28 @@ async def test_address_that_shows_two_watches_ends_neither(client, site):  # noq
         site.pages[url] = TEN
         assert (await client.post("/v1/watch", json={"url": url})).json()["success"]
     assert (await client.delete(f"/v1/watch/{quote(masked, safe='')}")).status_code == 409
-    assert (await client.delete(AT)).status_code == 200
-    assert (await client.delete(f"/v1/watch/{quote(masked, safe='')}")).status_code == 200
+    assert (await client.get("/v1/watches")).json()["count"] == 2
+    assert (await client.delete(AT)).json()["success"]
+    assert (await client.delete(f"/v1/watch/{quote(masked, safe='')}")).json()["success"]
+
+
+async def test_exact_address_finds_one_of_two_watches_that_look_the_same(client, site):  # noqa: F811
+    masked = PAGE.replace("Secret", "***")
+    at = f"/v1/watch/{quote(masked, safe='')}"
+    for url, text in ((masked, TEN), (PAGE, TWELVE)):
+        site.pages[url] = text
+        made = await client.post("/v1/watch", json={"url": url})
+        assert made.json()["success"]
+    unclear = [await client.get(at), await client.post(f"{at}/check"), await client.delete(at)]
+    assert [answer.status_code for answer in unclear] == [409] * 3 and "exact=true" in unclear[0].text
+    first, second = [(await client.get(f"{path}?exact=true")).json()["latest_hash"] for path in (at, AT)]
+    assert first != second == made.json()["content_hash"]
+    assert (await client.post(f"{at}/check?exact=true")).json()["content_hash"] == first
+    assert (await client.delete(f"{at}?exact=true")).json()["success"]
+    # Now the shown address stands for the other one, but it is not its whole address.
+    assert (await client.get(f"{at}?exact=true")).status_code == 404
+    assert (await client.delete(f"{at}?exact=true")).json()["success"] is False
+    assert (await client.get(at)).json()["latest_hash"] == second
 
 
 def test_diff_names_a_change_of_order():

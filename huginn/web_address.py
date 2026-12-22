@@ -66,6 +66,20 @@ def parts_of(address: Any) -> SplitResult:
         return _NO_PARTS
 
 
+def cut(address: str) -> tuple[str, str, str, str]:
+    """The site with its scheme and login, the path, the query and the fragment, each with the mark before it.
+
+    Together they are the same text again, also for a broken address, of which parts_of() says nothing.
+    """
+    rest, hash_mark, fragment = address.partition("#")
+    rest, mark, query = rest.partition("?")
+    scheme, slashes, after = rest.partition("//")
+    if not slashes or "/" in scheme:
+        scheme, slashes, after = "", "", rest
+    host, slash, path = after.partition("/") if slashes else ("", "", after)
+    return scheme + slashes + host, slash + path, mark + query, hash_mark + fragment
+
+
 def joined(base: str, link: Any) -> str:
     """The address that *link* means on the page *base*, without its fragment. "" for one that cannot be read."""
     try:

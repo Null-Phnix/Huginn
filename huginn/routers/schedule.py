@@ -17,11 +17,12 @@ from ..web_address import own_words
 
 def _response(schedule: dict) -> ScheduleResponse:
     """The schedule without the secrets in its addresses. The stored one keeps them, because each run needs them."""
-    webhook, words = schedule["webhook_url"], ("name", "last_error")
+    webhook, error = schedule["webhook_url"], schedule["last_error"]
     given = GivenAddresses.of_request(schedule["request"], webhook=webhook)
     return ScheduleResponse(
-        **{name: value for name, value in schedule.items() if name not in ("request", "webhook_url", *words)},
-        **{name: schedule[name] and given.hide_in_log(schedule[name]) for name in words},
+        **{name: value for name, value in schedule.items() if name not in ("request", "name", "webhook_url", "last_error")},
+        name=given.hide(schedule["name"]),
+        last_error=error and given.hide_in_log(error),
         webhook_url=webhook and without_path(webhook),
         request_json=json.dumps(given.hide_request(schedule["request"])),
         status="active" if schedule["enabled"] else "paused",

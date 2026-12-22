@@ -217,7 +217,8 @@ class Scheduler:
         try:
             job_id = await self._start_job(schedule["job_type"], schedule["request"])
         except Exception as e:
-            logger.error("Error firing schedule %s: %s", schedule_id, own_words_and_place(e))
+            given = GivenAddresses.of_request(schedule["request"], webhook=schedule["webhook_url"])
+            logger.error("Error firing schedule %s: %s", schedule_id, given.hide_in_log(own_words_and_place(e)))
             error = own_words(e)
         await self.job_store.update_schedule(
             schedule_id, last_run=fired_at, last_job_id=job_id, last_error=error

@@ -72,7 +72,7 @@ class WatchEntry:
     @property
     def given(self) -> GivenAddresses:
         """Takes the secrets of the page's address and of the webhook out of an answer."""
-        return GivenAddresses.of_request({"url": self.url, "webhook_url": self.webhook_url})
+        return given_for(self.url, self)
 
     @property
     def shown_url(self) -> str:
@@ -99,6 +99,11 @@ class WatchEntry:
             "created_at": self.created_at.isoformat(),
             "latest_hash": self.latest_snapshot().content_hash if self.latest_snapshot() else None,
         }
+
+
+def given_for(url: str, entry: Optional[WatchEntry], webhook_url: Optional[str] = None) -> GivenAddresses:
+    """What is known of a page: its address, the webhook of its watch, and the one that came with a request."""
+    return GivenAddresses.of_request({"url": url, "webhook_url": webhook_url}, webhook=entry.webhook_url if entry else None)
 
 
 # ─── Content Hashing ───────────────────────────────────────────────────────────
@@ -192,10 +197,12 @@ class WatchStore:
         async with self._lock:
             return self._watched.get(url)
 
-    async def find(self, url: str) -> List[WatchEntry]:
-        """The entry of an address, or all that an answer shows by it."""
+    async def find(self, url: str, exact: bool = False) -> List[WatchEntry]:
+        """The entry of an address, or all that an answer shows by it. With *exact* only the first."""
         async with self._lock:
             entry = self._watched.get(url)
+            if exact:
+                return [entry] if entry else []
             if entry and entry.shown_url != url:
                 return [entry]
             return [entry for entry in self._watched.values() if entry.shown_url == url]
@@ -205,11 +212,12 @@ class WatchStore:
         entry.last_check = snapshot.created_at
         entry.last_error = entry.last_error_at = None
 
-    async def note_unreadable(self, url: str, reason: str) -> None:
-        """Say why the page could not be read. The versions stay as they are."""
+    async def note_unreadable(self, url: str, reason: str, webhook_url: Optional[str] = None) -> None:
+        """Say why the page could not be read. The versions stay as they are. *webhook_url* came with the request."""
         async with self._lock:
             if entry := self._watched.get(url):
-                entry.last_error, entry.last_error_at = entry.given.hide_in_log(reason), datetime.now(timezone.utc)
+                entry.last_error = given_for(url, entry, webhook_url).hide_in_log(reason)
+                entry.last_error_at = datetime.now(timezone.utc)
 
     async def add_snapshot(self, url: str, snapshot: PageSnapshot) -> Optional[WatchEntry]:
         """Add a snapshot to a watched URL."""
@@ -387,7 +395,8 @@ class PageWatcher:
                 except asyncio.CancelledError:
                     break
                 except Exception as e:
-                    logger.warning(f"Monitor check failed for {shown(url)}: {own_words(e)}")
+                    given = given_for(url, await self.store.get(url))
+                    logger.warning("Monitor check failed for %s", given.hide_in_log(f"{shown(url)}: {own_words(e)}"))
 
         task = asyncio.create_task(_monitor_loop())
         self._monitor_tasks[url] = task
