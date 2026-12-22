@@ -10,10 +10,10 @@ Usage:
     # {
     #   "event": "job.completed",      # or "job.failed"
     #   "job_id": "uuid",
-    #   "job_type": "sweep",
-    #   "status": "completed",        # or "failed"
+    #   "job_type": "sweep",          # or "extract", "flock"
+    #   "status": "completed",        # or "failed", "cancelled"
     #   "success": true,
-    #   "data": { ... },              # result summary (not full data)
+    #   "data": {"completed": 3, "total": 5},  # pages, for a crawl or a batch
     #   "error": null,                # present on failure
     #   "completed_at": "2026-04-18T..."
     # }
@@ -25,6 +25,7 @@ import hmac
 import json
 import logging
 import socket
+from datetime import datetime, timezone
 from typing import Any, Optional
 from urllib.parse import urlparse
 
@@ -195,6 +196,7 @@ async def fire_webhook_for_job(
         "success": success,
         "data": data,
         "error": error,
+        "completed_at": datetime.now(timezone.utc).isoformat(),
     }
 
     try:

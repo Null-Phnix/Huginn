@@ -1,6 +1,5 @@
 """Extract endpoints — structured data extraction with templates or LLM prompts."""
 
-import asyncio
 import json
 import logging
 
@@ -40,16 +39,8 @@ async def _do_start_distill(req: DistillRequest, config: HuginnConfig):
     if not state.job_store:
         raise HTTPException(status_code=503, detail="Job store not initialized")
 
-    job_id = await state.job_store.create_job(
-        "extract",
-        req.model_dump(exclude_none=True),
-        ttl=config.server.job_ttl,
-    )
-
-    from ..tasks import run_distill
-    task = asyncio.create_task(run_distill(job_id, req))
-    state.crawl_tasks[job_id] = task
-
+    from ..tasks import start_distill
+    job_id = await start_distill(req)
     return DistillStartResponse(success=True, id=job_id)
 
 

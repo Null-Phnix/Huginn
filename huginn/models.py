@@ -386,6 +386,13 @@ class CrawlStartResponse(BaseModel):
     error: Optional[str] = None
 
 
+class JobCancelResponse(BaseModel):
+    """The answer to a cancel, of a crawl or of a batch."""
+    success: bool
+    id: str
+    status: JobStatus = Field(description="How the job ended. A job that was over before the cancel keeps its state and result.")
+
+
 class CrawlStatusResponse(BaseModel):
     """GET /v1/crawl/{id} response."""
 
@@ -783,10 +790,10 @@ class ScheduleRequest(BaseModel):
     """POST /v1/schedule request body."""
 
     name: str = Field(..., description="Human-readable name for this schedule")
-    job_type: str = Field(..., description="Type of job: sweep, distill, flock, or probe")
+    job_type: str = Field(..., description="Type of job: sweep (or crawl), distill, or flock")
     cron: Optional[str] = Field(None, description="Cron expression (e.g. '0 9 * * *' for daily at 9am)")
     interval_seconds: Optional[int] = Field(None, description="Run every N seconds (alternative to cron)")
-    request: Dict[str, Any] = Field(..., description="The job request body to execute")
+    request: Dict[str, Any] = Field(..., description="The body of that job's own request. An unknown or wrong field is refused.")
     webhook_url: Optional[str] = Field(None, description="URL to POST when scheduled job fires")
     enabled: bool = Field(True)
 

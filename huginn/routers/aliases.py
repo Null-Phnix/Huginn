@@ -14,6 +14,7 @@ from ..models import (
     CrawlRequest,
     DistillRequest,
     FlockRequest,
+    JobCancelResponse,
     MapRequest,
     MapResponse,
     ScrapeRequest,
@@ -53,18 +54,18 @@ def create_aliases_router(config: HuginnConfig, verify_api_key) -> APIRouter:
         from .crawl import _do_get_sweep_status
         return await _do_get_sweep_status(job_id)
 
-    @router.delete("/v1/crawl/{job_id}", tags=["Crawl"])
+    @router.delete("/v1/crawl/{job_id}", response_model=JobCancelResponse, tags=["Crawl"])
     @limiter.limit("100/minute")
     async def crawl_cancel_alias(request: Request, job_id: str, auth=Depends(verify_api_key)):
         """Firecrawl-compatible alias for DELETE /v1/sweep/{job_id}."""
-        from .crawl import _do_cancel_crawl
-        return await _do_cancel_crawl(job_id)
+        from .crawl import _do_cancel_job
+        return await _do_cancel_job(job_id)
 
-    @router.post("/v1/crawl/{job_id}/cancel", tags=["Crawl"])
+    @router.post("/v1/crawl/{job_id}/cancel", response_model=JobCancelResponse, tags=["Crawl"])
     async def crawl_cancel_post_alias(request: Request, job_id: str, auth=Depends(verify_api_key)):
         """Firecrawl-compatible alias — POST to cancel a crawl."""
-        from .crawl import _do_cancel_crawl
-        return await _do_cancel_crawl(job_id)
+        from .crawl import _do_cancel_job
+        return await _do_cancel_job(job_id)
 
     # ─── Map alias ─────────────────────────────────────────────────────────
 
@@ -105,20 +106,12 @@ def create_aliases_router(config: HuginnConfig, verify_api_key) -> APIRouter:
     @limiter.limit("10/minute")
     async def batch_scrape_alias(request: Request, req: FlockRequest, auth=Depends(verify_api_key)):
         """Start an asynchronous Firecrawl-style batch scrape job."""
-        import asyncio
-
-        from ..tasks import run_flock
+        from ..tasks import start_flock
 
         state = get_state()
         if not state.job_store:
             raise HTTPException(status_code=503, detail="Job store not initialized")
-        job_id = await state.job_store.create_job(
-            "flock",
-            req.model_dump(mode="json", by_alias=True, exclude_none=True),
-            ttl=config.server.job_ttl,
-        )
-        task = asyncio.create_task(run_flock(job_id, req))
-        state.crawl_tasks[job_id] = task
+        job_id = await start_flock(req)
         return {
             "success": True,
             "id": job_id,
@@ -146,15 +139,10 @@ def create_aliases_router(config: HuginnConfig, verify_api_key) -> APIRouter:
             "error": job.get("error"),
         }
 
-    @router.delete("/v1/batch/scrape/{job_id}", tags=["Batch"])
+    @router.delete("/v1/batch/scrape/{job_id}", response_model=JobCancelResponse, tags=["Batch"])
     async def cancel_batch_scrape_alias(job_id: str, auth=Depends(verify_api_key)):
-        """Cancel an in-flight batch scrape."""
-        state = get_state()
-        task = state.crawl_tasks.pop(job_id, None)
-        if task:
-            task.cancel()
-        if state.job_store:
-            await state.job_store.update_job(job_id, status="cancelled")
-        return {"success": True, "id": job_id, "status": "cancelled"}
+        """Cancel a running batch. One that is over keeps its result, and `status` says how it ended."""
+        from .crawl import _do_cancel_job
+        return await _do_cancel_job(job_id)
 
     return router

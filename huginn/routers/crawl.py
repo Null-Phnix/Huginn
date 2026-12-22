@@ -1,6 +1,5 @@
 """Crawl endpoints — recursive site crawling with job tracking."""
 
-import asyncio
 import json
 import logging
 
@@ -12,6 +11,7 @@ from ..models import (
     CrawlRequest,
     CrawlStartResponse,
     CrawlStatusResponse,
+    JobCancelResponse,
     JobStatus,
     ScrapeData,
 )
@@ -51,16 +51,8 @@ async def _do_start_sweep(req: CrawlRequest, config: HuginnConfig):
     if not state.job_store:
         raise HTTPException(status_code=503, detail="Job store not initialized")
 
-    job_id = await state.job_store.create_job(
-        "sweep",
-        req.model_dump(exclude_none=True),
-        ttl=config.server.job_ttl,
-    )
-
-    from ..tasks import run_crawl
-    task = asyncio.create_task(run_crawl(job_id, req))
-    state.crawl_tasks[job_id] = task
-
+    from ..tasks import start_crawl
+    job_id = await start_crawl(req)
     return CrawlStartResponse(success=True, id=job_id, url=f"/v1/sweep/{job_id}")
 
 
@@ -75,10 +67,11 @@ async def _do_get_sweep_status(job_id: str) -> CrawlStatusResponse:
         raise HTTPException(status_code=404, detail="Job not found")
 
     status = JobStatus(job["status"])
+    result = json.loads(job["result_json"]) if job.get("result_json") else {}
     result_data = None
-    if status == JobStatus.COMPLETED and job.get("result_json"):
-        result = json.loads(job["result_json"])
+    if status == JobStatus.COMPLETED and result:
         result_data = [ScrapeData(**page) if isinstance(page, dict) else page for page in result.get("pages", [])]
+    errors = result.get("errors", [])
 
     expires_at = None
     if job.get("expires_at"):
@@ -89,25 +82,27 @@ async def _do_get_sweep_status(job_id: str) -> CrawlStatusResponse:
             pass
 
     return CrawlStatusResponse(
-        success=True,
+        success=status != JobStatus.FAILED,
         status=status,
         completed=job.get("completed", 0),
         total=job.get("total"),
         expires_at=expires_at,
         data=result_data,
         error=job.get("error"),
+        warnings=errors,
+        partial=bool(errors and result_data),
     )
 
 
-async def _do_cancel_crawl(job_id: str):
-    """Core cancel-crawl logic — shared by /v1/sweep/{id} and /v1/crawl/{id} aliases."""
-    state = get_state()
-    if job_id in state.crawl_tasks:
-        state.crawl_tasks[job_id].cancel()
-        del state.crawl_tasks[job_id]
-    if state.job_store:
-        await state.job_store.update_job(job_id, status="cancelled")
-    return {"success": True}
+async def _do_cancel_job(job_id: str) -> JobCancelResponse:
+    """Core cancel logic of the crawl and batch routes. A job that is over keeps its result."""
+    if not get_state().job_store:
+        raise HTTPException(status_code=503, detail="Job store not initialized")
+    from ..tasks import cancel_job
+    status = await cancel_job(job_id)
+    if status is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    return JobCancelResponse(success=True, id=job_id, status=status)
 
 
 def create_crawl_router(config: HuginnConfig, verify_api_key) -> APIRouter:
@@ -124,10 +119,10 @@ def create_crawl_router(config: HuginnConfig, verify_api_key) -> APIRouter:
         """Get crawl job status and results."""
         return await _do_get_sweep_status(job_id)
 
-    @router.delete("/v1/sweep/{job_id}", tags=["Crawl"])
+    @router.delete("/v1/sweep/{job_id}", response_model=JobCancelResponse, tags=["Crawl"])
     @limiter.limit("100/minute")
     async def cancel_crawl(request: Request, job_id: str, auth=Depends(verify_api_key)):
-        """Cancel a running crawl job."""
-        return await _do_cancel_crawl(job_id)
+        """Cancel a running crawl job. One that is over keeps its result, and `status` says how it ended."""
+        return await _do_cancel_job(job_id)
 
     return router

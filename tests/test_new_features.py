@@ -2,6 +2,7 @@
 New feature tests — Huginn v1.1
 Tests: schedule, webhook, PDF extraction, API routes, model fields
 """
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -67,6 +68,7 @@ class TestScheduler:
             name="test-sched",
             job_type="scrape",
             request={"url": "https://example.com"},
+            next_run=datetime.now(timezone.utc),
             cron="0 9 * * *",
         )
         assert sid == "test-1"

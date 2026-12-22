@@ -29,10 +29,13 @@ def create_jobs_router(config: HuginnConfig, verify_api_key) -> APIRouter:
     @router.delete("/v1/jobs/{job_id}", tags=["Jobs"])
     @limiter.limit("100/minute")
     async def delete_job(request: Request, job_id: str, auth=Depends(verify_api_key)):
-        """Delete a job."""
+        """Delete a job and its result. One that still runs is stopped."""
         state = get_state()
         if not state.job_store:
             raise HTTPException(status_code=503, detail="Job store not initialized")
+        task = state.crawl_tasks.pop(job_id, None)
+        if task:
+            task.cancel()
         deleted = await state.job_store.delete_job(job_id)
         return {"success": deleted}
 

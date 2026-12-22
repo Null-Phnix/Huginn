@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from huginn.config import HuginnConfig
+from huginn.crawler import CrawlResult
 from huginn.state import AppState, get_state, reset_state
 
 # ─── AppState Singleton ──────────────────────────────────────────────
@@ -371,10 +372,6 @@ class TestRouterHelperExposure:
         from huginn.routers.crawl import _do_get_sweep_status
         assert callable(_do_get_sweep_status)
 
-    def test_do_cancel_crawl_is_callable(self):
-        from huginn.routers.crawl import _do_cancel_crawl
-        assert callable(_do_cancel_crawl)
-
     def test_do_chart_site_is_callable(self):
         from huginn.routers.map import _do_chart_site
         assert callable(_do_chart_site)
@@ -471,10 +468,7 @@ class TestSSEStreamCrawl:
         req = CrawlRequest(url="https://example.com")
 
         # Patch Crawler to return a simple result
-        mock_result = MagicMock()
-        mock_result.pages = []
-        mock_result.completed = 0
-        mock_result.total_discovered = 0
+        mock_result = CrawlResult(job_id="")
 
         with patch("huginn.tasks.Crawler") as MockCrawler:
             mock_crawler_instance = MockCrawler.return_value
@@ -541,10 +535,7 @@ class TestRunCrawl:
 
         req = CrawlRequest(url="https://example.com")
 
-        mock_result = MagicMock()
-        mock_result.pages = []
-        mock_result.completed = 0
-        mock_result.total_discovered = 0
+        mock_result = CrawlResult(job_id="")
 
         with patch("huginn.tasks.Crawler") as MockCrawler:
             mock_crawler_instance = MockCrawler.return_value

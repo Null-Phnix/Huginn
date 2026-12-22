@@ -9,11 +9,12 @@ import asyncio
 import inspect
 import json
 import logging
-import uuid
-from typing import List
+from typing import Awaitable, Callable, List, Optional
 
-from .crawler import Crawler
-from .errors import text_of
+from pydantic import BaseModel
+
+from .crawler import Crawler, CrawlResult
+from .errors import HuginnValueError, text_of
 from .extractor import Extractor
 from .models import (
     CrawlRequest,
@@ -41,6 +42,8 @@ from .webhook import fire_webhook_for_job
 
 logger = logging.getLogger(__name__)
 
+_CANCELLED = "Job cancelled"
+
 
 async def _close_scraper(scraper) -> None:
     """Close real scraper resources while remaining friendly to simple test doubles."""
@@ -60,51 +63,135 @@ def _crawl_scrape_kwargs(req: CrawlRequest) -> dict:
     return kwargs
 
 
-async def schedule_handler(request: dict):
-    """Handle a scheduled job firing. Scheduler passes already-parsed dict."""
+# ─── Starting and Ending Jobs ───────────────────────────────────────────────
+
+async def _start_job(job_type: str, run: Callable, req: BaseModel) -> str:
+    """Store a job, start it in the background and return its ID."""
     state = get_state()
-    job_type = request.get("job_type", "crawl")
-    request_dict = request.get("request", {})
+    job_id = await state.job_store.create_job(
+        job_type, req.model_dump(mode="json", exclude_none=True), ttl=state.config.server.job_ttl
+    )
+    state.crawl_tasks[job_id] = asyncio.create_task(run(job_id, req))
+    return job_id
 
-    job_id = str(uuid.uuid4())
 
-    await state.job_store.create_job({
-        "id": job_id,
-        "type": job_type,
-        "status": "queued",
-        "request": request_dict,
-    })
+async def start_crawl(req: CrawlRequest) -> str:
+    return await _start_job("sweep", run_crawl, req)
 
-    if job_type == "crawl":
-        from .models import CrawlRequest
-        req = CrawlRequest(**request_dict)
-        await run_crawl(job_id, req)
-    elif job_type == "distill":
-        from .models import DistillRequest
-        req = DistillRequest(**request_dict)
-        await run_distill(job_id, req)
-    elif job_type == "flock":
-        from .models import FlockRequest
-        req = FlockRequest(**request_dict)
-        await run_flock(job_id, req)
+
+async def start_distill(req: DistillRequest) -> str:
+    return await _start_job("extract", run_distill, req)
+
+
+async def start_flock(req: FlockRequest) -> str:
+    return await _start_job("flock", run_flock, req)
+
+
+async def cancel_job(job_id: str) -> Optional[str]:
+    """Stop a job that still runs. Returns the state it is in now, or None when there is no such job.
+
+    A job that is over keeps its state and its result.
+    """
+    state = get_state()
+    task = state.crawl_tasks.pop(job_id, None)
+    if task:
+        task.cancel()
+    await state.job_store.update_job(job_id, status="cancelled", error=_CANCELLED)
+    job = await state.job_store.get_job(job_id)
+    return job["status"] if job else None
+
+
+async def _run_job(job_id: str, webhook_url: Optional[str], work: Callable[[], Awaitable[dict]]) -> None:
+    """Do the work of a job, store how it ended and tell the webhook.
+
+    *work* returns what to store, as arguments of JobStore.update_job().
+    """
+    state = get_state()
+    job_store = state.job_store
+    try:
+        await job_store.update_job(job_id, status="running")
+        await job_store.update_job(job_id, **await work())
+    except asyncio.CancelledError:
+        await job_store.update_job(job_id, status="cancelled", error=_CANCELLED)
+    except Exception as e:
+        logger.error(f"Job {job_id} failed: {text_of(e)}", exc_info=True)
+        await job_store.update_job(job_id, status="failed", error=own_words(e))
+    finally:
+        # From here on nobody can cancel it, so the webhook is always told.
+        state.crawl_tasks.pop(job_id, None)
+    if webhook_url:
+        await _tell_webhook(webhook_url, job_id)
+
+
+async def _tell_webhook(webhook_url: str, job_id: str) -> None:
+    """Send the end of a job as it is stored, so that the webhook and the status route agree."""
+    job = await get_state().job_store.get_job(job_id)
+    if job is None:
+        return  # Deleted while it ran.
+    await fire_webhook_for_job(
+        webhook_url,
+        job_id,
+        job["type"],
+        job["status"],
+        success=job["status"] == "completed",
+        data=None if job["total"] is None else {"completed": job["completed"], "total": job["total"]},
+        error=job["error"],
+    )
+
+
+# ─── Scheduled Jobs ─────────────────────────────────────────────────────────
+
+# What a schedule can start, by the name it uses for it.
+_SCHEDULED = {
+    "sweep": (CrawlRequest, start_crawl),
+    "crawl": (CrawlRequest, start_crawl),
+    "distill": (DistillRequest, start_distill),
+    "flock": (FlockRequest, start_flock),
+}
+
+
+def check_scheduled_request(job_type: str, request: dict) -> None:
+    """Refuse a job that could not run, or a field that would be ignored without a word.
+
+    Raises HuginnValueError for the job type, and pydantic's ValidationError for the request.
+    """
+    if job_type not in _SCHEDULED:
+        raise HuginnValueError(f"job_type must be one of: {', '.join(_SCHEDULED)}")
+    model, _ = _SCHEDULED[job_type]
+    model.model_validate(request, extra="forbid")
+
+
+async def schedule_handler(job_type: str, request: dict) -> str:
+    """Start the job of a schedule that is due, and return its ID."""
+    model, start = _SCHEDULED[job_type]
+    return await start(model(**request))
 
 
 def register_scheduler_handlers():
     """Register handlers with the scheduler's registry."""
     from .scheduler import _HANDLERS
-    _HANDLERS["crawl"] = schedule_handler
-    _HANDLERS["distill"] = schedule_handler
-    _HANDLERS["flock"] = schedule_handler
+    for job_type in _SCHEDULED:
+        _HANDLERS[job_type] = schedule_handler
 
 
 # ─── Background Task Runners ────────────────────────────────────────────────
 
+def _crawl_end(result: CrawlResult) -> dict:
+    """How a crawl ended. One that read no page at all has failed, and the first error says why."""
+    if result.errors and not result.completed:
+        return {"status": "failed", "error": result.errors[0]}
+    return {"status": "completed"}
+
+
 async def run_crawl(job_id: str, req: CrawlRequest):
     """Background task for crawl jobs."""
+    await _run_job(job_id, req.webhook_url, lambda: _crawl(req))
+
+
+async def _crawl(req: CrawlRequest) -> dict:
     state = get_state()
     _config = state.config
     _browser = state.browser
-    _job_store = state.job_store
 
     scraper_formats = []
     if req.scrape_options:
@@ -125,49 +212,36 @@ async def run_crawl(job_id: str, req: CrawlRequest):
     )
 
     try:
-        await _job_store.update_job(job_id, status="running")
-
         result = await crawler.crawl(
             start_url=req.url,
             scrape_formats=scraper_formats or [OutputFormat.MARKDOWN],
             only_main_content=req.scrape_options.only_main_content if req.scrape_options else True,
             timeout=req.scrape_options.timeout if req.scrape_options else _config.browser.navigation_timeout,
         )
-
-        # Store results
-        pages_data = []
-        for page in result.pages:
-            pages_data.append(page.model_dump(exclude_none=True))
-
-        job_result = {"pages": pages_data}
-        errors = list(getattr(result, "errors", []) or [])
-        if errors:
-            job_result["errors"] = errors
-        await _job_store.update_job(
-            job_id,
-            status="completed",
-            job_result=job_result,
-            completed=result.completed,
-            total=result.total_discovered,
-        )
-
-    except asyncio.CancelledError:
-        await _job_store.update_job(job_id, status="cancelled", error="Job cancelled")
-    except Exception as e:
-        logger.error(f"Crawl job {job_id} failed: {text_of(e)}", exc_info=True)
-        await _job_store.update_job(job_id, status="failed", error=own_words(e))
     finally:
         await _close_scraper(crawler.scraper)
-        state.crawl_tasks.pop(job_id, None)
+
+    job_result = {"pages": [page.model_dump(exclude_none=True) for page in result.pages]}
+    if result.errors:
+        job_result["errors"] = result.errors
+    return {
+        **_crawl_end(result),
+        "job_result": job_result,
+        "completed": result.completed,
+        "total": result.total_discovered,
+    }
 
 
 async def run_distill(job_id: str, req: DistillRequest):
     """Background task for extract jobs."""
+    await _run_job(job_id, req.webhook_url, lambda: _distill(req))
+
+
+async def _distill(req: DistillRequest) -> dict:
     import httpx
     state = get_state()
     _config = state.config
     _browser = state.browser
-    _job_store = state.job_store
 
     http_client = httpx.AsyncClient(timeout=120, limits=httpx.Limits(max_connections=20))
     try:
@@ -179,8 +253,6 @@ async def run_distill(job_id: str, req: DistillRequest):
             mental_model=req.mental_model,
             http_client=http_client,
         )
-
-        await _job_store.update_job(job_id, status="running")
 
         from .templates import get_template
         template = get_template(req.template) if req.template else None
@@ -200,33 +272,20 @@ async def run_distill(job_id: str, req: DistillRequest):
         # and no reason. Low-confidence results that did produce data stay
         # completed with success=False and their validation errors.
         if result.get("error") and not result.get("success"):
-            await _job_store.update_job(
-                job_id,
-                status="failed",
-                job_result=result,
-                error=str(result["error"]),
-            )
-        else:
-            await _job_store.update_job(
-                job_id,
-                status="completed",
-                job_result=result,
-            )
-
-    except asyncio.CancelledError:
-        await _job_store.update_job(job_id, status="cancelled", error="Job cancelled")
-    except Exception as e:
-        logger.error(f"Extract job {job_id} failed: {text_of(e)}", exc_info=True)
-        await _job_store.update_job(job_id, status="failed", error=own_words(e))
+            return {"status": "failed", "job_result": result, "error": str(result["error"])}
+        return {"status": "completed", "job_result": result}
     finally:
         await http_client.aclose()
-        state.crawl_tasks.pop(job_id, None)
 
 
 # ─── Batch Task Runner ─────────────────────────────────────────────────────────
 
 async def run_flock(job_id: str, req: FlockRequest):
     """Background task for batch scrape (flock) jobs."""
+    await _run_job(job_id, req.webhook_url, lambda: _flock(req))
+
+
+async def _flock(req: FlockRequest) -> dict:
     from .cache import cache_scrape_result, get_cached_scrape_result
     from .circuit_breaker import extract_domain, get_circuit_breaker
     from .models import ErrorCode
@@ -234,7 +293,6 @@ async def run_flock(job_id: str, req: FlockRequest):
     state = get_state()
     _config = state.config
     _browser = state.browser
-    _job_store = state.job_store
 
     proxy_provider = get_proxy_provider(_config)
     cb = get_circuit_breaker()
@@ -330,8 +388,6 @@ async def run_flock(job_id: str, req: FlockRequest):
                 )
 
     try:
-        await _job_store.update_job(job_id, status="running")
-
         tasks = [scrape_one(url) for url in req.urls]
         items = await asyncio.gather(*tasks, return_exceptions=True)
 
@@ -348,25 +404,14 @@ async def run_flock(job_id: str, req: FlockRequest):
         success_count = sum(1 for r in results if r.success)
         partial = success_count > 0 and success_count < len(results)
 
-        await _job_store.update_job(
-            job_id,
-            status="completed",
-            job_result={"results": [r.model_dump() for r in results], "partial": partial},
-            completed=success_count,
-            total=len(results),
-        )
-
-        if req.webhook_url:
-            await fire_webhook_for_job(req.webhook_url, job_id, "flock", results)
-
-    except asyncio.CancelledError:
-        await _job_store.update_job(job_id, status="cancelled", error="Job cancelled")
-    except Exception as e:
-        logger.error(f"Flock job {job_id} failed: {text_of(e)}", exc_info=True)
-        await _job_store.update_job(job_id, status="failed", error=own_words(e))
+        return {
+            "status": "completed",
+            "job_result": {"results": [r.model_dump() for r in results], "partial": partial},
+            "completed": success_count,
+            "total": len(results),
+        }
     finally:
         await _close_scraper(scraper)
-        state.crawl_tasks.pop(job_id, None)
 
 
 # ─── SSE Streaming Generators ────────────────────────────────────────────────
@@ -395,6 +440,7 @@ async def stream_crawl(req: CrawlRequest):
         scrape_kwargs=_crawl_scrape_kwargs(req),
     )
 
+    crawl_task = None
     try:
         # Use an asyncio.Queue to relay pages from the crawl task
         page_queue: asyncio.Queue = asyncio.Queue()
@@ -416,6 +462,8 @@ async def stream_crawl(req: CrawlRequest):
             except Exception as e:
                 logger.error(f"Stream crawl failed: {text_of(e)}", exc_info=True)
                 await page_queue.put(("error", own_words(e)))
+            finally:
+                await _close_scraper(crawler.scraper)
 
         # Start the crawl task
         crawl_task = asyncio.create_task(_crawl_and_enqueue())
@@ -445,15 +493,15 @@ async def stream_crawl(req: CrawlRequest):
 
         # Send final done event
         if result_obj:
+            end = _crawl_end(result_obj)
             done_payload = {
                 "type": "done",
                 "data": {
-                    "success": True,
-                    "status": "completed",
+                    "success": end["status"] == "completed",
+                    **end,
                     "completed": result_obj.completed,
                     "total": result_obj.total_discovered,
-                    "errors": list(getattr(result_obj, "errors", []) or []),
-
+                    "errors": result_obj.errors,
                 },
             }
             yield sse_event("done", done_payload)
@@ -462,7 +510,9 @@ async def stream_crawl(req: CrawlRequest):
         logger.error(f"SSE crawl stream error: {text_of(e)}", exc_info=True)
         yield sse_event("done", {"type": "done", "data": {"success": False, "status": "failed", "error": own_words(e)}})
     finally:
-        await _close_scraper(crawler.scraper)
+        # Also when the client is gone.
+        if crawl_task:
+            crawl_task.cancel()
 
 
 async def jsonl_stream_crawl(req: CrawlRequest):
@@ -514,6 +564,8 @@ async def jsonl_stream_crawl(req: CrawlRequest):
         except Exception as e:
             logger.error(f"JSONL crawl failed: {text_of(e)}", exc_info=True)
             await page_queue.put(None)
+        finally:
+            await _close_scraper(crawler.scraper)
 
     crawl_task = asyncio.create_task(_crawl_and_stream())
 
@@ -534,13 +586,14 @@ async def jsonl_stream_crawl(req: CrawlRequest):
 
         # Final summary line
         if result_ref[0]:
+            end = _crawl_end(result_ref[0])
             summary = {
                 "type": "__done__",
-                "success": True,
-                "status": "completed",
+                "success": end["status"] == "completed",
+                **end,
                 "completed": result_ref[0].completed,
                 "total": result_ref[0].total_discovered,
-                "errors": list(getattr(result_ref[0], "errors", []) or []),
+                "errors": result_ref[0].errors,
             }
             yield json.dumps(summary) + "\n"
         else:
@@ -550,7 +603,8 @@ async def jsonl_stream_crawl(req: CrawlRequest):
         logger.error(f"JSONL crawl stream error: {text_of(e)}", exc_info=True)
         yield json.dumps({"type": "__done__", "success": False, "status": "failed", "error": own_words(e)}) + "\n"
     finally:
-        await _close_scraper(crawler.scraper)
+        # Also when the client is gone.
+        crawl_task.cancel()
 
 
 async def stream_distill(req: DistillRequest):
