@@ -412,7 +412,7 @@ class MapRequest(BaseModel):
 
     url: str
     search: Optional[str] = None
-    include_subdomains: bool = Field(False)
+    include_subdomains: bool = Field(False, description='Include subdomains. "www." always belongs to the site')
     limit: int = 5000
     # Firecrawl parity: sitemap mode.
     #   "include" (default) — discover URLs from sitemap.xml + crawl from the page
@@ -428,6 +428,7 @@ class MapResponse(BaseModel):
     """POST /v1/map response."""
     success: bool
     links: List[str] = Field(default_factory=list)
+    warnings: List[str] = Field(default_factory=list, description="What could not be read, when the list is not whole")
     error: Optional[str] = None
     error_code: Optional[ErrorCode] = Field(None)
 

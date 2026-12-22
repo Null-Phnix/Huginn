@@ -1,14 +1,22 @@
-"""A stand-in for the web, at the edge where Huginn asks the StarSearch daemon for a page.
+"""A stand-in for the web, at the two edges where Huginn reaches it.
 
-Everything above that edge is the real code: formats, selectors, bot checks,
+One is the StarSearch daemon that loads a page, the other a direct download.
+Everything above them is the real code: formats, selectors, bot checks,
 statuses, the circuit breaker and the Markdown.
 """
 
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import pytest
 
-from huginn import circuit_breaker, domain_rate_limiter, scraper, selector_memory, starsearch_scrape
+from huginn import (
+    circuit_breaker,
+    documents,
+    domain_rate_limiter,
+    selector_memory,
+    starsearch_scrape,
+)
+from huginn.documents import FetchedFile
 
 EGRESS = {
     "gateway_enforced": True, "mode": "direct", "upstream_scheme": None, "upstream_identity": None, "resolution": "local_frozen",
@@ -23,18 +31,34 @@ def article(title: str, *paragraphs: str) -> str:
 
 
 class Site:
-    """The pages by address: HTML, or a status with HTML. Any other address is a 404."""
+    """The pages by address: HTML, or a status with HTML. Any other address is a 404.
+
+    *files* holds what a direct download gives, and *moved* where an address leads.
+    """
 
     def __init__(self):
         self.pages: dict[str, str | tuple[int, str]] = {}
+        self.files: dict[str, bytes | tuple[int, bytes] | Exception] = {}
+        self.moved: dict[str, str] = {}
         self.visits: list[str] = []
+        self.downloads: list[str] = []
 
     async def load(self, addr, url, *, navigation, **_):
         self.visits.append(url)
+        url = self.moved.get(url, url)
         page = self.pages.get(url, (404, article("Not found", "This page does not exist.")))
         status, html = page if isinstance(page, tuple) else (200, page)
         navigation.update(final_url=url, status=status)
         return html, None, EGRESS
+
+    async def download(self, url, allow_private, max_bytes):
+        self.downloads.append(url)
+        url = self.moved.get(url, url)
+        answer = self.files.get(url) or self.pages.get(url) or (404, b"")
+        if isinstance(answer, Exception):
+            raise answer
+        status, body = answer if isinstance(answer, tuple) else (200, answer)
+        return FetchedFile(url, status, body.encode() if isinstance(body, str) else body)
 
 
 @pytest.fixture
@@ -42,12 +66,15 @@ def site(monkeypatch):
     found = Site()
     monkeypatch.setenv("HUGINN_STARSEARCH_TCP", "127.0.0.1:1")
     monkeypatch.setattr(starsearch_scrape, "_fetch_page", found.load)
-    # An empty page may be a PDF, and the file is then asked for directly.
-    monkeypatch.setattr(scraper, "fetch_pdf", AsyncMock(return_value=None))
+    monkeypatch.setattr(documents, "_follow", found.download)
     monkeypatch.setattr(circuit_breaker, "_cb_registry", {})
     monkeypatch.setattr(domain_rate_limiter, "_limiter", None)
     monkeypatch.setattr(selector_memory, "_selector_memory", None)
     return found
+
+
+def links(*addresses: str, title: str = "Page") -> str:
+    return f"<html><head><title>{title}</title></head><body><nav>{''.join(f'<a href={a!r}>x</a>' for a in addresses)}</nav><p>Text</p></body></html>"
 
 
 def browser() -> MagicMock:

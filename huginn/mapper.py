@@ -1,46 +1,118 @@
 """
 Huginn Mapper — Fast URL discovery without full content extraction.
 
-The /v1/map endpoint engine. Uses DOM walker's link extraction and
-optional sitemap parsing for rapid site mapping.
+The /v1/map and /v1/graph engine: the links of a page, and the sitemaps of its site.
 """
 
+import asyncio
 import logging
 import re
-from typing import List, Optional, Set
-from urllib.parse import urljoin, urlparse
+import time
+import zlib
+from dataclasses import dataclass, field
+from html import unescape
+from typing import Dict, List, Optional, Set, Tuple
+from urllib.parse import urldefrag, urljoin
 
-import httpx
+from defusedxml import DefusedXmlException, ElementTree
 
 from .browser import BrowserManager
+from .documents import DocumentFetchError, fetch_file
 from .errors import text_of
-from .models import CrawlGraph, OutputFormat
+from .models import CrawlGraph, OutputFormat, PageEdge, PageNode
 from .scraper import Scraper
-from .utils import scrape_failure
+from .utils import UnreadablePageError, require_page
+from .web_address import has_default_port, own_words, shown, web_parts
 
 logger = logging.getLogger(__name__)
 
-try:
-    from defusedxml import ElementTree as ElementTree
-except ImportError:
-    # Fallback: disable entity expansion as a basic defense
-    import xml.sax
-    from xml.etree import ElementTree
-    xml.sax.make_parser = lambda *a, **kw: xml.sax.make_parser.__wrapped__(*a, **kw) if hasattr(xml.sax.make_parser, '__wrapped__') else xml.sax.make_parser()
-    logger.warning("defusedxml not installed — XML parsing vulnerable to bombs. pip install defusedxml")
+# How far an index of sitemaps is followed. One sitemap holds up to 50,000 addresses.
+_MAX_SITEMAPS = 50
+_SITEMAPS_AT_ONCE = 5
+_SITEMAPS_SECONDS = 30.0
+_ONE_SITEMAP_SECONDS = 10.0
+_MAX_SITEMAP_BYTES = 10 * 1024 * 1024
+_MAX_WARNINGS = 5
+
+_LOC = re.compile(r"<loc>\s*(https?://[^<]+?)\s*</loc>", re.IGNORECASE)
+
+
+def _site(address: str) -> Optional[Tuple[str, Optional[int]]]:
+    """Host and port that name a site. "www." is no site of its own, and a usual port is None."""
+    parts = web_parts(address)
+    if parts is None:
+        return None
+    return (parts.hostname or "").removeprefix("www."), None if has_default_port(address) else parts.port
+
+
+@dataclass(frozen=True)
+class _Scope:
+    """Which addresses belong to the map."""
+
+    sites: frozenset
+    include_subdomains: bool = False
+
+    @classmethod
+    def around(cls, *addresses: str, include_subdomains: bool) -> "_Scope":
+        return cls(frozenset(site for a in addresses if (site := _site(a))), include_subdomains)
+
+    def holds(self, address: str) -> bool:
+        site = _site(address)
+        if site is None:
+            return False
+        host, port = site
+        below = (port == p and host.endswith(f".{h}") for h, p in self.sites)
+        return site in self.sites or (self.include_subdomains and any(below))
+
+
+@dataclass(frozen=True)
+class _Page:
+    links: Set[str]
+    title: str
+    status: int
+    landed: str  # Where the address led to.
+
+
+@dataclass
+class _Sitemap:
+    pages: Set[str] = field(default_factory=set)
+    sitemaps: Set[str] = field(default_factory=set)
+
+
+def _parse_sitemap(body: bytes) -> _Sitemap:
+    """The pages or the further sitemaps that a sitemap names. Empty for a file that is none."""
+    if body.startswith(b"\x1f\x8b"):
+        try:
+            body = zlib.decompressobj(31).decompress(body, _MAX_SITEMAP_BYTES)
+        except zlib.error:
+            return _Sitemap()
+    try:
+        root = ElementTree.fromstring(body)
+    except (ElementTree.ParseError, DefusedXmlException, ValueError):
+        # Broken XML, or a file that was cut off, can still hold whole addresses.
+        text = body.decode("utf-8", "replace")
+        found = {unescape(address) for address in _LOC.findall(text)}
+        return _Sitemap(sitemaps=found) if "<sitemapindex" in text.lower() else _Sitemap(pages=found)
+    found = {"url": set(), "sitemap": set()}
+    for entry in root:
+        kind = str(entry.tag).rpartition("}")[2]
+        for child in entry if kind in found else ():
+            # An image or a video of the page has a loc too, in a namespace of its own.
+            if child.text and child.tag == entry.tag.removesuffix(kind) + "loc":
+                found[kind].add(child.text.strip())
+    return _Sitemap(found["url"], found["sitemap"])
 
 
 class Mapper:
-    """Fast URL mapper: discovers all URLs on a site without full content extraction."""
+    """Fast URL mapper: discovers all URLs on a site without full content extraction.
+
+    ``warnings`` says what the last map_site() could not read.
+    """
 
     def __init__(self, browser: BrowserManager):
-        # `browser` is kept for backward compatibility with existing call sites
-        # (routers/map.py, researcher.py, cli.py all construct Mapper(browser)).
-        # Link discovery itself no longer touches Playwright directly — it goes
-        # through a Scraper, exactly like Crawler does, so StarSearch's
-        # production enforcement / retry / circuit-breaker logic applies here too.
         self.browser = browser
         self.scraper = Scraper(browser)
+        self.warnings: List[str] = []
 
     async def chart_site(self, *args, **kwargs):
         """Alias for map_site — used by /v1/chart endpoint."""
@@ -55,209 +127,124 @@ class Mapper:
         sitemap: str = "include",
     ) -> List[str]:
         """
-        Map a site by extracting links from the page + sitemap.xml.
-
-        Much faster than crawling because we don't extract content,
-        just discover and return URLs.
+        The addresses of a site, sorted, from the links of the page and the sitemaps.
 
         Args:
             url: Starting URL
-            search: Filter URLs containing this string
-            include_subdomains: Include links to subdomains
+            search: Keep only URLs that contain this text
+            include_subdomains: Include links to subdomains. "www." always belongs to the site
             limit: Maximum URLs to return
-            sitemap: Sitemap mode (Firecrawl parity):
-                "include" (default) — sitemap.xml + page links
-                "skip"              — page links only, no sitemap fetch
-                "only"              — sitemap.xml URLs only, no page crawl
+            sitemap: "include" (default) for both, "skip" for the page alone,
+                "only" for the sitemaps alone
+
+        Raises UnreadablePageError when the page cannot be read and no sitemap
+        gave an address either. When one of the two failed, ``warnings`` says so.
         """
-        if sitemap not in ("include", "skip", "only"):
-            sitemap = "include"  # fallback to default
+        self.warnings = []
+        page: Optional[_Page] = None
+        problem: Optional[UnreadablePageError] = None
+        if sitemap != "only":
+            try:
+                page = await self._read_page(url)
+            except UnreadablePageError as exc:
+                problem = exc
 
-        all_urls: Set[str] = set()
-        parsed_start = urlparse(url)
-        base_domain = parsed_start.netloc
+        start = page.landed if page else url
+        scope = _Scope.around(url, start, include_subdomains=include_subdomains)
+        searched = (search or "").lower()
 
-        # Strategy 1: Try sitemap.xml first (fast, no browser needed)
-        # SKIP if sitemap="skip" (no sitemap fetch at all)
+        def wanted(address: str) -> bool:
+            return searched in address.lower() and scope.holds(address)
+
+        found = {link for link in page.links if wanted(link)} if page else set()
         if sitemap != "skip":
-            sitemap_urls = await self._fetch_sitemap(url)
-            if sitemap_urls:
-                logger.info(f"Sitemap: found {len(sitemap_urls)} URLs")
-                all_urls.update(sitemap_urls)
+            await self._add_from_sitemaps(start, found, wanted, limit)
+        if problem:
+            if not found:
+                raise problem
+            self.warnings.insert(0, f"The page itself could not be read, so these come from the sitemap: {problem}")
+        return sorted(found)[:limit]
 
-        # "only" mode — return just the sitemap, no page crawl
-        if sitemap == "only":
-            result = sorted(all_urls)[:limit]
-            if search:
-                search_lower = search.lower()
-                result = [u for u in result if search_lower in u.lower()]
-            return result
+    async def _add_from_sitemaps(self, start: str, found: Set[str], wanted, limit: int) -> None:
+        """Add the wanted pages of the site's sitemaps to *found*, until there are *limit*."""
+        named = await self._sitemaps_in_robots(start)
+        guess = urljoin(start, "/sitemap.xml")
+        queue = list(dict.fromkeys([*named, guess]))
+        seen, read, until = set(queue), 0, time.monotonic() + _SITEMAPS_SECONDS
+        while queue and len(found) < limit and read < _MAX_SITEMAPS and time.monotonic() < until:
+            size = min(_SITEMAPS_AT_ONCE, _MAX_SITEMAPS - read)
+            batch, queue = queue[:size], queue[size:]
+            read += len(batch)
+            for address, answer in zip(batch, await asyncio.gather(*map(self._read_sitemap, batch))):
+                if isinstance(answer, str):
+                    if address != guess or address in named:
+                        self._warn(f"The sitemap {shown(address)} could not be read: {answer}")
+                    continue
+                found.update(page for page in (urldefrag(p).url for p in answer.pages) if wanted(page))
+                fresh = sorted(answer.sitemaps - seen)
+                seen.update(fresh)
+                queue += fresh
+        if queue and len(found) < limit:
+            self._warn(f"Only {read} sitemaps were read. {len(queue)} more are named")
 
-        # Strategy 2: Load the page and extract all links via DOM walker
-        page_links, _title, _status = await self._extract_page_links(url, include_subdomains, base_domain)
-        if page_links:
-            logger.info(f"Page extraction: found {len(page_links)} URLs")
-            all_urls.update(page_links)
+    def _warn(self, text: str) -> None:
+        if len(self.warnings) < _MAX_WARNINGS:
+            self.warnings.append(text)
 
-        # Strategy 3: If we found URLs on the page, check if they have their own sitemaps
-        # (limited to avoid recursion). Skip if sitemap="skip" to honour the flag.
-        if len(all_urls) < limit and sitemap != "skip":
-            sitemap_check_urls = [u for u in all_urls if u.endswith("/")]
-            for sm_url in list(sitemap_check_urls)[:3]:  # Check up to 3 sub-urls for sitemaps
-                sub_sitemap_urls = await self._fetch_sitemap(sm_url)
-                all_urls.update(sub_sitemap_urls)
+    async def _fetch(self, address: str) -> bytes:
+        """The file at an address. Raises DocumentFetchError, or ValueError for a private address."""
+        fetched = await fetch_file(
+            address,
+            timeout=_ONE_SITEMAP_SECONDS,
+            allow_private=getattr(self.browser, "allow_private_network", False) is True,
+            max_bytes=_MAX_SITEMAP_BYTES,
+        )
+        if fetched.status != 200:
+            raise DocumentFetchError(f"HTTP {fetched.status}", fetched.status, fetched.url)
+        return fetched.body
 
-        # Filter by search query
-        if search:
-            search_lower = search.lower()
-            all_urls = {u for u in all_urls if search_lower in u.lower()}
-
-        # Filter by subdomain policy
-        if not include_subdomains:
-            all_urls = {u for u in all_urls if urlparse(u).netloc == base_domain or
-                       urlparse(u).netloc.endswith(f".{base_domain}")}
-
-        # Sort and limit
-        result = sorted(all_urls)[:limit]
-        return result
-
-    async def _fetch_sitemap(self, base_url: str) -> Set[str]:
-        """Fetch and parse sitemap.xml and robots.txt."""
-        urls = set()
-        parsed = urlparse(base_url)
-        base = f"{parsed.scheme}://{parsed.netloc}"
-
-        # Try sitemap.xml
-        async with httpx.AsyncClient(timeout=10, follow_redirects=True) as client:
-            # Check robots.txt for sitemap location first
-            sitemap_urls_to_check = [f"{base}/sitemap.xml"]
-
-            try:
-                robots_resp = await client.get(f"{base}/robots.txt")
-                if robots_resp.status_code == 200:
-                    for line in robots_resp.text.splitlines():
-                        line = line.strip()
-                        if line.lower().startswith("sitemap:"):
-                            sitemap_url = line.split(":", 1)[1].strip()
-                            sitemap_urls_to_check.append(sitemap_url)
-            except Exception:
-                pass
-
-            # Parse each sitemap
-            for sitemap_url in sitemap_urls_to_check:
-                try:
-                    resp = await client.get(sitemap_url)
-                    if resp.status_code == 200:
-                        urls.update(self._parse_sitemap_xml(resp.text, base))
-                except Exception:
-                    pass
-
-        return urls
-
-    def _parse_sitemap_xml(self, xml_text: str, base_url: str) -> Set[str]:
-        """Parse sitemap XML and extract URLs."""
-        urls = set()
+    async def _sitemaps_in_robots(self, start: str) -> List[str]:
+        """The sitemaps that robots.txt names. None when there is no such file."""
+        robots = urljoin(start, "/robots.txt")
         try:
-            root = ElementTree.fromstring(xml_text)
-            # Handle namespace
-            ns = ""
-            if root.tag.startswith("{"):
-                ns = root.tag.split("}")[0] + "}"
+            text = (await self._fetch(robots)).decode("utf-8", "replace")
+        except (DocumentFetchError, ValueError) as exc:
+            logger.info(f"No robots.txt for the map of {shown(start)}: {own_words(exc)}")
+            return []
+        lines = (line.partition(":") for line in text.splitlines())
+        return [urljoin(robots, value.strip()) for name, _, value in lines if name.strip().lower() == "sitemap"]
 
-            # Standard sitemap
-            for url_elem in root.findall(f"{ns}url"):
-                loc = url_elem.find(f"{ns}loc")
-                if loc is not None and loc.text:
-                    urls.add(loc.text.strip())
-
-            # Sitemap index
-            for sitemap_elem in root.findall(f"{ns}sitemap"):
-                loc = sitemap_elem.find(f"{ns}loc")
-                if loc is not None and loc.text:
-                    urls.add(loc.text.strip())
-
-            # Fallback: try without namespace
-            if not urls:
-                for url_elem in root.findall("url"):
-                    loc = url_elem.find("loc")
-                    if loc is not None and loc.text:
-                        urls.add(loc.text.strip())
-                for sitemap_elem in root.findall("sitemap"):
-                    loc = sitemap_elem.find("loc")
-                    if loc is not None and loc.text:
-                        urls.add(loc.text.strip())
-
-        except ElementTree.ParseError:
-            # Try regex fallback for malformed XML
-            url_pattern = re.compile(r'<loc>\s*(https?://[^<]+)\s*</loc>', re.IGNORECASE)
-            for match in url_pattern.finditer(xml_text):
-                urls.add(match.group(1).strip())
-
-        return urls
-
-    async def _extract_page_links(
-        self,
-        url: str,
-        include_subdomains: bool,
-        base_domain: str,
-    ) -> tuple[set[str], str | None, int | None]:
-        """Render the page via StarSearch (through Scraper.scrape) and extract
-        all links + metadata.
-
-        Mirrors huginn/crawler.py's link-discovery pattern: request
-        ``formats=[OutputFormat.LINKS]`` from the Scraper (which picks
-        StarSearch/Playwright per the configured backend and enforces
-        production's StarSearch-only mode) and read links off
-        ``page_data.links``. ``only_main_content=False`` so link discovery
-        scans the whole page, matching the old DOM-wide
-        ``document.querySelectorAll('a[href]')`` behavior instead of being
-        limited to <main>/<article> content.
-
-        include_subdomains/base_domain are accepted for signature
-        compatibility with existing callers (map_site, map_site_graph), which
-        already do their own subdomain/domain filtering on the returned set —
-        this function does not filter by domain itself, preserving prior
-        behavior.
-        """
+    async def _read_sitemap(self, address: str) -> "_Sitemap | str":
+        """What a sitemap names, or why it could not be read."""
         try:
-            page_data = await self.scraper.scrape(
-                url=url,
-                formats=[OutputFormat.LINKS],
-                only_main_content=False,
+            # A large file takes a second to parse, and other requests wait for the loop.
+            return await asyncio.to_thread(_parse_sitemap, await self._fetch(address))
+        except (DocumentFetchError, ValueError) as exc:
+            return own_words(exc)
+
+    async def _read_page(self, url: str) -> _Page:
+        """The links of the whole page, menus too. Raises UnreadablePageError."""
+        try:
+            # The source is asked for as well, because a page without links
+            # would otherwise count as one that gave nothing.
+            data = await self.scraper.scrape(
+                url=url, formats=[OutputFormat.LINKS, OutputFormat.RAW_HTML], only_main_content=False
             )
-        except Exception as e:
-            logger.warning(f"Page link extraction failed for {url}: {text_of(e)}")
-            return (set(), None, None)
-
-        failure = scrape_failure(page_data)
-        if failure:
-            _, message = failure
-            logger.warning(f"Page link extraction failed for {url}: {message}")
-            return (set(), None, None)
-
-        metadata = page_data.metadata or {}
-        title = metadata.get("title")
-        try:
-            status_code = int(metadata.get("status_code", 200))
-        except (TypeError, ValueError):
-            status_code = 200
-
-        links: set[str] = set()
-        for raw_link in page_data.links or []:
-            if not raw_link:
-                continue
-            href = raw_link.strip()
-            if not href or href.startswith("javascript:") or href.startswith("#") or href.startswith("mailto:"):
-                continue
-            try:
-                absolute = urljoin(url, href)
-            except Exception:
-                continue
-            if urlparse(absolute).scheme not in ("http", "https"):
-                continue
-            links.add(absolute)
-
-        return (links, title, status_code)
+            require_page(data)
+        except UnreadablePageError:
+            raise
+        except Exception as exc:
+            logger.warning(f"No links from {shown(url)}: {text_of(exc)}")
+            raise UnreadablePageError.because(exc, url) from exc
+        metadata = data.metadata or {}
+        landed = metadata.get("url") or url
+        links = (urldefrag(urljoin(landed, link.strip())).url for link in data.links or [] if link)
+        return _Page(
+            links={link for link in links if web_parts(link)},
+            title=metadata.get("title") or "",
+            status=int(metadata.get("status_code") or 200),
+            landed=landed,
+        )
 
     async def map_site_graph(
         self,
@@ -267,81 +254,48 @@ class Mapper:
         max_depth: int = 3,
     ) -> CrawlGraph:
         """
-        Map a site as a directed graph of pages and links.
+        The pages of a site and the links between them, page by page from the start.
 
-        Uses BFS up to max_depth, discovering pages and recording edges
-        (source_page -> discovered_url). Each node stores title, status_code,
-        and crawl depth.
+        No page further than *max_depth* links away is visited, and none once *limit*
+        pages are known. A page that is known and was not visited has no title and
+        no status. One that could not be read has a status and no title.
 
-        Returns a CrawlGraph with nodes and edges. Faster than full crawling
-        because only links are extracted, not content.
+        Raises UnreadablePageError when the first page cannot be read.
         """
-        from .models import CrawlGraph, PageEdge, PageNode
+        start = await self._read_page(start_url)
+        scope = _Scope.around(start_url, start.landed, include_subdomains=include_subdomains)
+        nodes: Dict[str, PageNode] = {start_url: PageNode(url=start_url)}
+        edges: List[PageEdge] = []
+        queue = [start_url]
+        visited = 0
 
-        parsed = urlparse(start_url)
-        base_domain = parsed.netloc
-        queue: list[tuple[str, int]] = [(start_url, 0)]  # (url, depth)
-        seen: set[str] = {start_url}
-        nodes: dict[str, PageNode] = {}
-        edges: list[PageEdge] = []
-
-        while queue and len(seen) < limit:
-            url, depth = queue.pop(0)
-            if depth > max_depth:
+        while queue:
+            url = queue.pop(0)
+            node = nodes[url]
+            try:
+                page = start if url == start_url else await self._read_page(url)
+            except UnreadablePageError as exc:
+                node.status_code = exc.status
                 continue
-
-            # Extract links from this page
-            links, title, status = await self._extract_page_links(
-                url, include_subdomains, base_domain
-            )
-
-            # Create/update node for this page
-            nodes[url] = PageNode(
-                url=url,
-                title=title or "",
-                status_code=status,
-                depth=depth,
-            )
-
-            for raw_link in links:
-                # Normalize URL
-                try:
-                    link = urljoin(url, raw_link)
-                    parsed_link = urlparse(link)
-                    # Skip non-HTTP schemes, fragments, empty
-                    if parsed_link.scheme not in ("http", "https"):
+            visited += 1
+            node.title, node.status_code = page.title, page.status
+            for link in sorted(filter(scope.holds, page.links)):
+                if link == start.landed:
+                    link = start_url  # The same page, often with only a slash more.
+                if link not in nodes:
+                    if len(nodes) >= limit:
                         continue
-                except Exception:
-                    continue
-
-                # Subdomain check
-                link_domain = parsed_link.netloc
-                if not include_subdomains:
-                    if link_domain != base_domain and not link_domain.endswith(f".{base_domain}"):
-                        continue
-
-                # Check same-domain (mapping should stay within scope)
-                is_same_domain = (link_domain == base_domain) or link_domain.endswith(f".{base_domain}")
-                if not is_same_domain:
-                    # Add edge but don't traverse
-                    edges.append(PageEdge(source=url, target=link))
-                    if link not in nodes:
-                        nodes[link] = PageNode(url=link)
-                    continue
-
-                # Record edge
+                    nodes[link] = PageNode(url=link, depth=node.depth + 1)
+                    if node.depth < max_depth:
+                        queue.append(link)
                 edges.append(PageEdge(source=url, target=link))
-
-                # Queue for BFS
-                if link not in seen:
-                    seen.add(link)
-                    if depth < max_depth:
-                        queue.append((link, depth + 1))
+            if len(nodes) >= limit:
+                break
 
         return CrawlGraph(
             start_url=start_url,
             nodes=list(nodes.values()),
             edges=edges,
             total_discovered=len(nodes),
-            total_crawled=sum(1 for n in nodes.values() if n.title is not None),
+            total_crawled=visited,
         )

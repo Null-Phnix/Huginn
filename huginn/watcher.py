@@ -24,24 +24,16 @@ from typing import Any, Dict, List, Optional
 
 from .browser import BrowserManager
 from .circuit_breaker import extract_domain
-from .errors import HuginnRuntimeError, HuginnValueError, text_of
+from .errors import HuginnValueError, text_of
 from .models import ErrorCode, OutputFormat
 from .scraper import Scraper
-from .utils import failure_code, scrape_failure
+from .utils import UnreadablePageError, require_page
 from .web_address import own_words, shown
 from .webhook import send_webhook_with_retry
 
 logger = logging.getLogger(__name__)
 
 # ─── Data Models ───────────────────────────────────────────────────────────────
-
-
-class PageUnreadableError(HuginnRuntimeError):
-    """The watch got no text of the page, so nothing is known about a change."""
-
-    def __init__(self, message: str, code: ErrorCode):
-        super().__init__(message)
-        self.code = code
 
 
 @dataclass
@@ -263,7 +255,7 @@ class PageWatcher:
     async def check(self, url: str, selectors: Optional[List[str]] = None) -> PageSnapshot:
         """Read the page, or only the parts that *selectors* name.
 
-        Raises PageUnreadableError when there is no text to compare: a bot check,
+        Raises UnreadablePageError when there is no text to compare: a bot check,
         an error page, an empty page, or selectors that match nothing.
         """
         scraped = await self.scraper.scrape(
@@ -278,19 +270,14 @@ class PageWatcher:
             render_mode="full" if selectors else "auto",
             timeout=20000,
         )
-        metadata = scraped.metadata or {}
-        failure = scrape_failure(scraped)
-        if failure:
-            status, message = failure
-            code = ErrorCode.CIRCUIT_OPEN if metadata.get("circuit_open") else failure_code(scraped, status)
-            raise PageUnreadableError(message, code)
-        if metadata.get("official_source"):
+        require_page(scraped)
+        if (scraped.metadata or {}).get("official_source"):
             # The site's own API words the same page in another way.
-            raise PageUnreadableError("The site answered the browser with a bot check", ErrorCode.CAPTCHA_DETECTED)
+            raise UnreadablePageError("The site answered the browser with a bot check", ErrorCode.CAPTCHA_DETECTED)
         text = scraped.markdown or ""
         if not text.strip():
             message = "None of the selectors match any text on the page" if selectors else "The page has no text"
-            raise PageUnreadableError(message, ErrorCode.EMPTY_CONTENT)
+            raise UnreadablePageError(message, ErrorCode.EMPTY_CONTENT)
         return PageSnapshot(
             url=url,
             content_hash=compute_content_hash(text),

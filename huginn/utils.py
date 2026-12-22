@@ -11,8 +11,10 @@ from typing import Any, Optional
 from fastapi import Header, HTTPException
 
 from .config import HuginnConfig
+from .errors import HuginnRuntimeError
 from .models import ErrorCode, ScrapeData, ScrapeOptions
 from .state import get_state
+from .web_address import own_words
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +34,8 @@ def sse_event(event: str, data: dict) -> str:
 
 def _map_exception_to_error_code(e: Exception) -> Optional[str]:
     """Map exception type to Huginn ErrorCode string."""
+    if isinstance(e, UnreadablePageError):
+        return e.code
     name = type(e).__name__.lower()
     mapping = {
         "unsupportedrendermodeerror": ErrorCode.UNSUPPORTED_OPTION,
@@ -160,6 +164,28 @@ def failure_code(data: Optional[ScrapeData], status: int) -> ErrorCode:
     if data is not None and (data.metadata or {}).get("blocked_by"):
         return ErrorCode.CAPTCHA_DETECTED
     return ErrorCode.from_http_status(status)
+
+
+class UnreadablePageError(HuginnRuntimeError):
+    """A page gave no content that can be used. It says nothing about what the page holds."""
+
+    def __init__(self, message: str, code: ErrorCode, status: Optional[int] = None):
+        super().__init__(message)
+        self.code = code
+        self.status = status
+
+    @classmethod
+    def because(cls, exc: Exception, url: str) -> "UnreadablePageError":
+        return cls(own_words(exc, url), _map_exception_to_error_code(exc))
+
+
+def require_page(data: Optional[ScrapeData]) -> None:
+    """Raise UnreadablePageError when a scraper result is a failure and no page."""
+    failure = scrape_failure(data)
+    if failure:
+        status, message = failure
+        circuit_open = bool(data and (data.metadata or {}).get("circuit_open"))
+        raise UnreadablePageError(message, ErrorCode.CIRCUIT_OPEN if circuit_open else failure_code(data, status), status)
 
 
 def scrape_options_kwargs(options: Optional[ScrapeOptions]) -> dict[str, Any]:

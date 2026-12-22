@@ -7,8 +7,9 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from ..config import HuginnConfig
 from ..errors import text_of
 from ..mapper import Mapper
-from ..models import ErrorCode, GraphRequest, GraphResponse, MapRequest, MapResponse
+from ..models import GraphRequest, GraphResponse, MapRequest, MapResponse
 from ..state import get_state, limiter
+from ..utils import _map_exception_to_error_code
 from ..web_address import own_words
 
 logger = logging.getLogger(__name__)
@@ -29,10 +30,10 @@ async def _do_chart_site(req: MapRequest) -> MapResponse:
             limit=req.limit,
             sitemap=req.sitemap or "include",
         )
-        return MapResponse(success=True, links=links)
+        return MapResponse(success=True, links=links, warnings=mapper.warnings)
     except Exception as e:
         logger.error(f"Map failed: {text_of(e)}", exc_info=True)
-        return MapResponse(success=False, error=own_words(e))
+        return MapResponse(success=False, error=own_words(e), error_code=_map_exception_to_error_code(e))
 
 
 def create_map_router(config: HuginnConfig, verify_api_key) -> APIRouter:
@@ -41,7 +42,10 @@ def create_map_router(config: HuginnConfig, verify_api_key) -> APIRouter:
     @router.post("/v1/chart", response_model=MapResponse, tags=["Map"])
     @limiter.limit("60/minute")
     async def chart_site(request: Request, req: MapRequest, auth=Depends(verify_api_key)):
-        """Fast URL discovery — returns all links without full content extraction."""
+        """The addresses of a site, from the links of the page and its sitemaps, without the content.
+
+        `warnings` names what could not be read. When neither gave an address, `success` is false.
+        """
         return await _do_chart_site(req)
 
     @router.post("/v1/graph", response_model=GraphResponse, tags=["Map"])
@@ -51,8 +55,8 @@ def create_map_router(config: HuginnConfig, verify_api_key) -> APIRouter:
         Map a site as a directed graph of pages and links.
 
         BFS crawl up to max_depth, returning nodes (pages with metadata)
-        and edges (source -> target links). Useful for site architecture
-        analysis, link visualization, and audit.
+        and edges (source -> target links). It stops when it knows `limit` pages.
+        A page that is known and was not visited has no title and no status.
         """
         state = get_state()
         if not state.browser:
@@ -69,6 +73,6 @@ def create_map_router(config: HuginnConfig, verify_api_key) -> APIRouter:
             return GraphResponse(success=True, data=graph)
         except Exception as e:
             logger.error(f"Graph failed: {text_of(e)}", exc_info=True)
-            return GraphResponse(success=False, error=own_words(e), error_code=ErrorCode.INTERNAL_ERROR)
+            return GraphResponse(success=False, error=own_words(e), error_code=_map_exception_to_error_code(e))
 
     return router

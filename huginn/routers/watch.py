@@ -9,7 +9,7 @@ from ..config import HuginnConfig
 from ..models import WatchRequest, WatchResponse, WatchSnapshot, WatchStatusResponse
 from ..state import get_state
 from ..utils import _map_exception_to_error_code
-from ..watcher import PageUnreadableError, WatchEntry, get_watch_store
+from ..watcher import WatchEntry, get_watch_store
 from ..web_address import own_words
 
 
@@ -25,7 +25,7 @@ def _unreadable(url: str, error: Exception, entry: Optional[WatchEntry] = None) 
         last_check=entry.last_check if entry else None,
         last_change=entry.last_change if entry else None,
         error=own_words(error, url),
-        error_code=error.code if isinstance(error, PageUnreadableError) else _map_exception_to_error_code(error),
+        error_code=_map_exception_to_error_code(error),
     )
 
 
