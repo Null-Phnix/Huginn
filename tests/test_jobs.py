@@ -8,13 +8,12 @@ import asyncio
 import datetime as real_time
 import functools
 import json
-import shutil
 import signal
 import socket
 import sqlite3
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
@@ -128,6 +127,12 @@ def config(tmp_path, monkeypatch):
     config.browser.backend = "starsearch"
     config.crawl.delay_between_requests = 0
     return config
+
+
+def copy_of_the_database(config, path):
+    """As it is between two writes. A copy of the file alone can hold one half of a write, because the jobs go on."""
+    with closing(sqlite3.connect(config.db_path)) as whole, closing(sqlite3.connect(path)) as copy:
+        whole.backup(copy)
 
 
 @asynccontextmanager
@@ -1008,7 +1013,7 @@ async def test_job_that_a_stop_or_a_crash_cut_off_has_failed(config, site, tmp_p
     async with running(config) as client:
         job = await start(client, "/v1/crawl", url=HOME, webhook_url=receiver.hook)
         await soon(site.started.wait())
-        shutil.copy(config.db_path, tmp_path / "at-the-crash.db")
+        copy_of_the_database(config, tmp_path / "at-the-crash.db")
 
     told_at_the_stop = receiver.got.get_nowait()
     async with running(config) as client:
@@ -1033,7 +1038,7 @@ async def test_start_tells_no_webhook_of_a_job_from_long_ago(config, site, tmp_p
         old = await start(client, "/v1/crawl", url=HOME, webhook_url=receiver.hook)
         clock.ahead = real_time.timedelta(hours=25)
         new = await start(client, "/v1/crawl", url=HOME, webhook_url=receiver.hook)
-        shutil.copy(config.db_path, tmp_path / "at-the-crash.db")
+        copy_of_the_database(config, tmp_path / "at-the-crash.db")
     while not receiver.got.empty():
         receiver.got.get_nowait()  # Told at the stop.
 
@@ -1049,7 +1054,7 @@ async def test_job_with_an_unreadable_request_costs_no_other_its_webhook(config,
     site.gate.clear()
     async with running(config) as client:
         good = await start(client, "/v1/crawl", url=HOME, webhook_url=receiver.hook)
-        shutil.copy(config.db_path, tmp_path / "at-the-crash.db")
+        copy_of_the_database(config, tmp_path / "at-the-crash.db")
     while not receiver.got.empty():
         receiver.got.get_nowait()  # Told at the stop.
 
