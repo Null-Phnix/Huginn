@@ -25,7 +25,7 @@ from pydantic import BaseModel, ValidationError
 
 from .browser import BrowserManager
 from .errors import HuginnValueError
-from .llm import ask_model
+from .llm import ask_model, fenced
 from .models import OutputFormat
 from .scraper import Scraper
 from .utils import scrape_failure
@@ -201,7 +201,7 @@ class Extractor:
 
         # Build extraction prompt
         extraction_prompt = self._build_prompt(
-            combined_text, prompt, effective_schema, page_metadata, output_format, fields_guide, examples=examples
+            combined_text, prompt, effective_schema, output_format, fields_guide, examples=examples
         )
 
         # Extract with guaranteed JSON + retry
@@ -235,7 +235,7 @@ class Extractor:
         metadata: List[Dict],
         template: Optional[Any],
     ) -> str:
-        """Concatenate page texts with markers, respecting template limits."""
+        """The page texts between markers, each cut to the limits of the template."""
         max_chars = 50_000
         if template and hasattr(template, "max_page_chars"):
             max_chars = getattr(template, "max_page_chars")
@@ -243,16 +243,16 @@ class Extractor:
         parts: List[str] = []
         left = 120_000  # Hard cap across all pages
 
-        for i, (text, meta) in enumerate(zip(texts, metadata)):
-            marker = f"\n---\n📄 Page {i + 1}: {meta.get('title', '')}\n🔗 URL: {meta['url']}\n---\n"
-            page_text = text[: max(min(max_chars, left - len(marker)), 0)]
+        for text, meta in zip(texts, metadata):
+            head = f"Title: {meta['title']}\nURL: {meta['url']}\n\n"
+            page_text = text[: max(min(max_chars, left - len(head)), 0)]
             if len(page_text) < len(text):
                 meta["truncated"] = True
             if page_text:
-                parts.append(marker + page_text)
+                parts.append(head + page_text)
                 left -= len(parts[-1])
 
-        return "".join(parts)
+        return fenced(*parts)
 
     def _resolve_template(
         self,
@@ -279,7 +279,6 @@ class Extractor:
         text: str,
         prompt: Optional[str],
         schema: Optional[Dict[str, Any]],
-        page_metadata: List[Dict],
         output_format: str,
         fields_guide: Optional[Dict[str, str]] = None,
         examples: Optional[List[Dict[str, Any]]] = None,
@@ -327,12 +326,7 @@ class Extractor:
             parts.append("  1. Return your extraction as a JSON object.\n")
             parts.append("  2. Do NOT invent data that is not on the page.\n")
 
-        # Source pages
-        parts.append(f"\n📄 SOURCE PAGES ({len(page_metadata)}):\n")
-        for meta in page_metadata[:5]:
-            parts.append(f"  • {meta.get('title', 'Untitled')} — {meta['url']}\n")
-
-        parts.append(f"\n{'='*60}\n{text}\n{'='*60}\n")
+        parts.append(f"\n{text}\n")
 
         return "".join(parts)
 

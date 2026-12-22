@@ -20,13 +20,14 @@ import csv
 import json
 import platform
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 from io import StringIO
 from pathlib import Path
 
 import click
 import yaml
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.progress import Progress, SpinnerColumn, TextColumn
 from rich.prompt import Prompt
@@ -232,7 +233,7 @@ def _menu():
         ("[q]", "quit",       "Exit"),
     ]
     for key, cmd, desc in items:
-        table.add_row(key, cmd, desc)
+        table.add_row(escape(key), cmd, desc)  # "[s]" alone is a style.
     console.print()
     console.print(Panel(table, title="[bold]Menu[/bold]", border_style="cyan"))
     console.print()
@@ -547,18 +548,23 @@ async def _do_batch(source: str, operation: str, tpl_name, out: str, outfmt: str
     return 1 if failed else code
 
 
-async def _ask_memory(question, out="", outfmt="json") -> int:
-    """Write what *question* gets from the research memory that the server uses too."""
-    from .config import load_config
-    from .memory import ResearchMemory
+async def _write_answer(question, out="", outfmt="json") -> int:
+    """Write what *question* returns and give the exit code."""
     from .web_address import own_words
     try:
-        answer = await question(ResearchMemory(load_config().data_dir))
+        answer = await question()
     except Exception as exc:
         _note(f"Error: {own_words(exc)}")
         return 1
     _write_output(answer, out, outfmt)
     return 0
+
+
+async def _ask_memory(question, out="", outfmt="json") -> int:
+    """Write what *question* gets from the research memory that the server uses too."""
+    from .config import load_config
+    from .memory import ResearchMemory
+    return await _write_answer(lambda: question(ResearchMemory(load_config().data_dir)), out, outfmt)
 
 
 async def _memory_query(q, n, out, outfmt):
@@ -634,23 +640,21 @@ def _watch_add(url, selectors, interval, webhook):
 async def _jobs_list(out, outfmt):
     from .config import load_config
     from .job_store import JobStore
-    cfg = load_config()
-    store = JobStore(cfg.db_path)
-    try:
-        await store.init()
-        jobs = await store.list_jobs()
-    finally:
-        await store.close()
-    for j in jobs:
-        ts = j.get("created_at")
-        if ts:
-            try:
-                dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
-                age = datetime.now(dt.tzinfo or None) - dt
-                j["age"] = str(age).split(".")[0]
-            except Exception:
-                j["age"] = "unknown"
-    _write_output({"jobs": jobs, "count": len(jobs)}, out, outfmt)
+
+    async def jobs():
+        store = JobStore(load_config().db_path)
+        try:
+            await store.init()
+            found = await store.list_jobs()
+        finally:
+            await store.close()
+        now = datetime.now(timezone.utc)
+        for job in found:
+            job["age"] = str(now - datetime.fromisoformat(job["created_at"])).split(".")[0]
+        return {"jobs": found, "count": len(found)}
+
+    return await _write_answer(jobs, out, outfmt)
+
 
 # ─── Click CLI ─────────────────────────────────────────────────────────────
 

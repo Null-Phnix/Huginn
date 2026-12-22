@@ -15,7 +15,7 @@ from huginn.state import get_state, reset_state
 from huginn.watcher import PageWatcher, WatchStore, compute_diff
 from tests.stand_in_site import BOT_CHECK, article, browser, site  # noqa: F401 - site is a fixture
 
-PAGE = "https://shop.example/lamp"
+PAGE = "https://shop.example/lamp?token=Secret"
 AT = f"/v1/watch/{quote(PAGE, safe='')}"
 HOOK = "https://hooks.example/changed"
 TEN, TWELVE = article("Lamp", "Price: 10.50 euros"), article("Lamp", "Price: 12.50 euros")
@@ -163,7 +163,7 @@ async def test_change_is_seen_with_playwright_too(monkeypatch):
     assert (await watcher.check_and_notify(PAGE)).detected_changes == ["+ Added: Price: 12 euros", "- Removed: Price: 10 euros"]
 
 
-async def test_background_check_goes_on_after_a_failed_read(client, site, sent, monkeypatch):  # noqa: F811
+async def test_background_check_goes_on_after_a_failed_read(client, site, sent, monkeypatch, caplog):  # noqa: F811
     """The clock is replaced: each turn of the loop is let through by hand."""
     turns, asleep = asyncio.Semaphore(0), asyncio.Queue()
 
@@ -184,6 +184,7 @@ async def test_background_check_goes_on_after_a_failed_read(client, site, sent, 
     site.pages[PAGE] = BOT_CHECK
     await next_check()
     assert (await client.get(AT)).json()["last_error"]
+    assert "Monitor check failed for" in caplog.text and "Secret" not in caplog.text
     site.pages[PAGE] = TWELVE
     await next_check()
     assert [body["event"] for body in sent] == ["page_changed"]

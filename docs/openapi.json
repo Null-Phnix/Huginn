@@ -1164,7 +1164,7 @@
           "Watch"
         ],
         "summary": "Watch Page",
-        "description": "Start watching a page for content changes.\n\nReads the page once and returns the content hash. A page that cannot be\nread is not watched. `selectors` limits the watch to the parts they match.\nUse GET /v1/watch/{url} to check status,\nand DELETE /v1/watch/{url} to stop watching.",
+        "description": "Start watching a page for content changes.\n\nReads the page once and returns the content hash. A page that cannot be\nread is not watched. `selectors` limits the watch to the parts they match.\nFor a page that is watched already, the new version is compared with the\nlast one, unless the selectors are new.\nUse GET /v1/watch/{url} to check status,\nand DELETE /v1/watch/{url} to stop watching.",
         "operationId": "watch_page_v1_watch_post",
         "parameters": [
           {
@@ -6350,7 +6350,7 @@
               }
             ],
             "title": "Urls",
-            "description": "Pre-specified URLs to scrape before doing any web search or query decomposition"
+            "description": "The pages to read. With these nothing is searched, and there is one round"
           }
         },
         "type": "object",

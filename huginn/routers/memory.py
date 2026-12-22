@@ -6,7 +6,6 @@ from typing import Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from ..config import HuginnConfig
-from ..errors import text_of
 from ..memory import ResearchMemory
 from ..web_address import own_words
 
@@ -21,7 +20,7 @@ def create_memory_router(config: HuginnConfig, verify_api_key) -> APIRouter:
         try:
             return await question
         except Exception as exc:
-            logger.error("Research memory failed: %s", text_of(exc))
+            logger.error("Research memory failed: %s", own_words(exc))
             raise HTTPException(status_code=503, detail=f"Research memory is not available: {own_words(exc)}") from exc
 
     @router.get("/v1/memory/query", tags=["Memory"])

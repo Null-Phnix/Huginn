@@ -24,7 +24,7 @@ from typing import Any, Dict, List, Optional
 
 from .browser import BrowserManager
 from .circuit_breaker import extract_domain
-from .errors import HuginnValueError, text_of
+from .errors import HuginnValueError
 from .models import ErrorCode, OutputFormat
 from .scraper import Scraper
 from .utils import UnreadablePageError, require_page
@@ -341,7 +341,7 @@ class PageWatcher:
         try:
             await send_webhook_with_retry(webhook_url, payload, max_retries=3)
         except Exception as e:
-            logger.warning(f"Change webhook failed: {text_of(e)}")
+            logger.warning(f"Change webhook failed: {own_words(e)}")
 
     async def start_monitoring(
         self,
@@ -360,7 +360,7 @@ class PageWatcher:
                 except asyncio.CancelledError:
                     break
                 except Exception as e:
-                    logger.warning(f"Monitor check failed for {url}: {text_of(e)}")
+                    logger.warning(f"Monitor check failed for {shown(url)}: {own_words(e)}")
 
         task = asyncio.create_task(_monitor_loop())
         self._monitor_tasks[url] = task

@@ -3,17 +3,22 @@
 Only the web, the model and the search engines are stand-ins.
 """
 
+import asyncio
+import base64
 import csv
 import io
 import json
+import re
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
 
 from huginn import cli as commands
 from huginn import memory, search_queue, searcher, starsearch_scrape
+from huginn.job_store import JobStore
 from huginn.search_queue import SearchQueue
 from tests.stand_in_model import model  # noqa: F401 - a fixture
 from tests.stand_in_server import server, strict_requests  # noqa: F401 - fixtures
@@ -23,6 +28,7 @@ from tests.test_research import WordsAsMeaning
 HOME = "https://shop.example/"
 LAMP = f"{HOME}lamp"
 WALL = f"{HOME}wall"
+PICTURE = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 
 
 @pytest.fixture
@@ -156,8 +162,65 @@ def test_watch_without_a_server_says_so(run, monkeypatch):
     assert "Start it with huginn serve" in run("watch", "list", code=1).stderr
 
 
-def test_jobs(run):
+def test_jobs(run, tmp_path, monkeypatch):
     assert run("jobs") == {"jobs": [], "count": 0}
+
+    async def add():
+        store = JobStore(str(tmp_path / "huginn.db"))
+        await store.init()
+        await store.create_job("distill", {"urls": [LAMP]})
+        await store.close()
+
+    asyncio.run(add())
+    (job,) = run("jobs")["jobs"]
+    assert (job["type"], job["status"], job["age"][:5]) == ("distill", "pending", "0:00:")
+    (tmp_path / "file").write_text("")
+    monkeypatch.setenv("HUGINN_DATA_DIR", str(tmp_path / "file"))
+    failed = run("jobs", code=1)
+    assert failed.stdout == "" and failed.stderr.startswith("Error: ") and "Traceback" not in failed.output
+
+
+def test_scrape_and_screenshot(run, tmp_path, monkeypatch):
+    assert "forty euros" in run("scrape", LAMP, "-F", "json")["markdown"]
+    load = starsearch_scrape._fetch_page
+
+    async def with_picture(*args, screenshot=False, **more):
+        html, _, egress = await load(*args, **more)
+        return html, PICTURE if screenshot else None, egress
+
+    monkeypatch.setattr(starsearch_scrape, "_fetch_page", with_picture)
+    run("screenshot", LAMP, "-o", "lamp.png", text=True)
+    assert (tmp_path / "lamp.png").read_bytes() == base64.b64decode(PICTURE)
+
+
+def test_templates_and_config(run):
+    assert "research_paper" in run("templates", text=True).stdout
+    assert run("config")["data_dir"]
+
+
+def test_serve_starts_the_app_with_what_is_asked(run, monkeypatch):
+    started = []
+    monkeypatch.setattr("uvicorn.run", lambda app, **more: started.append((app.state.config.server.port, more["host"])))
+    run("serve", "--port", "7999", "--host", "127.0.0.1", text=True)
+    assert started == [(7999, "127.0.0.1")]
+
+
+def test_every_command_is_run_in_this_file():
+    """A new command needs a test that runs it, so that none can break unseen."""
+
+    def names(group, before=()):
+        for name, command in group.commands.items():
+            yield from names(command, (*before, name)) if hasattr(command, "commands") else [(*before, name)]
+
+    tests = Path(__file__).read_text()
+    unseen = [name for name in names(commands.cli) if f"run({', '.join(map(json.dumps, name))}" not in tests]
+    assert unseen == []
+
+
+def test_menu_shows_its_keys():
+    with commands.console.capture() as shown:
+        commands._menu()
+    assert set(re.findall(r"\[(\w)\]", shown.get())) == set("spcebrmgdvtMWjohq")
 
 
 def test_doctor_checks_the_model_too(run, monkeypatch):

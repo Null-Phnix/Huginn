@@ -17,8 +17,9 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from .browser import BrowserManager
-from .errors import HuginnRuntimeError, text_of
+from .errors import HuginnRuntimeError
 from .extractor import Extractor, fits_type
+from .llm import check_credentials, fenced
 from .models import OutputFormat
 from .scraper import Scraper
 from .searcher import Searcher
@@ -175,20 +176,23 @@ class DeepResearcher:
             max_sources: Most pages to read, the given ones included
             target_length: "brief" (about 500 words), "standard" (1500) or "comprehensive" (4000)
             background_questions: More questions for the first round
-            urls: Pages to read before any search
+            urls: The pages to read. With these nothing is searched
 
-        Raises HuginnRuntimeError when no page could be read or the model could read none.
+        Raises HuginnRuntimeError when the model has no key, before anything is
+        read, and when no page could be read or the model could read none.
         """
+        check_credentials(self.extractor.llm_provider)
         started = time.monotonic()
         run = _Run(self, max_sources)
-        # The first thing asked, so that a missing key ends it before any page is read.
-        more = await self._split(query) if depth > 1 else []
-        await run.read(query, urls or [])
-
-        questions, rounds = [query, *(background_questions or []), *more], 0
-        while questions and rounds < depth and run.room:
-            rounds += 1
-            questions = await run.explore(questions)
+        questions, rounds = [query, *(background_questions or [])], 0
+        if urls:
+            rounds = 1
+            await run.read(" ".join(questions), urls)
+        else:
+            questions += await self._split(query) if depth > 1 else []
+            while questions and rounds < depth and run.room:
+                rounds += 1
+                questions = await run.explore(questions)
 
         if not run.citations:
             reason = run.warnings[-1] if run.warnings else "The search found no page"
@@ -214,7 +218,7 @@ class DeepResearcher:
             try:
                 await self.memory.store_research(report)
             except Exception as exc:
-                logger.warning("Failed to keep a research in memory: %s", text_of(exc))
+                logger.warning("Failed to keep a research in memory: %s", own_words(exc))
                 report.warnings.append(f"The report was not kept in memory: {own_words(exc)}")
         return report
 
@@ -240,9 +244,9 @@ class DeepResearcher:
         if not findings:
             return "The pages that were read say nothing about this question."
         prompt = (
-            f"These claims were found on web pages for the question: {query}\n\n{_numbered(findings)}\n\n"
+            f"These claims were found on web pages for the question: {query}\n"
             "Return JSON with summary (three to five sentences that answer the question from these claims alone) "
-            "and contradictions (pairs of claim numbers that cannot both be true, or [])."
+            "and contradictions (pairs of claim numbers that cannot both be true, or []).\n\n" + fenced(_numbered(findings))
         )
         try:
             verdict = await self._ask(prompt, _VERDICT_SCHEMA)
@@ -267,7 +271,7 @@ class DeepResearcher:
             prompt = (
                 f"Write a report in Markdown of about {_WORDS[target_length]} words that answers: {query}\n"
                 "Use only the claims below, name the site of each claim you use, and say where they disagree. "
-                f"Write no list of sources, because one follows.\n\n{_numbered(findings)}"
+                "Write no list of sources, because one follows.\n\n" + fenced(_numbered(findings))
             )
             try:
                 body = await self.extractor.answer(prompt)
@@ -350,7 +354,7 @@ class _Run:
             f"List what this page says that helps to answer: {question}\n"
             "Return JSON with claims[] (claim, topic, quote: the exact words of the page, needs_verification) "
             "and follow_up_questions[] (at most 3 that the page leaves open). "
-            f"claims is [] when the page does not help.\n\nPage: {source.title}\n\n{content[:50_000]}"
+            "claims is [] when the page does not help.\n\n" + fenced(f"Page: {source.title}\n\n{content[:50_000]}")
         )
         try:
             answer = await self.researcher._ask(prompt, _CLAIMS_SCHEMA)
@@ -380,7 +384,7 @@ def _finding(claim: Dict[str, Any], source: Citation, content: str) -> Finding:
 
 
 def _texts(value: Any) -> List[str]:
-    return [item for item in value if isinstance(item, str) and item.strip()] if isinstance(value, list) else []
+    return [" ".join(item.split())[:300] for item in value if isinstance(item, str) and item.strip()] if isinstance(value, list) else []
 
 
 def _numbered(findings: List[Finding]) -> str:

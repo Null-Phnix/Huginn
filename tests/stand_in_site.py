@@ -38,16 +38,19 @@ class Site:
     """
 
     def __init__(self):
-        self.pages: dict[str, str | tuple[int, str]] = {}
+        self.pages: dict[str, str | tuple[int, str] | Exception] = {}
         self.files: dict[str, bytes | tuple[int, bytes] | Exception] = {}
         self.moved: dict[str, str] = {}
         self.visits: list[str] = []
         self.downloads: list[str] = []
+        self.read: list[str] = []  # Where the downloads led to
 
     async def load(self, addr, url, *, navigation, **_):
         self.visits.append(url)
         url = self.moved.get(url, url)
         page = self.pages.get(url, (404, article("Not found", "This page does not exist.")))
+        if isinstance(page, Exception):
+            raise page
         status, html = page if isinstance(page, tuple) else (200, page)
         navigation.update(final_url=url, status=status)
         return html, None, EGRESS
@@ -57,6 +60,7 @@ class Site:
         self.downloads.append(url)
         url = self.moved.get(url, url)
         await self._refuse_private(url, allow_private)
+        self.read.append(url)
         answer = self.files.get(url) or self.pages.get(url) or (404, b"")
         if isinstance(answer, Exception):
             raise answer

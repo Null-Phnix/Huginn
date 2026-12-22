@@ -35,12 +35,10 @@ class TestPromptBuilding:
             text="Hello World",
             prompt="Extract the greeting",
             schema=None,
-            page_metadata=[{"url": "https://example.com", "title": "Test", "length": 11}],
             output_format="markdown",
         )
         assert "Extract the greeting" in prompt
         assert "Hello World" in prompt
-        assert "Test" in prompt
 
     def test_prompt_with_schema(self):
         schema = {
@@ -54,7 +52,6 @@ class TestPromptBuilding:
             text="Some text",
             prompt=None,
             schema=schema,
-            page_metadata=[{"url": "https://example.com", "title": "Test", "length": 9}],
             output_format="json",
         )
         assert "schema" in prompt.lower() or "properties" in prompt
@@ -292,27 +289,27 @@ class TestOutputFormat:
     def test_build_prompt_json_with_schema(self):
         schema = {"type": "object", "properties": {"title": {"type": "string"}}}
         prompt = self.extractor._build_prompt(
-            "some text", "Get the title", schema, [], output_format="json"
+            "some text", "Get the title", schema, output_format="json"
         )
         assert "schema" in prompt.lower() or "JSON" in prompt
 
     def test_build_prompt_json_without_schema(self):
         prompt = self.extractor._build_prompt(
-            "some text", "Summarize", None, [], output_format="json"
+            "some text", "Summarize", None, output_format="json"
         )
         assert "JSON" in prompt
 
     def test_build_prompt_markdown_format(self):
         """Markdown is default — with no schema it asks for JSON object output."""
         prompt = self.extractor._build_prompt(
-            "some text", "Summarize", None, [], output_format="markdown"
+            "some text", "Summarize", None, output_format="markdown"
         )
         # Markdown without schema defaults to JSON-object-style extraction
         assert "JSON" in prompt or "json" in prompt.lower()
 
     def test_build_prompt_text_format(self):
         prompt = self.extractor._build_prompt(
-            "some text", "Summarize", None, [], output_format="text"
+            "some text", "Summarize", None, output_format="text"
         )
         assert "plain text" in prompt.lower() or "JSON" not in prompt
 
@@ -456,7 +453,6 @@ class TestExamplesInPrompt:
             text="Hello World",
             prompt="Extract the title",
             schema=schema,
-            page_metadata=[{"url": "https://example.com", "title": "Test", "length": 11}],
             output_format="json",
             examples=examples,
         )
@@ -471,7 +467,6 @@ class TestExamplesInPrompt:
             text="Hello World",
             prompt="Extract the title",
             schema=schema,
-            page_metadata=[{"url": "https://example.com", "title": "Test", "length": 11}],
             output_format="json",
         )
         assert "EXAMPLES" not in prompt

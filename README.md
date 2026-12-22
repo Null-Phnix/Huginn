@@ -335,7 +335,7 @@ The result goes to standard output and notes go to standard error. A command tha
 | `/v1/distill` | POST | Structured LLM extraction with a `schema`, a `template` or a `prompt`. An answer of the model that cannot be used is a failed job |
 | `/v1/seek` | POST | Health-selected Bing or DuckDuckGo search through StarSearch |
 | `/v1/chart`, `/v1/graph` | POST | Site map and BFS graph |
-| `/v1/research` | POST | Research in several rounds, kept in memory. `verified` says whether a quote stands on its page |
+| `/v1/research` | POST | Research in several rounds, kept in memory. With `urls` it reads those pages and searches nothing. Without a key for the model it refuses at once. `verified` says whether a quote stands on its page |
 
 ### Templates & Memory
 

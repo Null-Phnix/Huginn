@@ -148,7 +148,7 @@ async def check_llm_credentials() -> CheckResult:
         return CheckResult(
             component="LLM credentials",
             status=CheckStatus.WARN,
-            details=f"{exc}. Without it extraction and research fail",
+            details=f"{str(exc).rstrip('.')}. Without it extraction and research fail",
         )
     return CheckResult(component="LLM credentials", status=CheckStatus.OK, details=f"{provider} at {base}")
 

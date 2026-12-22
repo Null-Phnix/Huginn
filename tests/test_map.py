@@ -177,6 +177,42 @@ async def test_sitemaps_alone_that_cannot_be_read_are_an_error(client, site, rob
     assert any(said in warning for warning in answer["warnings"])
 
 
+@pytest.mark.parametrize("hop", ["robots moved", "robots names", "guess moved", "index names", "sitemap moved"])
+async def test_no_way_leads_to_a_private_server(client, site, hop):  # noqa: F811
+    robots, guess, private = f"{HOME}robots.txt", f"{HOME}sitemap.xml", "http://10.0.0.1/s.xml"
+    site.pages[HOME] = links("/a")
+    site.files[private] = b"Sitemap: https://shop.example/s1.xml" if hop == "robots moved" else _sitemap(f"{HOME}secret")
+    site.files[f"{HOME}s1.xml"] = _sitemap(f"{HOME}secret")
+    if hop == "robots moved":
+        site.moved[robots] = private
+    elif hop == "robots names":
+        site.files[robots] = f"Sitemap: {private}".encode()
+    elif hop == "guess moved":
+        site.moved[guess] = private
+    elif hop == "index names":
+        site.files[guess] = _index(private)
+    else:
+        site.files[guess] = _index(f"{HOME}s1.xml")
+        site.moved[f"{HOME}s1.xml"] = private
+    get_state().browser = browser(allow_private_network=False)
+    answer = await _map(client)
+    assert answer["links"] == [f"{HOME}a"]
+    assert private not in site.read and any("SSRF" in warning for warning in answer["warnings"])
+    get_state().browser = browser(allow_private_network=True)
+    assert f"{HOME}secret" in (await _map(client))["links"]  # The way is open otherwise.
+
+
+async def test_log_names_no_query_of_an_address(client, site, caplog):  # noqa: F811
+    caplog.set_level("DEBUG")
+    page = f"{HOME}?token=Secret"
+    site.pages[page] = OSError(f"refused {page}")
+    site.files[f"{HOME}robots.txt"] = f"Sitemap: {HOME}s.xml?token=Secret".encode()
+    for path in ("map", "graph"):
+        answer = (await client.post(f"/v1/{path}", json={"url": page})).json()
+        assert answer["success"] is False
+    assert "Secret" not in caplog.text + str(answer)
+
+
 async def test_private_site_is_an_error_for_its_sitemaps_too(client):
     get_state().browser = browser(allow_private_network=False)
     answer = (await client.post("/v1/map", json={"url": "http://10.0.0.1/", "sitemap": "only"})).json()

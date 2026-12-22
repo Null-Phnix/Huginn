@@ -18,7 +18,6 @@ from defusedxml import DefusedXmlException, ElementTree
 
 from .browser import BrowserManager
 from .documents import DocumentFetchError, fetch_file
-from .errors import text_of
 from .models import CrawlGraph, OutputFormat, PageEdge, PageNode
 from .scraper import Scraper
 from .utils import UnreadablePageError, _map_exception_to_error_code, require_page
@@ -253,7 +252,7 @@ class Mapper:
         except UnreadablePageError:
             raise
         except Exception as exc:
-            logger.warning(f"No links from {shown(url)}: {text_of(exc)}")
+            logger.warning(f"No links from {shown(url)}: {own_words(exc)}")
             raise UnreadablePageError.because(exc, url) from exc
         metadata = data.metadata or {}
         landed = metadata.get("url") or url

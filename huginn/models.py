@@ -907,7 +907,7 @@ class ResearchRequest(BaseModel):
     )
     urls: Optional[List[str]] = Field(
         default_factory=list,
-        description="Pre-specified URLs to scrape before doing any web search or query decomposition",
+        description="The pages to read. With these nothing is searched, and there is one round",
     )
 
 

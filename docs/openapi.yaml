@@ -737,6 +737,10 @@ paths:
 
         read is not watched. `selectors` limits the watch to the parts they match.
 
+        For a page that is watched already, the new version is compared with the
+
+        last one, unless the selectors are new.
+
         Use GET /v1/watch/{url} to check status,
 
         and DELETE /v1/watch/{url} to stop watching.'
@@ -4054,8 +4058,8 @@ components:
             type: array
           - type: 'null'
           title: Urls
-          description: Pre-specified URLs to scrape before doing any web search or
-            query decomposition
+          description: The pages to read. With these nothing is searched, and there
+            is one round
       type: object
       required:
       - query
