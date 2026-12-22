@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from enum import Enum
 from functools import cached_property
 
+from .words import split_words
+
 # The address and the title of a link or an image, as they stand between "](" and ")".
 # Pages hold addresses with spaces and with brackets in brackets, and those stay in the markdown.
 TARGET = (
@@ -386,7 +388,7 @@ def _first_paragraph(blocks: list[_Block], subject: set[str], info_rows: list[Ro
         if not any(block.is_long_prose for block in above):
             prose = prose[len(above) :] or prose
     # A short notice may stand above the text that says what the page is about.
-    about = (block for block in prose if block.is_long_prose or subject & set(_WORD.findall(block.text.lower())))
+    about = (block for block in prose if block.is_long_prose or subject & set(split_words(block.text)))
     return next(about, prose[0] if prose else None)
 
 

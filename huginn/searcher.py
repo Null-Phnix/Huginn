@@ -11,7 +11,6 @@ search_queue.py), so an engine never gets a burst.
 import asyncio
 import logging
 import math
-import re
 import threading
 import time
 from dataclasses import dataclass, field
@@ -30,13 +29,14 @@ from .models import (
     SearchMetadata,
     SearchResultItem,
 )
-from .question import search_words, stems
+from .question import search_words, stem
 from .reading import fair_share
 from .scraper import Scraper
 from .search_filters import EngineFilters, SearchFilters, filters_for
 from .search_queue import EngineNotAskedError, Question, SearchBusyError, SearchQueue
 from .utils import build_egress_metadata, proxy_failure_likely, scrape_failure
 from .web_address import own_words
+from .words import count_words, split_words
 
 logger = logging.getLogger(__name__)
 
@@ -189,9 +189,6 @@ def configure_search(pace: SearchConfig) -> None:
     SEARCH_ENGINE_HEALTH.block_pause_seconds = pace.block_pause_seconds
 
 
-# Thai, Lao, Burmese, Khmer, Japanese and Chinese.
-_NO_SPACES = re.compile(r"[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]")
-
 # Share of the results that must hold a fair part of the question's words.
 _FITTING_SHARE = 0.3
 
@@ -204,9 +201,8 @@ def _result_text(result: Any) -> str:
     return " ".join("" if result.get(k) is None else result[k] for k in ("title", "snippet", "link"))
 
 
-def _pairs(word: str) -> set[str]:
-    """Each two neighbouring characters of a word, or the word when it is that short."""
-    return {word[i : i + 2] for i in range(max(1, len(word) - 1))}
+def _stems(text: str) -> list[str]:
+    return [stem(word) for word in split_words(text)]
 
 
 def result_fits(query: str, results: List[Dict[str, Any]]) -> List[str]:
@@ -214,18 +210,12 @@ def result_fits(query: str, results: List[Dict[str, Any]]) -> List[str]:
 
     A full fit holds a fair part of the question's words, and "none" not a single
     one. A question of small words cannot be judged, so everything fits it.
-    Where words are written without spaces, pairs of characters are compared in
-    place of words.
     """
-    words = stems(" ".join(search_words(query)))
-    unspaced = {word for word in words if _NO_SPACES.search(word)}
-    pairs = {pair for word in unspaced for pair in _pairs(word)}
-    spaced = words - unspaced
-    needed = fair_share(spaced | pairs)
+    words = set(_stems(" ".join(search_words(query))))
+    needed = fair_share(words)
     fits = []
     for result in results:
-        text = _result_text(result)
-        shared = len(spaced & stems(text)) + sum(1 for pair in pairs if pair in text.lower())
+        shared = len(count_words(words, _stems(_result_text(result))))
         fits.append("full" if shared >= needed else "partial" if shared else "none")
     return fits
 

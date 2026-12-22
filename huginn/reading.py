@@ -9,13 +9,13 @@ from __future__ import annotations
 import hashlib
 import math
 import re
-from collections import Counter
 from dataclasses import dataclass, replace
 from typing import Any
 
 from .errors import HuginnValueError
 from .link_text import LinkText
 from .page_structure import Part, Row, Structure, read_structure, without_addresses
+from .words import count_words, split_words
 
 # The start of a line that opens or closes a code block, or is a heading.
 _MARKED_LINE = re.compile(r"^ {0,3}(`{3,}|~{3,}|#{1,6}(?=[ \t]))(.*)", re.MULTILINE)
@@ -207,12 +207,12 @@ def _stem(word: str) -> str:
 
 
 def _words(text: str) -> list[str]:
-    return [_stem(word) for word in _WORD.findall(text.lower())]
+    return [_stem(word) for word in split_words(text)]
 
 
 def content_words(text: str) -> set[str]:
     """The words of a question that say what it is about."""
-    return {_stem(word) for word in _WORD.findall(text.lower()) if word not in _STOP_WORDS}
+    return {_stem(word) for word in split_words(text) if word not in _STOP_WORDS}
 
 
 def _asked_words(query: str) -> set[str]:
@@ -246,7 +246,7 @@ def _scores(passages: list[_Passage], markdown: str, query: str) -> list[float]:
     for passage in passages:
         # A heading says what its passage is about, so its words count for each part.
         words = _words(f"{passage.heading} {_whole_words(markdown, passage)}")
-        counts.append(Counter(word for word in words if word in terms))
+        counts.append(count_words(terms, words))
         sizes.append(len(words))
     average = sum(sizes) / len(sizes)
     weights = {}
@@ -364,7 +364,7 @@ def _select(
     page = without_addresses(markdown)
     headings = _headings(page)
     # The name of the site often follows the title, and each notice of the site has it.
-    subject = _WORD.findall(f"{_TITLE_BREAK.split(title)[0]} {query}".lower())
+    subject = split_words(f"{_TITLE_BREAK.split(title)[0]} {query}")
     structure = read_structure(page, headings, {word for word in subject if word not in _STOP_WORDS})
     if linkless:  # A menu is known by its links, so the parts are found before those go.
         page = without_addresses(linkless.text)
@@ -403,7 +403,7 @@ def _fill(
     matching = [
         passage
         for passage in found
-        if wanted.intersection(_words(f"{passage.heading} {page[passage.start : passage.end]}"))
+        if count_words(wanted, _words(f"{passage.heading} {page[passage.start : passage.end]}"))
     ]
     waiting = [passage for passage in matching if not selection.add(passage)]
     keep = max(0, int(selection.room - selection.max_chars * _OTHER_ROWS_SHARE))
