@@ -65,7 +65,9 @@ class Shop:
             self.visits += 1
             if self.fail_now("before"):
                 return {"ok": False, "error": "NavigationFailed: net::ERR_CONNECTION_RESET"}
-        elif name == "click":
+        elif name == "status":
+            result = {"features": ["press_key"]}
+        elif name in ("click", "press_key"):
             if self.fail_now("no element"):
                 return {"ok": False, "error": "ElementNotFound"}
             self.orders += 1
@@ -135,9 +137,11 @@ def _is_told_not_to_repeat(answer):
 
 @pytest.mark.parametrize("mode", ["auto", "starsearch"])
 @pytest.mark.parametrize("moment", ["during", "after"])
-async def test_starsearch_that_fails_from_the_click_on_is_the_only_try(ask, shop, mode, moment):
+@pytest.mark.parametrize("act", [{"type": "click"}, {"type": "press", "key": "Enter"}], ids=["click", "press"])
+async def test_starsearch_that_fails_from_the_click_on_is_the_only_try(ask, shop, mode, moment, act):
     shop.fails = moment
-    answer = await ask("/v1/scrape", url=shop.url, actions=ORDER, render_mode=mode)
+    actions = [ORDER[0], {**act, "selector": "#order"}, ORDER[2]]
+    answer = await ask("/v1/scrape", url=shop.url, actions=actions, render_mode=mode)
     assert (answer["success"], shop.orders, shop.visits) == (False, 1, 1)
     _is_told_not_to_repeat(answer)
 

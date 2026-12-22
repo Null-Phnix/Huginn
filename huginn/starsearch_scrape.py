@@ -133,14 +133,13 @@ _WATCH_KEY_SCRIPT = """(() => {
   const seen = window[Symbol.for('press')] = {};
   for (const type of ['keydown', 'keypress']) window.addEventListener(type, (event) => { seen.key = event; }, {capture: true, once: true});
   window.addEventListener('submit', (event) => { seen.form = event; }, {capture: true, once: true});
-  window.addEventListener('beforeunload', () => { seen.leaving = true; }, {capture: true, once: true});
 })()"""
 # After it: what came of the key. Enter in a field of a form sends the form, unless the page
-# answers the key itself or the form cannot be sent. No answer when the page is already gone.
+# answers the key itself or the form cannot be sent. Chromium holds this back while another
+# page is on its way, and then there is no answer.
 _KEY_OUTCOME_SCRIPT = """(() => {
   const seen = window[Symbol.for('press')];
   if (!seen) return null;
-  if (seen.leaving) return 'leaving';
   if (seen.form) return seen.form.defaultPrevented ? 'answered' : 'sent';
   const sends = seen.key && seen.key.key === 'Enter' && !seen.key.defaultPrevented
     && seen.key.target.matches('input:not([type=button], [type=reset])') && seen.key.target.form;
@@ -915,20 +914,25 @@ def _is_mostly_links(tag: Tag) -> bool:
     return len(links) > 1 and sum(map(len, links)) >= 0.8 * text
 
 
+def _is_only_controls(tag: Tag) -> bool:
+    """True for a box to use and not to read, such as a cart or a sign-in."""
+    return bool(tag.find(["form", "button"])) and not tag.find(["p", "pre"])
+
+
 def _remove_page_frame(root: Tag, *, is_main_part: bool) -> None:
     """Remove the headers and side boxes that belong to the site and not to the text.
 
     In the main part of a page a <header> holds the title and the author, and an
-    <aside> a warning or a note, so only menus go there. On a page that does not
+    <aside> a warning or a note, so only menus and controls go there. On a page that does not
     mark its main part, nothing tells those from the site's own, so all go.
     """
     for aside in root.find_all("aside"):
-        if not is_main_part or _is_mostly_links(aside):
+        if not is_main_part or _is_mostly_links(aside) or _is_only_controls(aside):
             aside.decompose()
     for header in root.find_all("header"):
         belongs_to_text = header.find(_HEADINGS) or header.find_parent("article")
-        is_menu = header.find("nav") or _is_mostly_links(header)
-        if not is_main_part or (is_menu and not belongs_to_text):
+        is_frame = header.find("nav") or _is_mostly_links(header) or _is_only_controls(header)
+        if not is_main_part or (is_frame and not belongs_to_text):
             header.decompose()
 
 

@@ -33,6 +33,9 @@ PAGES = {
     ),
     "script stops the event": BUTTON.format("").replace("<form", "<form onsubmit='event.stopPropagation()'"),
     "script sends it by itself": BUTTON.format("").replace("<form", "<form onsubmit='event.preventDefault(); this.submit()'"),
+    "script stops the event and the answer opens elsewhere": BUTTON.format("").replace(
+        "<form", "<form target=_blank onsubmit='event.stopPropagation()'"
+    ),
     "script goes on": "<input name=q onkeydown=\"location.href = '/found?by=script'\">",
     "field with a name of the form's own": "<form action='/found'><input name=q value=fish><input type=hidden name=elements></form>",
     "no form": "<input name=q>",
@@ -55,7 +58,7 @@ async def site():
         return web.Response(text=f"<title>Ask</title><main><p>Start</p>{html}</main>", content_type="text/html")
 
     async def found(request):
-        await asyncio.sleep(0.3)  # An answer that takes a moment.
+        await asyncio.sleep(1)  # An answer that takes a moment.
         return web.Response(text=f"<title>Found</title><main><p>Found {request.query_string}</p></main>", content_type="text/html")
 
     ended = asyncio.Event()
@@ -175,6 +178,7 @@ async def test_enter_does_what_it_does_for_a_visitor(scrape, site, page, text, f
         ("empty field", "Enter", "did not send the form"),
         ("no form", "Enter", "did nothing with the key"),
         ("no form", "Tab", "did nothing with the key"),
+        ("script stops the event and the answer opens elsewhere", "Enter", "no new page had opened"),
     ],
 )
 async def test_key_that_did_nothing_is_said(scrape, site, page, key, warning):
