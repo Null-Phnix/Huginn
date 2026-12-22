@@ -207,7 +207,7 @@ class TestRoute:
         assert answer["sources"][0]["passages"][0]["heading"] == "Cats"
         assert ask.asked["search"].scrape_results is False
         first = ask.asked["pages"][0]
-        assert (first.query, first.max_chars) == ("do cats purr", 900)
+        assert (first.query, first.max_chars, first.link_text_only) == ("do cats purr", 900, True)
 
     async def test_given_pages_are_read_and_nothing_is_searched(self, ask):
         answer = await ask(urls=["https://z.example/z"], max_sources=5)

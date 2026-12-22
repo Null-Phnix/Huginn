@@ -39,7 +39,8 @@ def create_evidence_router(config: HuginnConfig, verify_api_key) -> APIRouter:
 
         With *urls*, each of those pages is read and nothing is searched or
         replaced, so ``max_sources`` applies to a search only.
-        No model is used, so the text is always quoted from the page.
+        No model is used, so the text is always quoted from the page, without the
+        addresses of its links and images.
         """
         broken: list[SkippedSource] = []  # Results of the search that nobody can open.
         if req.urls is not None:
@@ -102,6 +103,7 @@ def create_evidence_router(config: HuginnConfig, verify_api_key) -> APIRouter:
                 url=url,
                 query=req.query,
                 max_chars=req.chars_per_source,
+                link_text_only=True,
                 timeout=req.timeout_per_page,
                 max_retries=0,
             )

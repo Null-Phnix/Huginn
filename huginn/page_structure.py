@@ -8,17 +8,19 @@ character offset into the markdown.
 from __future__ import annotations
 
 import re
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from enum import Enum
 from functools import cached_property
 
-# The address and the title of a link or an image, without the brackets around them.
-_TARGET = re.compile(
-    r"(?<=\]\()(?=[a-zA-Z][\w+.-]*:|[/.#?])"
-    r"(?:[^()\s]|\([^()\s]*\))*"
+# The address and the title of a link or an image, as they stand between "](" and ")".
+# Pages hold addresses with spaces and with brackets in brackets, and those stay in the markdown.
+TARGET = (
+    r"(?=[a-zA-Z][\w+.-]*:|[/.#?])"
+    r"(?:[^()\s]| (?![ \"])|\((?:[^()\s]|\([^()\s]*\))*\))*"
     r"(?:\s+\"(?:[^\"\\]|\\.)*\")?(?=\))"
 )
+_TARGET = re.compile(r"(?<=\]\()" + TARGET)
 _AUTOLINK = re.compile(r"(?<=<)(?:https?://|mailto:)[^<>\s]*(?=>)")
 # Stands for each character of an address. It is no letter and no space, so it makes
 # no word, and a text is not cut there while there is a better place.
@@ -26,6 +28,8 @@ _BLANK = "\0"
 _LINK = re.compile(r"\]\(\0")
 _LINK_TEXT = re.compile(r"\[((?:[^\[\]]|\[[^\[\]]*\])*)\]\(\0")
 _IMAGE_FIRST = re.compile(r"\s*\[?!\[")  # A caption, or a notice with its icon.
+# Not the marks of an image without a text, of a link around it, or of empty bold text.
+_CELL_TEXT = re.compile(r"[^\s!\[\]()*_\0]")
 _WORD = re.compile(r"\w+")
 _SENTENCE_END = re.compile(r"[.!?][)\"'*_\u201d\u2019]*(?:\s|\[|\Z)|[\u3002\uff01\uff1f]")
 
@@ -73,7 +77,12 @@ class Part(Enum):
 class Row:
     start: int
     end: int
-    cells: int  # How many hold text. A row with one is a caption or a heading.
+    cells: int  # How many hold text.
+
+    @property
+    def tells(self) -> bool:
+        """False for a caption, a heading inside the table, and a name without a value."""
+        return self.cells > 1
 
 
 @dataclass(frozen=True)
@@ -81,6 +90,14 @@ class Structure:
     parts: list[tuple[int, int, Part]]  # The whole page, in order.
     intro: tuple[int, int] | None
     info_rows: list[Row]
+
+    def moved(self, place: Callable[[int], int]) -> Structure:
+        """The same parts on another form of the page, where *place* gives each offset."""
+        return Structure(
+            [(place(start), place(end), part) for start, end, part in self.parts],
+            (place(self.intro[0]), place(self.intro[1])) if self.intro else None,
+            [Row(place(row.start), place(row.end), row.cells) for row in self.info_rows],
+        )
 
 
 def without_addresses(markdown: str) -> str:
@@ -324,7 +341,7 @@ def _rows(block: _Block) -> list[Row]:
         if rows and (is_ruler or not line.strip()):
             rows[-1] = Row(rows[-1].start, place, rows[-1].cells)
         else:
-            rows.append(Row(begin, place, sum(bool(cell.strip()) for cell in line.split("|"))))
+            rows.append(Row(begin, place, sum(bool(_CELL_TEXT.search(cell)) for cell in line.split("|"))))
     return rows
 
 

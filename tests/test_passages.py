@@ -4,10 +4,11 @@ import time
 
 import pytest
 
+from huginn.link_text import link_text
 from huginn.models import ScrapeData, ScrapeRequest
 from huginn.page_structure import without_addresses
 from huginn.reading import read_relevant
-from huginn.routers.scrape import _read_as_asked
+from huginn.routers.scrape import PageChangedError, _read_as_asked
 
 SIZES = [500, 1_000, 2_500, 8_000, 20_000]
 TITLE = "Mount Alba - Wiki"
@@ -23,10 +24,13 @@ def page(*parts):
     return "\n\n".join(parts)
 
 
-def read(markdown, query, size=2_500, title=TITLE):
+def read(markdown, query, size=2_500, title=TITLE, links=True):
     """The text and its ranges, after a check that each range is the exact place of its text."""
-    text, info = read_relevant(markdown, query, size, title)
+    linkless = None if links else link_text(markdown)
+    text, info = read_relevant(markdown, query, size, title, linkless)
+    markdown = markdown if links else linkless.text
     assert len(text) <= size
+    assert info["total_chars"] == len(markdown)
     joined, last = "", None
     for place in info["passages"]:
         assert last is None or place["start_char"] >= last
@@ -40,10 +44,11 @@ def read(markdown, query, size=2_500, title=TITLE):
 class TestWhatStandsFirst:
     @pytest.mark.parametrize("size", SIZES)
     def test_introduction_and_info_table_go_in_at_every_size(self, size):
-        text, _ = read(page("\n".join(ROWS), INTRO, BODY), "Is the path steep?", size)
+        name = "## Name\n\nThe name comes from a word for dawn."
+        text, _ = read(page("\n".join(ROWS), INTRO, BODY, name), "What has the name to do with dawn?", size)
         assert "highest peak" in text
         assert "| Height | 4,321 m |" in text
-        assert "steep" in text
+        assert "a word for dawn" in text
 
     def test_text_before_the_first_section_is_under_the_page_title(self):
         _, info = read(page("\n".join(ROWS), INTRO, BODY), "Is the path steep?")
@@ -116,10 +121,40 @@ class TestInfoTable:
         text, _ = read(page("\n".join(rows), INTRO, BODY, rivers), "What is the discharge?", 1_000)
         assert "| Discharge | 77 cubic metres |" in text
 
-    def test_row_with_a_value_goes_in_before_a_caption(self):
-        captions = [f"| A view of the peak from the side number {n} | |" for n in range(20)]
-        text, _ = read(page("\n".join([*ROWS[:2], *captions, *ROWS[2:]]), INTRO, BODY), "steep path", 500)
+    @pytest.mark.parametrize("links", [True, False])
+    @pytest.mark.parametrize(
+        "row",
+        [
+            "| A view of the steep path | |",
+            "| Signature of the path | ![](https://x.example/signature.svg) |",
+            "| Seal of the path | [![](https://x.example/seal.png)](https://x.example/seal) |",
+            "| **Path** | ** ** |",
+        ],
+    )
+    def test_row_without_a_value_never_goes_in(self, row, links):
+        markdown = page("\n".join([*ROWS[:3], row, *ROWS[3:]]), INTRO)
+        text, _ = read(markdown, "Is the path steep? What is its height?", 20_000, links=links)
+        assert "| Height | 4,321 m |" in text and "| Range | Northern Hills |" in text
+        assert "path" not in text.lower()
+        assert "| Mount Alba |" not in text
+
+    @pytest.mark.parametrize("size", SIZES)
+    def test_row_the_question_does_not_name_pushes_out_no_passage(self, size):
+        rows = [*ROWS[:2], *(f"| Fact {n} | value {n} |" for n in range(200))]
+        text, _ = read(page("\n".join(rows), INTRO, BODY), "Is the path steep?", size)
+        without_table, _ = read(page(INTRO, BODY), "Is the path steep?", size)
+        assert text.count("steep") >= without_table.count("steep")
+
+    def test_other_rows_go_in_before_a_passage_that_only_repeats_the_title(self):
+        story = "\n\n".join(f"## Story {n}\n\n" + "People tell a story about Mount Alba. " * 8 for n in range(60))
+        text, _ = read(page("\n".join(ROWS), INTRO, story), "How tall is Mount Alba?")
         assert "| Height | 4,321 m |" in text
+
+    def test_other_rows_leave_room_for_the_passages(self):
+        rows = [*ROWS[:2], *(f"| Fact {n} | value {n} |" for n in range(200))]
+        story = "\n\n".join(f"## Story {n}\n\n" + "People tell a story about Mount Alba. " * 8 for n in range(60))
+        text, _ = read(page("\n".join(rows), INTRO, story), "How tall is Mount Alba?")
+        assert 300 < sum(len(line) + 1 for line in text.splitlines() if line.startswith("| Fact")) <= 500
 
     def test_row_longer_than_the_size_is_passed_over(self):
         giant = "| Map | " + "a place, " * 400 + "|"
@@ -127,12 +162,30 @@ class TestInfoTable:
         assert "| Height | 4,321 m |" in text
         assert "a place" not in text
 
+    def test_long_row_that_fits_best_does_not_hide_the_passages(self):
+        giant = "| Glacier | " + "the glacier and more, " * 400 + "|"
+        markdown = page("\n".join([*ROWS[:2], giant, *ROWS[2:]]), INTRO, BODY)
+        assert len(read(markdown, "glacier stones", 8_000)[0]) > 7_000
+
+    def test_row_is_not_cut_for_the_room_that_is_left(self):
+        row = "| Ice | " + "a glacier, " * 60 + "|"
+        markdown = page("\n".join([*ROWS[:2], row, *ROWS[2:]]), INTRO, "## Glacier\n\n" + "Glacier by glacier. " * 15)
+        text, _ = read(markdown, "glacier", 1_000)
+        assert "Glacier by glacier" in text
+        assert "a glacier," not in text
+
+    def test_page_that_fits_goes_in_whole(self):
+        rows = [ROWS[2], "| --- | --- |", *(f"| Fact {n} | value {n} |" for n in range(90))]
+        markdown = page("\n".join(rows), INTRO, "## Path\n\nThe path is steep.")
+        assert read(markdown, "Is the path steep?", len(markdown))[0] == markdown
+
     def test_other_tables_are_cut_between_rows(self):
-        years = [f"| {n} | rain {n} | snow {n}, {'a little ' * (n % 5) * 8}|" for n in range(1900, 2020)]
+        years = [f"| {n} | rain {n} | snow {n}, {'a little ' * (n % 2) * 33}|" for n in range(1900, 2020)]
         table = "\n".join(["| Year | Rain | Snow |", "| --- | --- | --- |", *years])
-        text, _ = read(page(INTRO, BODY, "## Weather", table), "rain and snow in 1950", 1_500)
-        for line in text.split("[...]")[-1].strip().split("\n"):
-            assert not line.startswith("|") or line.endswith("|")
+        text, _ = read(page(INTRO, BODY, "## Weather", table), "rain and snow in 1955", 1_500)
+        lines = [line for line in text.splitlines() if "rain" in line or "snow" in line or "little" in line]
+        assert len(lines) > 3
+        assert all(line.startswith("|") and line.endswith("|") for line in lines)
 
 
 def sources(count=40, link="https://alba.example/height-of-mount-alba"):
@@ -235,9 +288,68 @@ class TestScore:
         assert "six bells" in text
 
     def test_room_that_is_left_gets_a_piece_of_the_next_passage(self):
-        section = "The zebra eats grass in the morning. " * 12
+        section = "The zebra eats grass in the morning. " * 18
         text, _ = read(page(INTRO, BODY, "## A", section, "## B", section), "zebra", 1_000)
         assert len(text) > 900
+
+
+class TestLinkTextOnly:
+    LINKED = " ".join(f'The [climb {n}](https://x.example/{"c" * 90}/{n} "Climb {n}") is steep.' for n in range(400))
+    MENU = "\n".join(f"- [Steep path {n}](https://x.example/{n})" for n in range(12))
+
+    def test_size_counts_text_and_no_addresses(self):
+        text, _ = read(page(INTRO, "## Climbs", self.LINKED), "steep climb", links=False)
+        assert "x.example" not in text and "](" not in text
+        assert text.count("is steep") > 3 * read(page(INTRO, "## Climbs", self.LINKED), "steep climb")[0].count("is steep")
+
+    def test_links_stay_when_nobody_asks_for_text_only(self):
+        assert "](https://x.example/" in read(page(INTRO, "## Climbs", self.LINKED), "steep climb")[0]
+
+    def test_menus_and_sources_are_still_known_by_their_links(self):
+        markdown = page(self.MENU, INTRO, BODY, "## Sources of this text", sources(), "## More", self.MENU)
+        text, _ = read(markdown, "steep path height", 20_000, links=False)
+        assert "red stones" in text
+        assert "Steep path 3" not in text and "The height of Mount Alba" not in text
+
+    def test_rows_and_introduction_are_found_at_their_new_places(self):
+        linked = [row.replace("| Height", "| [Height](https://x.example/height)") for row in ROWS]
+        markdown = page(self.MENU, "\n".join(linked), INTRO.replace("island", "[island](/island)"), BODY)
+        text, _ = read(markdown, "What is the height?", 500, links=False)
+        assert "| Height | 4,321 m |\n" in text
+        assert "**Mount Alba** is the highest peak of the island. It rises" in text
+
+    def test_caller_can_read_on_from_a_passage(self):
+        """/v1/evidence gives the passages, and /v1/scrape the text around them."""
+        data = ScrapeData(markdown=page(self.MENU, INTRO, "## Climbs", self.LINKED), metadata={"title": TITLE})
+        found = _read_as_asked(ScrapeRequest(url="https://x.example", query="climb 300", link_text_only=True), data)
+        reading = found.metadata["reading"]
+        last = reading["passages"][-1]
+        more = _read_as_asked(
+            ScrapeRequest(
+                url="https://x.example",
+                start_char=last["start_char"],
+                page_version=reading["page_version"],
+                max_chars=5_000,
+                link_text_only=True,
+            ),
+            data,
+        )
+        assert more.markdown.startswith(found.markdown[-(last["end_char"] - last["start_char"]) :])
+
+    def test_offsets_of_the_page_with_links_are_refused(self):
+        data = ScrapeData(markdown=self.LINKED)
+        whole = _read_as_asked(ScrapeRequest(url="https://x.example", max_chars=500), data)
+        request = ScrapeRequest(
+            url="https://x.example", page_version=whole.metadata["reading"]["page_version"], link_text_only=True
+        )
+        with pytest.raises(PageChangedError):
+            _read_as_asked(request, data)
+
+
+def test_heading_that_is_a_link_is_given_as_it_stands():
+    markdown = "# A\n\nx\n\n## [Zebra](https://x.example/z)\n\nThe zebra eats."
+    headings = [read(markdown, "zebra", links=links)[1]["passages"][-1]["heading"] for links in (True, False)]
+    assert headings == ["[Zebra](https://x.example/z)", "Zebra"]
 
 
 @pytest.mark.parametrize(

@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from ..config import HuginnConfig
 from ..errors import text_of
+from ..link_text import link_text
 from ..models import ErrorCode, OutputFormat, ScrapeData, ScrapeRequest, ScrapeResponse
 from ..proxy import ProxyUnavailable
 from ..reading import page_version, read_part, read_relevant
@@ -36,7 +37,7 @@ def _cache_context(req: ScrapeRequest, egress_identity: Optional[dict] = None) -
     payload.pop("url", None)
     payload.pop("formats", None)
     # Parts are cut from the cached page, so every part shares one entry.
-    for field in ("max_chars", "start_char", "page_version", "query"):
+    for field in ("max_chars", "start_char", "page_version", "query", "link_text_only"):
         payload.pop(field, None)
     payload["_egress"] = egress_identity or {"mode": "direct"}
     payload["_egress_contract"] = EGRESS_CACHE_CONTRACT
@@ -51,7 +52,9 @@ def _read_as_asked(req: ScrapeRequest, data: ScrapeData) -> ScrapeData:
     """Cut the markdown to the part or the passages the caller asked for."""
     if not req.reads_a_part:
         return data
-    page = data.markdown or ""
+    markdown = data.markdown or ""
+    linkless = link_text(markdown) if req.link_text_only else None
+    page = linkless.text if linkless else markdown
     version = page_version(page)
     if req.page_version is not None and req.page_version != version:
         raise PageChangedError(
@@ -61,10 +64,11 @@ def _read_as_asked(req: ScrapeRequest, data: ScrapeData) -> ScrapeData:
     if req.query:
         title = (data.metadata or {}).get("title")
         text, info = read_relevant(
-            page,
+            markdown,
             req.query,
             req.max_chars or DEFAULT_QUERY_CHARS,
             title if isinstance(title, str) else "",
+            linkless,
         )
     else:
         text, info = read_part(page, req.start_char, req.max_chars or len(page))

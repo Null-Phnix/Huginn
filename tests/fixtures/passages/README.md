@@ -2,9 +2,10 @@
 
 Real pages as Huginn's markdown, cut down on 2026-12-22: long sections, long reference lists and
 one map row of 15,000 characters are shorter or gone. `questions.tsv` holds questions with the
-answer as a pattern, and whether the passages held it before the change of that day (commit
-`a814876`) and after it, at 2,500 and 8,000 characters. The pattern is matched on the text without
-link addresses. `tests/test_passage_pages.py` reads both.
+answer as a pattern, and whether the passages held it at 2,500, 5,000 and 8,000 characters:
+`before` the change of that day (commit `a814876`), and after it for `/v1/scrape` with a query
+(`scrape`) and for `/v1/evidence` (`evidence`, link text only). The pattern is matched on the text
+without link addresses. `tests/test_passage_pages.py` reads both.
 
 Relative links in the pages from outside Wikipedia point at a wrong host. Nothing reads them.
 

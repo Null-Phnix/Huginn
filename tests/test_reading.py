@@ -214,7 +214,7 @@ class TestRequest:
 
     def test_every_part_uses_one_cache_entry(self):
         whole = ScrapeRequest(url="https://x.example")
-        for option in ({"max_chars": 500}, {"start_char": 9}, {"query": "cat"}, {"page_version": "v"}):
+        for option in ({"max_chars": 500}, {"start_char": 9}, {"query": "cat"}, {"page_version": "v"}, {"link_text_only": True}):
             assert _cache_context(ScrapeRequest(url="https://x.example", **option)) == _cache_context(whole)
 
     @pytest.mark.parametrize("option", [
@@ -230,7 +230,7 @@ class TestRequest:
         data = ScrapeData(html="<p>x</p>", metadata={"url": "u"})
         assert _read_as_asked(ScrapeRequest(url="https://x.example", formats=["html"], max_chars=500), data) is data
 
-    @pytest.mark.parametrize("option", [{"start_char": 9}, {"query": "cat"}, {"page_version": "v"}])
+    @pytest.mark.parametrize("option", [{"start_char": 9}, {"query": "cat"}, {"page_version": "v"}, {"link_text_only": True}])
     def test_reading_options_need_markdown(self, option):
         with pytest.raises(ValidationError, match="need the markdown format"):
             ScrapeRequest(url="https://x.example", formats=["html"], **option)
@@ -412,4 +412,4 @@ def test_small_budget_does_not_cut_the_whole_page(monkeypatch):
     assert text.strip() == "needle"
     place = info["passages"][0]
     assert page[place["start_char"] : place["end_char"]] == text
-    assert max(scored) < len(page) / 400
+    assert max(scored) < len(page) / 300

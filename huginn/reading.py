@@ -14,6 +14,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from .errors import HuginnValueError
+from .link_text import LinkText
 from .page_structure import Part, Row, Structure, read_structure, without_addresses
 
 # The start of a line that opens or closes a code block, or is a heading.
@@ -33,16 +34,17 @@ _BREAKS = (
     _WORD_END,  # A cut inside a word would hide it from a question.
 )
 _OUTLINE_MAX = 60
-_PASSAGE_CHARS = 500  # A paragraph or two, so that some fit next to the introduction.
+_PASSAGE_CHARS = 350  # A few sentences, so that several fit next to the introduction.
 _CUT_SMALLER = 8  # How many passages are cut again for the room that is left.
 _WORTH_FILLING = 200  # A piece shorter than that rarely says something.
 _TITLE_BREAK = re.compile(r"\s+[-\u2013\u2014|\u00b7]\s+")
 _GAP = "\n\n[...]\n\n"
-# The part of the size that the introduction and the info table may fill together.
-# Short facts stand there, but a detail stands further down. The larger part is for
-# the best passages, so a long introduction takes nothing from them. What the first
-# two leave over goes to the passages too. At the default of 2,500 three fit whole.
-_LEAD_SHARE = 0.4
+# The part of the size that the introduction may fill. The larger part is for the best
+# passages and rows of the info table, so a long introduction takes nothing from them.
+# What it leaves over is theirs too. At the default of 2,500 four passages fit whole.
+_INTRO_SHARE = 0.4
+# For the rows that no word of the question names. A long table would take all that is left.
+_OTHER_ROWS_SHARE = 0.2
 # A page without headings would be one long introduction.
 _INTRO_CHARS = 4_000
 # A question with one of these asks for the lists that are left out otherwise. The
@@ -70,7 +72,11 @@ class _Passage:
     heading: str
     section: int  # Where its section starts. Two sections can share a heading.
     part: Part = Part.BODY
-    in_table: bool = False  # In the info table, whose rows are never cut.
+    is_row: bool = False  # A row of the info table, which is never cut.
+
+    @property
+    def size(self) -> int:
+        return self.end - self.start
 
 
 def page_version(markdown: str) -> str:
@@ -146,15 +152,13 @@ def _passages(page: str, headings: list[tuple[int, int, str]], structure: Struct
     """The page cut at each heading and at the borders of its parts. Some can be long."""
     sections = {0: "", **{offset: text for offset, _, text in headings}}
     parts = {start: part for start, _, part in structure.parts}
-    table = {structure.info_rows[0].start: True, structure.info_rows[-1].end: False} if structure.info_rows else {}
-    bounds = sorted({*sections, *parts, *table, len(page)})
+    bounds = sorted({*sections, *parts, len(page)})
     passages = []
-    section, part, in_table = 0, Part.BODY, False
+    section, part = 0, Part.BODY
     for start, end in zip(bounds, bounds[1:]):
         section = start if start in sections else section
         part = parts.get(start, part)
-        in_table = table.get(start, in_table)
-        passages.append(_Passage(start, end, sections[section], section, part, in_table))
+        passages.append(_Passage(start, end, sections[section], section, part))
     return passages
 
 
@@ -174,32 +178,26 @@ def _without(passages: list[_Passage], taken: list[_Passage]) -> list[_Passage]:
 
 
 def _cut(page: str, passage: _Passage, size: int) -> list[_Passage]:
-    """The passage in pieces of at most *size*, without the blank ones.
-
-    A row of the info table is never cut, so a piece of that table can be longer.
-    """
+    """The passage in pieces of at most *size*, without the blank ones. A row stays whole."""
+    if passage.is_row:
+        return [passage]
     pieces = []
     start = passage.start
     while start < passage.end:
         end = min(_part_end(page, start, size), passage.end)
         if end < passage.end:
-            end = _row_edge(page, start, end, passage)
+            end = _row_edge(page, start, end)
         if page[start:end].strip("\0 \t\r\n"):
             pieces.append(replace(passage, start=start, end=end))
         start = end
     return pieces
 
 
-def _row_edge(page: str, start: int, end: int, passage: _Passage) -> int:
+def _row_edge(page: str, start: int, end: int) -> int:
     """The start of the table row that a cut at *end* would split, or *end*."""
     line = page.rfind("\n", start, end) + 1
-    if line == end or not page[line or start : end].lstrip(" \t").startswith("|"):
-        return end
-    if line > start:
-        return line
-    if passage.in_table:
-        return min(page.find("\n", end) + 1 or len(page), passage.end)
-    return end
+    is_row = page[line or start : end].lstrip(" \t").startswith("|")
+    return line if is_row and line > start else end
 
 
 def _stem(word: str) -> str:
@@ -269,22 +267,29 @@ class _Selection:
     """Passages whose text, with a gap mark between pieces, fits *max_chars*."""
 
     def __init__(self, max_chars: int) -> None:
-        self.passages: list[_Passage] = []
+        self.max_chars = max_chars
+        self.passages: set[_Passage] = set()
         self.room = max_chars + len(_GAP)  # The first piece needs no gap before it.
         self._starts: set[int] = set()
         self._ends: set[int] = set()
 
     def add(self, passage: _Passage, keep: int = 0) -> bool:
-        """Take the passage when it leaves at least *keep* characters of room."""
+        """Take the passage when it leaves at least *keep* characters of room. True when it is in."""
+        if passage in self.passages:
+            return True
         joins = (passage.start in self._ends) + (passage.end in self._starts)
-        cost = passage.end - passage.start + len(_GAP) * (1 - joins)
+        cost = passage.size + len(_GAP) * (1 - joins)
         if cost > self.room - keep:
             return False
         self.room -= cost
         self._starts.add(passage.start)
         self._ends.add(passage.end)
-        self.passages.append(passage)
+        self.passages.add(passage)
         return True
+
+
+def _place(passage: _Passage) -> int:
+    return passage.start
 
 
 def _best_first(passages: list[_Passage], scores: list[float]) -> list[_Passage]:
@@ -301,37 +306,22 @@ def _first_sentences(page: str, start: int, end: int, size: int) -> int | None:
     return max(ends, default=None)
 
 
-def _add_lead(selection: _Selection, page: str, passages: list[_Passage], structure: Structure, wanted: set[str]) -> None:
-    """Take the start of the introduction, and the rows of the info table, up to their share."""
-    keep = int((selection.room - len(_GAP)) * (1 - _LEAD_SHARE))
+def _add_intro(selection: _Selection, page: str, passages: list[_Passage], intro: tuple[int, int]) -> None:
+    """Take the start of the introduction, up to its share."""
+    keep = int((selection.room - len(_GAP)) * (1 - _INTRO_SHARE))
     share = selection.room - keep - len(_GAP)
-    if structure.intro:
-        start, end = structure.intro
-        # The table needs its half of the share only when it has rows that fit.
-        small = sum(row.end - row.start for row in structure.info_rows if row.end - row.start <= share // 2)
-        until = (
-            _first_sentences(page, start, end, min(_INTRO_CHARS, share - min(small, share // 2)))
-            or _first_sentences(page, start, end, share)
-            or _part_end(page, start, share)
-        )
-        selection.add(replace(_owner(passages, start), start=start, end=until), keep)
-    if structure.info_rows:
-        owner = _owner(passages, structure.info_rows[0].start)
-        for row in _rows_that_tell(page, structure.info_rows, wanted):
-            selection.add(replace(owner, start=row.start, end=row.end), keep)
+    start, end = intro
+    until = _first_sentences(page, start, end, min(_INTRO_CHARS, share)) or _part_end(page, start, share)
+    selection.add(replace(_owner(passages, start), start=start, end=until), keep)
 
 
 def _owner(passages: list[_Passage], place: int) -> _Passage:
     return next(passage for passage in passages if passage.start <= place < passage.end)
 
 
-def _rows_that_tell(page: str, rows: list[Row], wanted: set[str]) -> list[Row]:
-    """The rows with a word of the question first, then those with a value, from the top."""
-
-    def order(row: Row) -> tuple[int, bool]:
-        return -len(wanted.intersection(_words(page[row.start : row.end]))), row.cells < 2
-
-    return sorted(rows, key=order)
+def _table_rows(passages: list[_Passage], rows: list[Row]) -> list[_Passage]:
+    owner = _owner(passages, rows[0].start) if rows else None
+    return [replace(owner, start=row.start, end=row.end, is_row=True) for row in rows]
 
 
 def _asks_for_sources(query: str) -> bool:
@@ -362,57 +352,100 @@ def _cut_smaller(page: str, passages: list[_Passage], selection: _Selection, que
     return _that_fit(page, pieces, query)
 
 
-def _select(markdown: str, query: str, max_chars: int, title: str) -> list[_Passage]:
-    """The passages to hand over, in page order. None when no word of the question is found."""
+def _select(
+    markdown: str, query: str, max_chars: int, title: str, linkless: LinkText | None = None
+) -> list[_Passage]:
+    """The passages to hand over, in page order. None when no word of the question is found.
+
+    With *linkless*, they are places in its text.
+    """
     page = without_addresses(markdown)
     headings = _headings(page)
     # The name of the site often follows the title, and each notice of the site has it.
     subject = _WORD.findall(f"{_TITLE_BREAK.split(title)[0]} {query}".lower())
     structure = read_structure(page, headings, {word for word in subject if word not in _STOP_WORDS})
+    if linkless:  # A menu is known by its links, so the parts are found before those go.
+        page = without_addresses(linkless.text)
+        headings = _headings(page)
+        structure = structure.moved(linkless.place)
     parts = _passages(page, headings, structure)
+    table = _table_rows(parts, structure.info_rows)
+    rows = [passage for passage, row in zip(table, structure.info_rows) if row.tells]
     selection = _Selection(max_chars)
-    _add_lead(selection, page, parts, structure, _asked_words(query) - content_words(title))
-    lead = sorted(selection.passages, key=lambda passage: passage.start)
-    rest = _without(parts, lead)
+    if structure.intro:
+        _add_intro(selection, page, parts, structure.intro)
+    intro = set(selection.passages)
+    rest = _without(parts, sorted(intro.union(table), key=_place))
     pieces = [piece for passage in rest for piece in _cut(page, passage, _PASSAGE_CHARS)]
-    found = _candidates(page, lead + pieces, query)
+    found = _candidates(page, sorted(intro.union(rows, pieces), key=_place), query)
     if not found:
         return []
-    taken = set(lead)
-    found = [passage for passage in found if passage not in taken]
-    if found and found[0].end - found[0].start > selection.room - len(_GAP):
+    # What the title says holds for each passage, so its words tell no passage from another.
+    wanted = _asked_words(query) - content_words(title)
+    _fill(selection, page, [passage for passage in found if passage not in intro], rows, wanted, query)
+    return sorted(selection.passages, key=_place)
+
+
+def _fill(
+    selection: _Selection, page: str, found: list[_Passage], rows: list[_Passage], wanted: set[str], query: str
+) -> None:
+    """Take the passages found, best first, and the rows that no word of the question names.
+
+    Such a row can hold the answer: "Elevation" to "How tall is it?". It goes in after the
+    passages with a wanted word, so it pushes none of them out.
+    """
+    room = selection.room - len(_GAP)
+    found = [passage for passage in found if not passage.is_row or passage.size <= room]
+    if found and found[0].size > room:
         found = _cut_smaller(page, found, selection, query)
-    waiting = [passage for passage in found if not selection.add(passage)]
+    matching = [
+        passage
+        for passage in found
+        if wanted.intersection(_words(f"{passage.heading} {page[passage.start : passage.end]}"))
+    ]
+    waiting = [passage for passage in matching if not selection.add(passage)]
+    keep = max(0, int(selection.room - selection.max_chars * _OTHER_ROWS_SHARE))
+    for row in rows:
+        selection.add(row, keep)
+    tried = set(matching)
+    waiting += [passage for passage in found if passage not in tried and not selection.add(passage)]
     if waiting and selection.room >= _WORTH_FILLING:
         for passage in _cut_smaller(page, waiting, selection, query):
             selection.add(passage)
-    return sorted(selection.passages, key=lambda passage: passage.start)
+    for row in rows:
+        selection.add(row)
 
 
-def read_relevant(markdown: str, query: str, max_chars: int, title: str = "") -> tuple[str, dict[str, Any]]:
+def read_relevant(
+    markdown: str, query: str, max_chars: int, title: str = "", linkless: LinkText | None = None
+) -> tuple[str, dict[str, Any]]:
     """The introduction, the info table and the passages that fit *query* best, in page order.
 
     They fit in *max_chars* together. Words are matched, not meaning. When no word
     matches, the text is empty and the outline is given, so the caller can pick a
     part or ask in other words. Each range in ``passages`` is the exact place of its
     text on the page. *title* is the heading of the text before the first section.
+    With *linkless*, made from the same markdown, its text is handed over instead,
+    and the size and the ranges count that text.
     """
     if max_chars < 1:
         raise HuginnValueError("max_chars must be at least 1")
+    page = linkless.text if linkless else markdown
+    names = {offset: name for offset, _, name in _headings(page)}
     pieces: list[str] = []
     ranges: list[dict[str, Any]] = []
     last = None
-    for passage in _select(markdown, query, max_chars, title):
+    for passage in _select(markdown, query, max_chars, title, linkless):
         if last and passage.start != last.end:
             pieces.append(_GAP)
-        pieces.append(markdown[passage.start : passage.end])
+        pieces.append(page[passage.start : passage.end])
         if last and passage.start == last.end and passage.section == last.section:
             ranges[-1]["end_char"] = passage.end
         else:
-            heading = passage.heading or title.strip()[:_HEADING_CHARS]
+            heading = names.get(passage.section) or title.strip()[:_HEADING_CHARS]
             ranges.append({"start_char": passage.start, "end_char": passage.end, "heading": heading})
         last = passage
-    info: dict[str, Any] = {"total_chars": len(markdown), "query": query, "passages": ranges}
+    info: dict[str, Any] = {"total_chars": len(page), "query": query, "passages": ranges}
     if not ranges:
-        info["outline"] = outline(markdown)
+        info["outline"] = outline(page)
     return "".join(pieces), info

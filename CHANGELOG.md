@@ -5,7 +5,7 @@
 ### Added
 - **Evidence**: `POST /v1/evidence` searches, reads the best pages, and returns only the passages that fit a question, each with its address. `urls` reads up to 20 given pages instead. It uses no model. When the web search fails or does not fit, it searches Wikipedia, PubMed and Stack Exchange, and `searched` says so.
 - **PDFs**: `/v1/scrape` reads a PDF as text, with a heading for each page.
-- **Long pages in parts**: `max_chars` and `start_char` on `/v1/scrape` return one part, with an outline and the start of the next part. `page_version` makes a changed page the error `page_changed`. `query` returns only the passages that fit a question.
+- **Long pages in parts**: `max_chars` and `start_char` on `/v1/scrape` return one part, with an outline and the start of the next part. `page_version` makes a changed page the error `page_changed`. `query` returns only the passages that fit a question. `link_text_only` leaves the addresses of links and images out.
 - **Official sources**: when Stack Exchange, PubMed or PMC refuses the browser, the Markdown comes from the site's own free API, and `metadata.official_source` names it. This is not done for a request with a proxy, cookies, headers, actions, element selectors or change tracking.
 - **Search filters**: `country`, `language` and `tbs` (a time range) now have an effect. `metadata.applied_filters` and `metadata.ignored_filters` say which ones the results keep to, and why not.
 - **Files from a browser session**: open one with `allow_downloads: true`, then use `GET /v1/browser/sessions/{id}/downloads` and `/downloads/file?download_id=`. This needs an API key and a StarSearch that has the download commands.
@@ -13,12 +13,14 @@
 
 ### Changed
 - **Passages for a question** (`/v1/evidence`, and `query` of `/v1/scrape`):
-  - The introduction and the info table of a page go in first, up to 40% of the size. The best passages get the rest. A page where no word of the question is found still gives no text.
+  - The introduction of a page goes in first, up to 40% of the size. The best passages and the rows of the info table that hold a word of the question get the rest. A page where no word of the question is found still gives no text.
+  - The other rows of the info table get up to 20% of the size, after the passages that hold a word of the question that is not in the page title. What is still free goes to them too. A row without a value is never handed over.
   - Lists of sources, "see also" lists and menus are left out, unless the question asks for sources or nothing else on the page fits. They are found by their shape, so this works in other languages too.
   - Link addresses and link titles no longer count when passages are compared.
-  - Passages are at most 500 characters, down from 900, and room that is left gets a piece of the next one.
+  - Passages are at most 350 characters, down from 900, and room that is left gets a piece of the next one.
   - Text before the first section has the page title as its heading, where it was empty.
   - Rows of the info table are never cut.
+- `/v1/evidence` hands over the text of a link without its address and title, and an image as its alt text or not at all. `chars_per_source`, the ranges in `passages` and `page_version` count that text. To read on from a passage, send its `start_char` and the `page_version` to `/v1/scrape` with `link_text_only: true`. Code and addresses written as `<https://...>` stay. `/v1/scrape` with a `query` keeps its links.
 - Search results have to share words with the question. An engine whose results do not is marked down and the next one is asked. When none fit, the best ones come back with `low_relevance: true`.
 - A bot check is the error `captcha_detected`, whatever its HTTP status, and the message names the service. Huginn does not try to pass it.
 - A page with no text is the error `empty_content`. It was a success with nothing in it.

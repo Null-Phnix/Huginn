@@ -287,6 +287,14 @@ class ScrapeRequest(BaseModel):
             "Not with start_char."
         ),
     )
+    link_text_only: bool = Field(
+        False,
+        description=(
+            "Leave the address and the title of each link and image out of the markdown. The text of a link "
+            "and the alt text of an image stay, and so do code and addresses written as <https://...>. "
+            "max_chars, start_char and page_version then count that text. /v1/evidence reads pages this way."
+        ),
+    )
 
     @property
     def reads_a_part(self) -> bool:
@@ -294,7 +302,7 @@ class ScrapeRequest(BaseModel):
 
     @property
     def _asks_for_a_part(self) -> bool:
-        return self.query is not None or self.page_version is not None or self.start_char > 0
+        return self.query is not None or self.page_version is not None or self.start_char > 0 or self.link_text_only
 
     @model_validator(mode="after")
     def _one_way_to_read(self) -> "ScrapeRequest":
@@ -302,7 +310,7 @@ class ScrapeRequest(BaseModel):
             raise ValueError("Use start_char or query, not both")
         # max_chars alone is only a limit, and clients send it with every request.
         if self._asks_for_a_part and OutputFormat.MARKDOWN not in self.formats:
-            raise ValueError("start_char, page_version and query need the markdown format")
+            raise ValueError("start_char, page_version, query and link_text_only need the markdown format")
         return self
 
 
@@ -805,7 +813,9 @@ class EvidenceRequest(BaseModel):
     max_sources: int = Field(
         5, ge=1, le=10, strict=True, description="How many readable pages to return from a search. Does not limit urls."
     )
-    chars_per_source: int = Field(2_500, ge=500, le=20_000)
+    chars_per_source: int = Field(
+        2_500, ge=500, le=20_000, description="The size of the text of one page. Link addresses are left out, so they take no room."
+    )
     timeout_per_page: int = Field(20_000, ge=1_000, le=120_000, description="Milliseconds.")
     engine: Literal["auto", "bing", "brave", "duckduckgo"] = "auto"
 
@@ -815,10 +825,19 @@ class EvidenceSource(BaseModel):
 
     url: str
     title: str = ""
-    text: str = Field(description='Quoted passages in page order, with "[...]" where text was left out.')
+    text: str = Field(
+        description=(
+            'Quoted passages in page order, with "[...]" where text was left out. A link is given as its text, '
+            "and an image as its alt text, without the address and the title."
+        )
+    )
     passages: List[Dict[str, Any]] = Field(default_factory=list)
     page_version: Optional[str] = Field(
-        None, description="Send it with a start_char from passages, to read on from the same text."
+        None,
+        description=(
+            "Send it to /v1/scrape with a start_char from passages and link_text_only: true, "
+            "to read on from the same text."
+        ),
     )
     cached: bool = False
 

@@ -912,7 +912,7 @@
           "Research"
         ],
         "summary": "Evidence",
-        "description": "Search, read the best pages, and return what stands first and the passages that fit.\n\nWith *urls*, each of those pages is read and nothing is searched or\nreplaced, so ``max_sources`` applies to a search only.\nNo model is used, so the text is always quoted from the page.",
+        "description": "Search, read the best pages, and return what stands first and the passages that fit.\n\nWith *urls*, each of those pages is read and nothing is searched or\nreplaced, so ``max_sources`` applies to a search only.\nNo model is used, so the text is always quoted from the page, without the\naddresses of its links and images.",
         "operationId": "evidence_v1_evidence_post",
         "parameters": [
           {
@@ -5394,6 +5394,7 @@
             "maximum": 20000.0,
             "minimum": 500.0,
             "title": "Chars Per Source",
+            "description": "The size of the text of one page. Link addresses are left out, so they take no room.",
             "default": 2500
           },
           "timeout_per_page": {
@@ -5508,7 +5509,7 @@
           "text": {
             "type": "string",
             "title": "Text",
-            "description": "Quoted passages in page order, with \"[...]\" where text was left out."
+            "description": "Quoted passages in page order, with \"[...]\" where text was left out. A link is given as its text, and an image as its alt text, without the address and the title."
           },
           "passages": {
             "items": {
@@ -5528,7 +5529,7 @@
               }
             ],
             "title": "Page Version",
-            "description": "Send it with a start_char from passages, to read on from the same text."
+            "description": "Send it to /v1/scrape with a start_char from passages and link_text_only: true, to read on from the same text."
           },
           "cached": {
             "type": "boolean",
@@ -7064,6 +7065,12 @@
             ],
             "title": "Query",
             "description": "Return the introduction, the info table and the passages whose words fit this question. Uses max_chars, or 8000. When no word fits, the text is empty. Not with start_char."
+          },
+          "link_text_only": {
+            "type": "boolean",
+            "title": "Link Text Only",
+            "description": "Leave the address and the title of each link and image out of the markdown. The text of a link and the alt text of an image stay, and so do code and addresses written as <https://...>. max_chars, start_char and page_version then count that text. /v1/evidence reads pages this way.",
+            "default": false
           }
         },
         "type": "object",
