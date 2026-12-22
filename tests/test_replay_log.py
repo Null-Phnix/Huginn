@@ -464,8 +464,10 @@ async def test_old_entries_are_all_as_they_were_when_a_start_ends_among_them(tem
     """The next start does the whole work, and writes the file anew."""
     log = ReplayLog(temp_db)
     await log.init()
-    await forget_old_secrets(log._db)
-    await log.close()
+    try:
+        await forget_old_secrets(log._db)
+    finally:
+        await log.close()
     with sqlite3.connect(temp_db) as old:
         old.executemany(
             "INSERT INTO scrape_replay_log (id, url, created_at) VALUES (?, 'https://site.example/?key=hush', '9999')", [(str(n),) for n in range(150)]
@@ -490,6 +492,8 @@ async def test_old_entries_are_all_as_they_were_when_a_start_ends_among_them(tem
             await log.init()
     assert rows() == (100, 0)
     await log.init()
-    await forget_old_secrets(log._db)
-    await log.close()
+    try:
+        await forget_old_secrets(log._db)
+    finally:
+        await log.close()
     assert rows() == (150, 1) and b"hush" not in Path(temp_db).read_bytes()

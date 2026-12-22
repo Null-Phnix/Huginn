@@ -227,8 +227,10 @@ async def test_request_that_cannot_be_read_is_not_kept(config, site, request_jso
         db.execute("UPDATE jobs SET result_json = replace(result_json, 'TOKEN-IN-TEXT', 'PAGE-TOKEN')")
     store = JobStore(config.db_path)
     await store.init()
-    before = await store.list_jobs()
-    await store.close()
+    try:
+        before = await store.list_jobs()
+    finally:
+        await store.close()
     async with running(config) as client:  # noqa: F811
         answers = [(await client.get(path)).text for path in ("/v1/jobs", f"/v1/batch/scrape/{broken}", f"/v1/batch/scrape/{whole}")]
     assert "could not be read" in answers[0] and "could hold secrets" in answers[1] and "Bread ***" in answers[2]
