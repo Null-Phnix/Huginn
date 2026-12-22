@@ -18,13 +18,17 @@ import json
 import logging
 import os
 import re
+import time
 import urllib.parse
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, Dict, List, Optional
 
 import markdownify
 from bs4 import BeautifulSoup
 
+from . import browser_places
+from .browser_places import BrowserBusyError, is_browser_full, when_free
 from .config import read_secret_file
 from .documents import PDF_CONTENT_TYPE
 from .errors import HuginnRuntimeError, HuginnValueError, StarSearchError
@@ -538,6 +542,7 @@ async def _fetch_page(
         sid = r.get("sid")
         if not sid:
             raise HuginnRuntimeError("StarSearch new_session returned no session id")
+        browser_places.session_opened()
         egress = validate_egress_descriptor(
             (r.get("result") or {}).get("egress"),
             proxy_configured=bool(proxy),
@@ -812,16 +817,18 @@ async def scrape(
 ) -> Optional[ScrapeData]:
     """Scrape via StarSearch. Returns ScrapeData, or None if unavailable/blocked.
 
-    Retries transient failures (CapacityExceeded under crawl load, a crashed
-    session, a dropped connection) with backoff. A page that holds nothing of
-    what was asked for (e.g. an SSRF-blocked or genuinely blank page, or a PDF in
-    the viewer) is treated as permanent: no retry, raises StarSearchEmptyPageError
-    saying where the browser ended up.
+    Retries transient failures (a crashed session, a dropped connection) with
+    backoff. While the browser is full it waits up to *timeout* for a session,
+    whatever *retries* says, and then raises BrowserBusyError. A page that holds
+    nothing of what was asked for (e.g. an SSRF-blocked or genuinely blank page,
+    or a PDF in the viewer) is treated as permanent: no retry, raises
+    StarSearchEmptyPageError saying where the browser ended up.
     """
     addr = tcp_addr()
     if not addr:
         return None
     formats = formats or [OutputFormat.MARKDOWN]
+    session_until = time.monotonic() + timeout
     for attempt in range(retries):
         navigation: dict[str, Any] = {}
         try:
@@ -829,7 +836,8 @@ async def scrape(
                 _action_type(action) == "screenshot"
                 for action in actions or []
             )
-            html, screenshot_data, egress = await _fetch_page(
+            visit = partial(
+                _fetch_page,
                 addr,
                 url,
                 timeout=timeout,
@@ -843,6 +851,8 @@ async def scrape(
                 allow_private_network=allow_private_network,
                 navigation=navigation,
             )
+            async with browser_places.PAGE_PLACES.page(session_until):
+                html, screenshot_data, egress = await when_free(visit, session_until)
             empty = StarSearchEmptyPageError(url, navigation.get("final_url"), navigation.get("status"))
             has_picture = OutputFormat.SCREENSHOT in formats and screenshot_data
             if navigation.get("is_pdf") or not (html or has_picture):
@@ -869,6 +879,8 @@ async def scrape(
             if (navigation.get("blank") or no_text) and not _supplies_any(result, formats):
                 raise empty
             return result
+        except BrowserBusyError:
+            raise  # The time to wait for a session is used up.
         except StarSearchEmptyPageError as blank:
             if navigation.get("refused") and blank.status != 429:
                 raise StarSearchEmptyPageError(url, navigation.get("refused_at"), 429) from blank
@@ -1137,7 +1149,8 @@ async def search_web(
         except Exception as exc:
             if navigation.get("refused") or navigation.get("status") == 429:
                 raise too_many from exc
-            if navigation.get("asked") or attempt == retries - 1:
+            # The caller waits for a free browser. It knows how long.
+            if navigation.get("asked") or is_browser_full(exc) or attempt == retries - 1:
                 raise
             await asyncio.sleep(0.4 * (attempt + 1))
     raise HuginnRuntimeError(f"{engine} was not asked")

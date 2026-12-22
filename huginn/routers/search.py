@@ -5,6 +5,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
+from ..browser_places import BrowserBusyError
 from ..config import HuginnConfig
 from ..errors import text_of
 from ..models import (
@@ -69,11 +70,11 @@ async def _do_search(req: SearchRequest) -> SearchResponse:
         if results:
             return SearchResponse(success=True, data=results, metadata=searcher.last_metadata)
         return _nothing_found(searcher.last_metadata)
-    except SearchBusyError as busy:
+    except (SearchBusyError, BrowserBusyError) as busy:
         return SearchResponse(
             success=False,
             error=own_words(busy),
-            error_code="search_busy",
+            error_code="search_busy" if isinstance(busy, SearchBusyError) else "browser_busy",
             retry_after_seconds=busy.retry_after,
             metadata=searcher.last_metadata,
         )

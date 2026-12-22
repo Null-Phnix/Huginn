@@ -18,6 +18,7 @@ from bs4 import BeautifulSoup
 
 from . import official
 from .browser import BrowserManager, parse_wait_for
+from .browser_places import is_browser_full
 from .circuit_breaker import CircuitBreaker, CircuitOpenError, extract_domain, get_circuit_breaker
 from .documents import (
     PDF_CONTENT_TYPE,
@@ -309,7 +310,7 @@ def _host_answered(error: Exception) -> bool:
 
 def _host_not_asked(error: Exception) -> bool:
     """True when the request was refused here, before anything was sent."""
-    return isinstance(error, (UnsupportedStarSearchOptionError, UnsupportedRenderModeError))
+    return is_browser_full(error) or isinstance(error, (UnsupportedStarSearchOptionError, UnsupportedRenderModeError))
 
 
 # What the document reader can make. A PDF has no HTML, and the browser draws
@@ -529,9 +530,9 @@ class Scraper:
                     "circuit_open": True,
                 }
             )
-        except (UnsupportedStarSearchOptionError, UnsupportedRenderModeError):
-            raise  # The host was not asked, so it is not slowed down either.
         except Exception as exc:
+            if _host_not_asked(exc):
+                raise  # So it is not slowed down either.
             if other := _led_to(url, exc):
                 await (cb.record_success if _host_answered(exc) else cb.record_failure)(other)
                 raise  # This host redirected, as it should.

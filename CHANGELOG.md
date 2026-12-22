@@ -12,6 +12,10 @@
 - An engine is asked once in each turn. A failed page was asked for three times within two seconds before.
 - `/v1/research` waits for the same queue before it reads Bing.
 
+### Fixed
+- **A full browser is no fault of a site or an engine.** When every StarSearch session is taken, a page read or a search waits and tries again within its own time, also with `max_retries: 0`. It pauses no engine, opens no circuit and slows down no site. If the browser stays full the answer is `browser_busy` with `retry_after_seconds`.
+- Evidence requests together open no more pages at once than StarSearch has free sessions for. The limit was 4 for each request. When a page got no session in time and none gave evidence, the answer is `browser_busy` and not `no_evidence`.
+
 ## [1.2.0] - 2026-05-06
 
 ### Added

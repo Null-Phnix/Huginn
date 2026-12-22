@@ -48,6 +48,7 @@ class ErrorCode(str, Enum):
     UPSTREAM_ERROR = "upstream_error"            # 502
     CIRCUIT_OPEN = "circuit_open"                 # 503
     SERVICE_UNAVAILABLE = "service_unavailable"   # 503
+    BROWSER_BUSY = "browser_busy"                 # Huginn's own browser is full, no site was asked
     INTERNAL_ERROR = "internal_error"            # 500
 
     # Scraping-specific errors
@@ -668,7 +669,8 @@ class SearchResponse(BaseModel):
     data: List[SearchResultItem] = Field(default_factory=list)
     error: Optional[str] = None
     error_code: Optional[str] = Field(
-        None, description="search_busy means that other searches are ahead in the queue: see retry_after_seconds."
+        None, description="search_busy means that other searches are ahead in the queue, and browser_busy "
+        "that Huginn's own browser is full: see retry_after_seconds."
     )
     retry_after_seconds: Optional[int] = Field(None, description="When to try again, if that is known.")
     metadata: Optional[SearchMetadata] = None

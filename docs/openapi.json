@@ -5339,6 +5339,7 @@
           "upstream_error",
           "circuit_open",
           "service_unavailable",
+          "browser_busy",
           "internal_error",
           "navigation_failed",
           "captcha_detected",
@@ -7609,7 +7610,7 @@
               }
             ],
             "title": "Error Code",
-            "description": "search_busy means that other searches are ahead in the queue: see retry_after_seconds."
+            "description": "search_busy means that other searches are ahead in the queue, and browser_busy that Huginn's own browser is full: see retry_after_seconds."
           },
           "retry_after_seconds": {
             "anyOf": [

@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from . import search_queue
 from .browser import BrowserManager
+from .browser_places import BrowserBusyError, when_free
 from .config import SearchConfig
 from .errors import HuginnRuntimeError, HuginnValueError, text_of
 from .models import (
@@ -252,6 +253,16 @@ class _PausedError(_FailedAttemptError, EngineNotAskedError):
         super().__init__(error, status="circuit_open")
 
 
+class _NoBrowserError(_FailedAttemptError, EngineNotAskedError):
+    """Huginn's own browser is full. That says nothing about the engine."""
+
+    def __init__(self, full: BrowserBusyError):
+        error = SearchEngineError(
+            code="browser_busy", message=own_words(full), retry_after_seconds=full.retry_after
+        )
+        super().__init__(error, status="busy")
+
+
 @dataclass(frozen=True)
 class _Found:
     engine: str
@@ -324,8 +335,6 @@ class Searcher:
             code = "timeout"
         elif isinstance(exc, (ConnectionError, OSError)) or "connection" in lowered:
             code = "connection_error"
-        elif "capacityexceeded" in lowered or "capacity" in lowered:
-            code = "service_unavailable"
         elif "http 429" in lowered:
             code = "rate_limited"
         elif "captcha" in lowered or "challenge" in lowered:
@@ -363,7 +372,8 @@ class Searcher:
             scrape_results: Whether to scrape result URLs (disable for fast search-only)
 
         Raises SearchBusyError when nothing was found and an engine had no turn
-        for this search in time. An empty list means that the engines failed.
+        for this search in time, and BrowserBusyError when the browser had no
+        room for it. An empty list means that the engines failed.
         """
         if scrape_formats is None:
             scrape_formats = [OutputFormat.MARKDOWN]
@@ -381,8 +391,11 @@ class Searcher:
         found = await self._ask_engines(request)
         self.last_metadata = self._describe(request, found)
         if found is None:
-            if busy := [a.error.retry_after_seconds for a in request.attempts if a.status == "busy"]:
-                raise SearchBusyError(min(busy))
+            busy = [attempt.error for attempt in request.attempts if attempt.status == "busy"]
+            if any(error.code == "browser_busy" for error in busy):
+                raise BrowserBusyError()
+            if busy:
+                raise SearchBusyError(min(error.retry_after_seconds for error in busy))
             logger.error("All eligible StarSearch-rendered search engines failed")
             return []
         logger.info("Using StarSearch->%s for query with %d results", found.engine, len(found.results[:limit]))
@@ -428,6 +441,8 @@ class Searcher:
         for name in self._order(request):
             found = await self._ask_in_turn(request, name)
             if found is None:
+                if request.attempts[-1].error.code == "browser_busy":
+                    break  # Another engine needs the same browser.
                 continue
             if found.fits:
                 return found
@@ -482,11 +497,16 @@ class Searcher:
             raise _PausedError(engine, paused)
         started = time.monotonic()
         try:
-            results = await starsearch_scrape.search_web(
-                engine, request.query, request.limit, proxy=self.proxy, params=request.filters[engine].params
+            results = await when_free(
+                lambda: starsearch_scrape.search_web(
+                    engine, request.query, request.limit, proxy=self.proxy, params=request.filters[engine].params
+                ),
+                request.wait_until,
             )
             # In here, so that a malformed result is a failure of this engine alone.
             fits = fitting_share(request.query, results) >= _FITTING_SHARE
+        except BrowserBusyError as full:
+            raise _NoBrowserError(full) from full
         except Exception as exc:
             self._report_proxy_failure(exc)
             logger.warning("StarSearch->%s search failed: %s", engine, text_of(exc))

@@ -3,6 +3,7 @@
 from fastapi import APIRouter, Depends, Request
 
 from .. import official
+from ..browser_places import BrowserBusyError, shared_places
 from ..config import HuginnConfig
 from ..evidence import Candidate, gather, spread_over_sites
 from ..models import (
@@ -116,15 +117,20 @@ def create_evidence_router(config: HuginnConfig, verify_api_key) -> APIRouter:
             )
             return await _do_scrape(request, page, config)
 
-        sources, skipped = await gather(candidates, fetch, wanted, distinct=req.urls is None)
+        with shared_places() as reader:
+            sources, skipped = await gather(candidates, fetch, wanted, distinct=req.urls is None)
         skipped = broken + skipped
         if not sources:
+            error, code = "None of the pages gave evidence for this question", "no_evidence"
+            if reader.refused:
+                error, code = "Huginn's own browser was full, so not every page was read. Try again soon", "browser_busy"
             return EvidenceResponse(
                 success=False,
                 query=req.query,
                 skipped=skipped,
-                error="None of the pages gave evidence for this question",
-                error_code="no_evidence",
+                error=error,
+                error_code=code,
+                retry_after_seconds=BrowserBusyError.retry_after if reader.refused else None,
                 searched=searched,
                 search_cached=search_cached,
             )

@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from huginn import search_queue
+from huginn import browser_places, search_queue
 from huginn.config import SearchConfig
 from huginn.state import limiter
 
@@ -95,3 +95,9 @@ def own_search_queue(monkeypatch):
     """No pause between searches, and no answer left over from another test."""
     monkeypatch.setenv("HUGINN_SEARCH_GAP_SECONDS", "0")
     monkeypatch.setattr(search_queue, "SEARCH_QUEUE", search_queue.SearchQueue(SearchConfig(gap_seconds=0)))
+
+
+@pytest.fixture(autouse=True)
+def own_page_places(monkeypatch):
+    """A lock of its own, because each test runs in another event loop."""
+    monkeypatch.setattr(browser_places, "PAGE_PLACES", browser_places.PagePlaces())
