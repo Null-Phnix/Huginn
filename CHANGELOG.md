@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Added
+- Browser sessions have the command `press`, with `key` and an optional `selector`. It presses a real key, so Enter sends a form. An older StarSearch cannot, and the error `starsearch_press_unsupported` says so.
 - **Evidence**: `POST /v1/evidence` searches, reads the best pages, and returns only the passages that fit a question, each with its address. `urls` reads up to 20 given pages instead. It uses no model. When the web search fails or does not fit, it searches Wikipedia, PubMed and Stack Exchange. `searched` says so, and `warnings` says which sources were searched and when web search can be tried again.
 - **PDFs**: `/v1/scrape` reads a PDF as text, with a heading for each page.
 - **Long pages in parts**: `max_chars` and `start_char` on `/v1/scrape` return one part, with an outline and the start of the next part. `page_version` makes a changed page the error `page_changed`. `query` returns only the passages that fit a question. `link_text_only` leaves the addresses of links and images out.
@@ -83,6 +84,7 @@
 - **Bing gets the words that carry the question.** It could answer a whole question with pages about one word of it: "How many bones does an adult human have?" gave dictionary pages for "many". Names, numbers, quoted words and operators stay as they are. A short query, and one that is not clearly English, goes unchanged.
 
 ### Fixed
+- When `huginn serve` cannot start it says why in one line and ends with code 3. It stayed up without answering, so Docker did not start it again.
 - `benchmarks/bench.py` saves its result. It crashed just before that. The README has new measured numbers: the old ones said less memory than the program printed.
 - Two requests at the same time could swap their `skip_tls_verification`, and one page could get the status of another. Each now keeps its own.
 - A failed `click`, `type`, `scroll`, `evaluate`, `go_back` or `go_forward` in a browser session is no longer marked `retryable`, because it may have been done. A text that was typed only in part has the code `type_incomplete` and says how much was typed.

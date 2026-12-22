@@ -46,7 +46,9 @@ To reach it from other machines or through a reverse proxy, set a key and then
 choose the address with `--host`. With a key any host name works. Without one,
 `huginn serve` does not start on such an address. If you start the app with
 `uvicorn huginn.api:app` instead, that check of the address does not run, so set
-a key there too.
+a key there too. Set one as well when a proxy on this machine changes the `Host`
+header to `127.0.0.1`: Huginn then takes every visitor of the proxy for a local
+program.
 
 ## 4. Try it
 

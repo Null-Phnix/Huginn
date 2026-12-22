@@ -206,6 +206,7 @@ def _session_is_gone(exc: Exception) -> bool:
 _ACTING_COMMANDS = frozenset({
     BrowserCommand.CLICK,
     BrowserCommand.TYPE,
+    BrowserCommand.PRESS,
     BrowserCommand.SCROLL,
     BrowserCommand.EVALUATE,
     BrowserCommand.GO_BACK,
@@ -218,7 +219,16 @@ _ALWAYS_REFUSED = frozenset({"CapabilityDenied", "InjectionDetected"})
 _TYPED_AT_MOST = re.compile(r"StarSearch type failed: TypeIncomplete: (at most \d+ of \d+ characters)\b")
 
 
-def _command_error(command: BrowserCommand, exc: Exception) -> HTTPException:
+async def _typed_nothing(exc: Exception) -> bool:
+    """Whether a failed ``type`` left the field as it was.
+
+    An older daemon says TypeFailed also when a part was typed. The one that
+    tells the two apart came with ``press_key``.
+    """
+    return daemon_category(exc) == "TypeFailed" and "press_key" in ((await daemon_status()).get("features") or [])
+
+
+def _command_error(command: BrowserCommand, exc: Exception, *, not_done: bool = False) -> HTTPException:
     """The answer for a failed command. Retryable only when a second try cannot do a thing twice."""
     category = daemon_category(exc)
     code, message, retryable = "browser_command_failed", _safe_daemon_error(exc), False
@@ -231,7 +241,10 @@ def _command_error(command: BrowserCommand, exc: Exception) -> HTTPException:
             f"Only a part of the text was typed{f', {typed.group(1)}' if typed else ''}. "
             "Read or clear the field before you type again."
         )
-    elif command not in _ACTING_COMMANDS or category == "ElementNotFound":
+    elif command == BrowserCommand.PRESS and is_unknown_command(exc):
+        code = "starsearch_press_unsupported"
+        message = "This StarSearch daemon cannot press a key. Nothing was pressed. Update StarSearch."
+    elif not_done or command not in _ACTING_COMMANDS or category == "ElementNotFound":
         retryable = category not in _ALWAYS_REFUSED
     elif category not in _ALWAYS_REFUSED:
         message += ". It may have been done all the same. Look at the page before you do it again."
@@ -639,6 +652,10 @@ def _command_payload(session_id: str, req: BrowserSessionCommandRequest) -> dict
             text=_require(req.text, "text", req.command),
             human=req.human,
         )
+    elif req.command == BrowserCommand.PRESS:
+        payload.update(cmd="press_key", key=_require(req.key, "key", req.command))
+        if req.selector is not None:
+            payload["selector"] = _require(req.selector, "selector", req.command)
     elif req.command == BrowserCommand.SCROLL:
         payload.update(direction=req.direction, amount=req.amount)
     elif req.command == BrowserCommand.WAIT_FOR:
@@ -1030,7 +1047,7 @@ def create_browser_sessions_router(config: HuginnConfig, verify_api_key) -> APIR
                             "retryable": False,
                         },
                     ) from exc
-                raise _command_error(req.command, exc) from exc
+                raise _command_error(req.command, exc, not_done=await _typed_nothing(exc)) from exc
             _touch(metadata)
             lease = metadata.get("proxy_lease")
             if lease and _proves_proxy_egress(req):

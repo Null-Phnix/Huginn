@@ -22,7 +22,7 @@ import time
 import urllib.parse
 from dataclasses import dataclass
 from functools import partial
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, get_args
 
 import markdownify
 import soupsieve
@@ -39,7 +39,7 @@ from .errors import (
     StarSearchError,
     daemon_error,
 )
-from .models import OutputFormat, ScrapeData
+from .models import NamedKey, OutputFormat, ScrapeData
 from .page_content import (
     absolute_links,
     bot_wall,
@@ -333,7 +333,7 @@ def _handshake(client_version: str) -> dict:
 
 
 # The keys that the daemon's press_key knows.
-_REAL_KEYS = frozenset({"Enter", "Tab", "Escape", "Backspace", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"})
+_REAL_KEYS = frozenset(get_args(NamedKey))
 
 
 def _action_type(action: dict) -> str:

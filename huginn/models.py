@@ -1025,10 +1025,15 @@ class ResearchResponse(BaseModel):
 
 # ─── Browser Sessions ────────────────────────────────────────────────────────
 
+# The keys that a browser session can press, by their names in a page's keyboard events.
+NamedKey = Literal["Enter", "Tab", "Escape", "Backspace", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]
+
+
 class BrowserCommand(str, Enum):
     NAVIGATE = "navigate"
     CLICK = "click"
     TYPE = "type"
+    PRESS = "press"
     SCROLL = "scroll"
     HOVER = "hover"
     WAIT_FOR = "wait_for"
@@ -1082,7 +1087,7 @@ class BrowserSessionCommandRequest(RequestModel):
     selector: Optional[str] = Field(None, max_length=4096)
     text: Optional[str] = Field(None, max_length=200_000)
     script: Optional[str] = Field(None, max_length=200_000)
-    key: Optional[str] = Field(None, max_length=128)
+    key: Optional[NamedKey] = Field(None, description="The key for the command press.")
     direction: str = Field("down", pattern="^(up|down|left|right)$")
     amount: int = Field(300, ge=0, le=100_000)
     timeout_s: int = Field(30, ge=1, le=300)

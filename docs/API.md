@@ -30,7 +30,7 @@ those clients add. A Firecrawl option that Huginn does not have is refused too.
 | `/v1/batch/scrape/{id}` | GET/DELETE | Poll or cancel a batch job. One that is over keeps its result |
 | `/v1/browser/sessions` | POST/GET | Create or list authenticated browser sessions |
 | `/v1/browser/sessions/{id}` | GET/DELETE | Read or close one browser session |
-| `/v1/browser/sessions/{id}/commands` | POST | Execute a typed StarSearch command. A `navigate` that turns into a file download returns `result.download.began`: the downloads that began in the tab right after the visit, each with `id` and `suggested_filename`. It shows what began, not which download the visit started: a script on the page can add to it. `suggested_filename` is text from a page. In a session with downloads off it is a 403 `downloads_disabled`. When StarSearch could not read what began it is a 409 `ambiguous_download` |
+| `/v1/browser/sessions/{id}/commands` | POST | Execute a typed StarSearch command. `press` presses a real key, so Enter sends a form (see below). A `navigate` that turns into a file download returns `result.download.began`: the downloads that began in the tab right after the visit, each with `id` and `suggested_filename`. It shows what began, not which download the visit started: a script on the page can add to it. `suggested_filename` is text from a page. In a session with downloads off it is a 403 `downloads_disabled`. When StarSearch could not read what began it is a 409 `ambiguous_download` |
 | `/v1/browser/sessions/{id}/downloads` | GET | The session's downloads: `id`, `size` and `complete`. No file names: a name comes only with `began`. Needs a session opened with `allow_downloads: true` |
 | `/v1/browser/sessions/{id}/downloads/file?download_id=` | GET | One complete download as `application/octet-stream`, streamed from StarSearch in checked 8 MB pieces. The header names the file by its id. A download that is not complete yet is a 409 `download_incomplete` |
 | `/v1/browser/contexts` | GET | List authenticated host-local persistent contexts |
@@ -147,6 +147,15 @@ curl "http://127.0.0.1:7432/v1/browser/sessions/$SID/downloads" \
   -H "Authorization: Bearer $KEY"
 curl -o report.pdf "http://127.0.0.1:7432/v1/browser/sessions/$SID/downloads/file?download_id=$DOWNLOAD_ID" \
   -H "Authorization: Bearer $KEY"
+
+# Press a key in a field. "key" is Enter, Tab, Escape, Backspace, ArrowUp,
+# ArrowDown, ArrowLeft or ArrowRight. Without "selector" the key goes to the
+# element that has the focus. The answer does not wait for a page that follows.
+# An older StarSearch gives a 502 with the code starsearch_press_unsupported.
+curl -X POST "http://127.0.0.1:7432/v1/browser/sessions/$SID/commands" \
+  -H "Authorization: Bearer $KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"command":"press","key":"Enter","selector":"#q"}'
 
 # Preview retention/quota cleanup. Applying requires an explicit dry_run=false.
 curl -X POST http://127.0.0.1:7432/v1/browser/contexts/prune \

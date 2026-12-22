@@ -50,7 +50,7 @@ def daemon_category(error: Exception) -> str | None:
 
 
 def is_unknown_command(error: Exception) -> bool:
-    """True when the daemon did not know the command: it is older than downloads.
+    """True when the daemon did not know the command, because it is older than that.
 
     An older daemon fails to parse the command and answers
     ``ParseError: unknown variant `list_downloads```.
