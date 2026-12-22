@@ -36,7 +36,7 @@ from .scraper import Scraper
 from .search_filters import EngineFilters, SearchFilters, filters_for
 from .search_queue import EngineNotAskedError, Question, SearchBusyError, SearchQueue
 from .utils import build_egress_metadata, proxy_failure_likely, scrape_failure
-from .web_address import own_words
+from .web_address import own_words, shown
 
 logger = logging.getLogger(__name__)
 
@@ -531,7 +531,7 @@ class Searcher:
             raise _FailedAttemptError(error, latency_ms=_since(started)) from hidden
         except Exception as exc:
             self._report_proxy_failure(exc)
-            logger.warning("StarSearch->%s search failed: %s", engine, text_of(exc))
+            logger.warning("StarSearch->%s search failed: %s", engine, own_words(exc))
             raise self._failed(engine, started, self._classify_engine_error(exc)) from exc
         if not results:
             logger.warning("StarSearch->%s yielded no parseable web results", engine)
@@ -631,7 +631,7 @@ class Searcher:
                     return item
                 except Exception as e:
                     self._report_proxy_failure(e)
-                    logger.warning(f"Failed to scrape {result.get('link', '')}: {text_of(e)}")
+                    logger.warning("Failed to scrape %s: %s", shown(result.get("link")), own_words(e))
                     # Return just the search snippet
                     return SearchResultItem(
                         metadata={

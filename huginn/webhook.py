@@ -31,8 +31,8 @@ from urllib.parse import urlparse
 
 import aiohttp
 
-from .errors import text_of
 from .security import PinnedResolver, resolve_public_url_target
+from .web_address import own_words
 
 logger = logging.getLogger(__name__)
 
@@ -203,4 +203,4 @@ async def fire_webhook_for_job(
         await send_webhook_with_retry(webhook_url, payload, secret=secret)
     except Exception as e:
         # Never let webhook failures affect the calling code
-        logger.error(f"Unexpected error firing webhook: {text_of(e)}")
+        logger.error(f"Unexpected error firing webhook: {own_words(e)}")

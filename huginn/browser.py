@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 
 from .config import BrowserConfig
 from .errors import HuginnRuntimeError, StarSearchError, text_of
+from .web_address import own_words, shown
 
 logger = logging.getLogger(__name__)
 
@@ -480,7 +481,7 @@ class BrowserManager:
         try:
             response = await page.goto(url, wait_until=wait_until)
             if not response:
-                logger.warning(f"No response for {url}")
+                logger.warning(f"No response for {shown(url)}")
                 self.last_status_code, self.last_url = 0, url  # Another navigation may have set them.
                 return False
 
@@ -494,7 +495,7 @@ class BrowserManager:
             self.last_url = response.url  # Where redirects ended.
             return response.ok
         except Exception as e:
-            logger.error(f"Navigation failed for {url}: {text_of(e)}")
+            logger.error(f"Navigation failed for {shown(url)}: {own_words(e)}")
             self.last_status_code = 0
             return False
 
@@ -513,7 +514,7 @@ class BrowserManager:
             try:
                 await page.wait_for_selector(value, timeout=timeout_ms)
             except Exception as e:
-                logger.warning(f"Selector wait failed for '{value}': {text_of(e)}")
+                logger.warning(f"Selector wait failed for '{value}': {own_words(e)}")
         elif strategy == WaitStrategy.NETWORK_IDLE:
             try:
                 await page.wait_for_load_state("networkidle", timeout=timeout_ms)
@@ -943,7 +944,7 @@ class BrowserManager:
                         elif value:
                             await page.select_option(selector, value)
                         else:
-                            logger.warning(f"Select action requires values or value: {action}")
+                            logger.warning("Select action requires values or value")
                 elif action_type == "hover":
                     selector = action.get("selector", "")
                     if selector:
@@ -956,7 +957,7 @@ class BrowserManager:
                 else:
                     logger.warning(f"Unknown action type: {action_type}")
             except Exception as e:
-                logger.warning(f"Action failed: {action_type} - {text_of(e)}")
+                logger.warning(f"Action failed: {action_type} - {own_words(e)}")
 
     @property
     def backend(self) -> str:

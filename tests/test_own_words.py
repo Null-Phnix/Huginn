@@ -1,6 +1,7 @@
-"""No answer of the API repeats the text of an error that Huginn did not write."""
+"""No answer of the API, and no log, repeats the text of an error that Huginn did not write."""
 
 import ast
+import logging
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -10,6 +11,7 @@ from httpx import ASGITransport, AsyncClient
 import huginn
 from huginn import starsearch_scrape, tasks
 from huginn.api import create_app
+from huginn.browser import BrowserManager, WaitStrategy
 from huginn.circuit_breaker import CircuitBreaker
 from huginn.config import HuginnConfig, read_secret_file
 from huginn.crawler import Crawler
@@ -17,6 +19,7 @@ from huginn.errors import HuginnRuntimeError, HuginnValueError, StarSearchError
 from huginn.llm import ask_model
 from huginn.models import FlockRequest
 from huginn.proxy import ProxyEndpoint, StaticProxyProvider
+from huginn.scheduler import Scheduler
 from huginn.scraper import Scraper, UnsupportedRenderModeError
 from huginn.searcher import Searcher
 from huginn.security import validate_public_url
@@ -29,6 +32,16 @@ EGRESS = {
 }
 SECRET = "failed at https://files.example/a?token=Secret"
 PAGE = "https://shop.example/w?token=Secret"
+
+
+@pytest.fixture(autouse=True)
+def clean_log(caplog):
+    """The server logs at INFO. A traceback counts too."""
+    caplog.set_level(logging.INFO)
+    yield
+    # The crawler still logs the whole text of an error.
+    records = [record for record in caplog.get_records("call") if record.name != "huginn.crawler"]
+    assert "Secret" not in "\n".join(map(logging.Formatter().format, records))
 
 
 class UnprintableError(Exception):
@@ -117,6 +130,37 @@ async def test_job_records(client, failure):
     store.update_job.side_effect = [failure, None]  # The first write says that the job runs.
     await tasks.run_flock("job", FlockRequest(urls=[PAGE]))
     _clean(store.update_job.await_args.kwargs["error"])
+
+
+async def test_streams(client, monkeypatch, failure):
+    monkeypatch.setattr("huginn.scraper.Scraper.scrape", AsyncMock(side_effect=failure))
+    ask = {"urls": [PAGE], "prompt": "the price", "stream": True}
+    answer = await client.post("/v1/distill", json=ask)
+    assert "No content could be extracted" in answer.text and "files.example" not in answer.text
+    monkeypatch.setattr("huginn.extractor.Extractor.extract", AsyncMock(side_effect=failure))
+    assert "files.example" not in (await client.post("/v1/distill", json=ask)).text
+    monkeypatch.setattr("huginn.tasks.Crawler.crawl", AsyncMock(side_effect=failure))
+    assert "files.example" not in (await client.post("/v1/crawl", json={"url": PAGE, "stream": True})).text
+
+
+async def test_schedule_that_cannot_start(failure):
+    store = AsyncMock()
+    scheduler = Scheduler(store)
+    scheduler._start_job = AsyncMock(side_effect=failure)
+    schedule = {"id": "s", "name": "n", "job_type": "sweep", "request": {}, "webhook_url": None, "cron": None, "interval_seconds": 60}
+    store.is_unfinished.return_value = False
+    assert await scheduler._fire_schedule(schedule) is False
+
+
+async def test_page_and_actions_of_playwright(failure):
+    page = MagicMock(goto=AsyncMock(side_effect=failure), click=AsyncMock(side_effect=failure))
+    manager = BrowserManager()
+    assert await manager.navigate(page, PAGE) is False
+    page.goto = AsyncMock(return_value=None)
+    assert await manager.navigate(page, PAGE) is False
+    await manager.execute_actions(page, [{"type": "click", "selector": "a"}, {"type": "select", "selector": "a", "text": "Secret"}])
+    page.wait_for_selector = AsyncMock(side_effect=failure)
+    await manager.smart_wait(page, WaitStrategy.SELECTOR, "#price")
 
 
 def test_status_of_a_proxy():

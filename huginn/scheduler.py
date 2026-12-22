@@ -13,8 +13,8 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional
 from croniter import CroniterError, croniter
 
 from .background import Background
-from .errors import HuginnValueError, text_of
-from .web_address import own_words
+from .errors import HuginnValueError
+from .web_address import own_words, own_words_and_place
 
 logger = logging.getLogger(__name__)
 
@@ -176,7 +176,7 @@ class Scheduler:
                 if await self._fire_schedule(schedule):
                     fired_ids.append(schedule["id"])
             except Exception as e:  # The other schedules still have their turn.
-                logger.error(f"Schedule {row['id']} failed: {text_of(e)}", exc_info=True)
+                logger.error("Schedule %s failed: %s", row["id"], own_words_and_place(e))
         return fired_ids
 
     async def _fire_schedule(self, schedule: Dict[str, Any]) -> bool:
@@ -201,7 +201,7 @@ class Scheduler:
             job_id = await self._start_job(schedule["job_type"], schedule["request"])
             self._last_job[schedule_id] = job_id
         except Exception as e:
-            logger.error(f"Error firing schedule {schedule_id}: {text_of(e)}", exc_info=True)
+            logger.error("Error firing schedule %s: %s", schedule_id, own_words_and_place(e))
             error = own_words(e)
         await self.job_store.update_schedule(schedule_id, last_run=fired_at)
         if schedule["webhook_url"]:
@@ -257,5 +257,5 @@ class Scheduler:
                 if fired:
                     logger.info(f"Scheduler fired {len(fired)} schedule(s): {fired}")
             except Exception as e:
-                logger.error(f"Scheduler tick error: {text_of(e)}", exc_info=True)
+                logger.error("Scheduler tick error: %s", own_words_and_place(e))
             await asyncio.sleep(interval)

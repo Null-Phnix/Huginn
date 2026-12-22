@@ -14,13 +14,13 @@ from pydantic import BaseModel
 
 from .batch import scrape_batch
 from .crawler import Crawler, CrawlResult
-from .errors import HuginnValueError, text_of
+from .errors import HuginnValueError
 from .extractor import Extractor
 from .job_store import INTERRUPTED
-from .models import CrawlRequest, DistillRequest, FlockRequest, OutputFormat, ScrapeData
+from .models import CrawlRequest, DistillRequest, FlockRequest, ScrapeData
 from .state import get_state
 from .utils import scrape_options_kwargs, sse_event
-from .web_address import own_words
+from .web_address import own_words, own_words_and_place
 from .webhook import fire_webhook_for_job
 
 logger = logging.getLogger(__name__)
@@ -96,7 +96,7 @@ async def _run_job(job_id: str, webhook_url: Optional[str], work: Callable[[], A
         # Nothing changes for a job that was cancelled or deleted: that is stored already.
         await job_store.update_job(job_id, status="failed", error=INTERRUPTED)
     except Exception as e:
-        logger.error(f"Job {job_id} failed: {text_of(e)}", exc_info=True)
+        logger.error("Job %s failed: %s", job_id, own_words_and_place(e))
         await job_store.update_job(job_id, status="failed", error=own_words(e))
     finally:
         # From here on nobody can cancel it, so the webhook is always told.
@@ -307,7 +307,7 @@ async def _stream_crawl(
         try:
             result = await _read_site(req, on_page=pages.put_nowait)
         except Exception as e:
-            logger.error(f"Stream crawl failed: {text_of(e)}", exc_info=True)
+            logger.error("Stream crawl failed: %s", own_words_and_place(e))
             return {"success": False, "status": "failed", "error": own_words(e)}
         finally:
             pages.put_nowait(None)
@@ -344,12 +344,10 @@ async def stream_distill(req: DistillRequest):
     )
 
     try:
-        # Yield scraping progress events per URL
         total_urls = len(req.urls)
-        scraped_data = []
+        pages = []
 
         for i, url in enumerate(req.urls):
-            # Emit scraping progress
             yield sse_event("progress", {
                 "type": "progress",
                 "data": {
@@ -360,29 +358,14 @@ async def stream_distill(req: DistillRequest):
                 },
             })
 
-            # Scrape the URL
-            try:
-                page_data = await extractor.scraper.scrape(
-                    url=url,
-                    formats=[OutputFormat.MARKDOWN],
-                    only_main_content=True,
-                )
-                if page_data and page_data.markdown:
-                    scraped_data.append({
-                        "url": url,
-                        "title": page_data.metadata.get("title", "") if page_data.metadata else "",
-                        "length": len(page_data.markdown),
-                    })
-            except Exception as e:
-                logger.warning(f"Failed to scrape {url}: {text_of(e)}")
+            pages.append(await extractor.read_page(url))
 
-        # Now run extraction with all scraped content
         yield sse_event("progress", {
             "type": "progress",
             "data": {
                 "step": "extracting",
                 "message": "Running LLM extraction",
-                "urls_scraped": len(scraped_data),
+                "urls_scraped": sum(isinstance(page, ScrapeData) for page in pages),
                 "total_urls": total_urls,
             },
         })
@@ -397,11 +380,11 @@ async def stream_distill(req: DistillRequest):
             output_format=req.format,
             template=template,
             examples=req.examples,
+            pages=pages,
         )
 
-        # Send final done event with the result
         yield sse_event("done", {"type": "done", "data": result})
 
     except Exception as e:
-        logger.error(f"SSE extract stream error: {text_of(e)}", exc_info=True)
+        logger.error("Stream extract failed: %s", own_words_and_place(e))
         yield sse_event("done", {"type": "done", "data": {"success": False, "status": "failed", "error": own_words(e)}})

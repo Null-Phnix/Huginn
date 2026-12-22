@@ -78,6 +78,7 @@
 - **Webhooks arrive** when a crawl, an extraction or a batch job ends. The first two never sent one, and a batch with one ended as `failed`. They also arrive for a job that a stop or a crash of the service cut off: at the stop, or at the next start.
 - **A crawl keeps to its `limit`.** It could read twice as many pages. `max_depth: 0` reads only the start page.
 - A cancelled crawl, and a stream whose client left, stop reading at once.
+- `/v1/extract` and `/v1/distill` with `stream: true` read each page once. They read it twice. `urls_scraped` counts only pages that gave text.
 - A crawl goes on when its start address redirects, for example to `www`. It stopped after one page.
 - A linked page that redirects off the site or into an excluded path is left out of a crawl. `robots.txt` counts for the address a redirect leads to as well.
 - `robots.txt` rules count when several agents share them, and when they hold `*`, `$` or a comment.
@@ -124,6 +125,7 @@
 - Raised the locked packages with known vulnerabilities: aiohttp, black, certifi, filelock, mcp, multidict, oauthlib, opentelemetry-api, pyasn1, PyJWT, soupsieve and urllib3.
 - `orjson` has three open advisories and no fixed version. It comes with ChromaDB, and the way Huginn uses ChromaDB does not call it.
 - Queries, fragments, user names and passwords in addresses are kept out of logs and errors. Failed jobs no longer repeat a library's error text.
+  This now also holds for streams, schedules, Playwright and its actions. A failed job is logged with the lines of code it passed through, and without the text of the error.
 - A PDF is fetched only from public addresses, checked again at each redirect, and read in a separate process with a time limit.
 - On Python older than 3.11.5, pip installs a `soupsieve` with known faults, because no fixed version runs there.
 

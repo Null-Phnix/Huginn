@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
+import traceback
 from typing import Any, Optional
 from urllib.parse import SplitResult, unquote, urlsplit, urlunsplit
 
@@ -163,3 +164,11 @@ def own_words(exc: BaseException, address: Any = None) -> str:
     code = f"HTTP {status}" if status else "".join(known[:1])
     site = origin(address)
     return said + (f" ({code})" if code else "") + (f" at {site[1]}" if site else "")
+
+
+def own_words_and_place(exc: BaseException) -> str:
+    """For a log: own_words(), and the lines of code the error passed through.
+
+    logging's own traceback ends with the whole text of the error.
+    """
+    return "\n".join([own_words(exc), *traceback.format_tb(exc.__traceback__)]).rstrip()

@@ -7,7 +7,6 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from ..browser_places import BrowserBusyError
 from ..config import HuginnConfig
-from ..errors import text_of
 from ..models import (
     OutputFormat,
     SearchEngineHealthResponse,
@@ -20,7 +19,7 @@ from ..search_queue import SearchBusyError
 from ..searcher import SEARCH_ENGINE_HEALTH, Searcher
 from ..state import get_state, limiter
 from ..utils import get_proxy_provider, scrape_options_kwargs
-from ..web_address import own_words
+from ..web_address import own_words, own_words_and_place
 
 logger = logging.getLogger(__name__)
 
@@ -79,7 +78,7 @@ async def _do_search(req: SearchRequest) -> SearchResponse:
             metadata=searcher.last_metadata,
         )
     except Exception as e:
-        logger.error(f"Search failed: {text_of(e)}", exc_info=True)
+        logger.error("Search failed: %s", own_words_and_place(e))
         return SearchResponse(success=False, error=own_words(e), error_code="search_failed")
 
 

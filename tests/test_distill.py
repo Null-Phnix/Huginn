@@ -48,6 +48,18 @@ async def _distill(client, **request):
     return (await client.get(f"/v1/distill/{job}")).json()
 
 
+async def test_stream_reads_each_page_once_and_tells_its_progress(client, site, model):  # noqa: F811
+    answer = await client.post("/v1/distill", json={"urls": [PAGE, OTHER], "schema": SCHEMA, "stream": True})
+    events = [json.loads(line.removeprefix("data: ")) for line in answer.text.splitlines() if line.startswith("data: ")]
+    steps = [event["data"] for event in events if event["type"] == "progress"]
+    assert [step.get("url") for step in steps] == [PAGE, OTHER, None]
+    assert (steps[-1]["urls_scraped"], steps[-1]["total_urls"]) == (1, 2)
+    done = events[-1]["data"]
+    assert done["data"] == {"name": "Lamp", "price": 40}
+    assert [("error" in source, source["url"]) for source in done["sources"]] == [(False, PAGE), (True, OTHER)]
+    assert site.visits == [PAGE, OTHER]
+
+
 @pytest.mark.parametrize("name", ["schema", "schema_"])
 async def test_schema_reaches_the_model_and_the_answer_comes_back(client, model, name):  # noqa: F811
     done = await _distill(client, prompt="Find the lamp", system_prompt="Be exact", **{name: SCHEMA})

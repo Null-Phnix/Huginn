@@ -44,6 +44,7 @@ from .searcher import configure_search
 from .state import get_state, limiter, reset_state
 from .tasks import end_interrupted_jobs, register_scheduler_handlers, stop_jobs
 from .utils import make_verify_api_key
+from .web_address import shown
 
 logger = logging.getLogger(__name__)
 
@@ -103,7 +104,7 @@ async def lifespan(app: FastAPI):
     if state.watcher:
         for url, task in list(state.watcher._monitor_tasks.items()):
             task.cancel()
-            logger.info(f"Stopped monitoring {url}")
+            logger.info(f"Stopped monitoring {shown(url)}")
     from .routers.browser_sessions import close_all_browser_sessions
     browser_session_drain = await close_all_browser_sessions()
     if browser_session_drain["failed"]:

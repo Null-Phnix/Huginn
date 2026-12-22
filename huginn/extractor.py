@@ -18,7 +18,7 @@ import asyncio
 import json
 import logging
 import re
-from typing import Any, Dict, List, Optional, Tuple, Type
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Type, Union
 
 import httpx
 from pydantic import BaseModel, ValidationError
@@ -26,9 +26,9 @@ from pydantic import BaseModel, ValidationError
 from .browser import BrowserManager
 from .errors import HuginnValueError
 from .llm import ask_model, fenced
-from .models import OutputFormat
+from .models import ErrorCode, OutputFormat, ScrapeData
 from .scraper import Scraper
-from .utils import scrape_failure
+from .utils import UnreadablePageError, require_page
 from .web_address import own_words, shown
 
 logger = logging.getLogger(__name__)
@@ -124,6 +124,18 @@ class Extractor:
         self.mental_model = mental_model
         self._http_client = http_client
 
+    async def read_page(self, url: str) -> Union[ScrapeData, UnreadablePageError]:
+        """A page with text, or why there is none."""
+        try:
+            page = await self.scraper.scrape(url=url, formats=[OutputFormat.MARKDOWN])
+            require_page(page)
+        except UnreadablePageError as problem:
+            return problem
+        except Exception as exc:
+            logger.error("Failed to scrape %s: %s", shown(url), own_words(exc))
+            return UnreadablePageError.because(exc, url)
+        return page if page.markdown else UnreadablePageError("page returned no content", ErrorCode.EMPTY_CONTENT)
+
     async def extract(
         self,
         urls: List[str],
@@ -135,6 +147,7 @@ class Extractor:
         include_raw: bool = False,
         examples: Optional[List[Dict[str, Any]]] = None,
         pydantic_model: Optional[Type[BaseModel]] = None,
+        pages: Optional[Sequence[Union[ScrapeData, UnreadablePageError]]] = None,
     ) -> Dict[str, Any]:
         """
         Extract structured data from one or more URLs.
@@ -149,6 +162,7 @@ class Extractor:
             template: Optional ExtractTemplate for predefined schemas
             include_raw: Whether to include raw LLM response in output
             examples: Optional list of example extraction results to guide the LLM
+            pages: What read_page() gave for each of the URLs, when they were read before
 
         Returns:
             Dict with "data", "confidence", "attempts", "sources", "success",
@@ -161,28 +175,19 @@ class Extractor:
         page_metadata: List[Dict] = []
         scrape_errors: Dict[str, str] = {}
 
-        # Scrape all URLs concurrently
-        tasks = [self.scraper.scrape(url=url, formats=[OutputFormat.MARKDOWN]) for url in urls]
-        results = await asyncio.gather(*tasks, return_exceptions=True)
+        if pages is None:
+            pages = await asyncio.gather(*(self.read_page(url) for url in urls))
 
-        for i, result in enumerate(results):
-            if isinstance(result, Exception):
-                logger.error("Failed to scrape %s: %s", shown(urls[i]), own_words(result))
-                scrape_errors[urls[i]] = own_words(result)
+        for url, page in zip(urls, pages):
+            if isinstance(page, UnreadablePageError):
+                scrape_errors[url] = str(page)
                 continue
-            failure = scrape_failure(result)
-            if failure:
-                scrape_errors[urls[i]] = failure[1]
-                continue
-            if not result.markdown:
-                scrape_errors[urls[i]] = "page returned no content"
-            else:
-                all_texts.append(result.markdown)
-                page_metadata.append({
-                    "url": urls[i],
-                    "title": result.metadata.get("title", "") if result.metadata else "",
-                    "length": len(result.markdown),
-                })
+            all_texts.append(page.markdown)
+            page_metadata.append({
+                "url": url,
+                "title": page.metadata.get("title", "") if page.metadata else "",
+                "length": len(page.markdown),
+            })
 
         if not all_texts:
             return {
