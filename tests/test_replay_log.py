@@ -351,6 +351,8 @@ async def test_error_and_summary_of_an_older_version_go(temp_db, masked, request
     ("https://site.example/items/long-secret", "https://site.example/items", False),
     ("https://site.example/long-secret/a/long-secret/b", "https://site.example/long-secret/a/long-secret/b", True),
     ("https://site.example/long-secret/a/long-secret/b", "https://site.example/long-secret/c/long-secret/b", False),
+    ("https://site.example/long-secret/b", "https://site.example/long-secret/c", False),
+    ("https://site.example/ab-long-secret-ba", "https://site.example/ab-ba", False),
     ("https://ann:pw@site.example/a?page=2", "https://ann:pw@site.example/a?page=2", True),
     ("https://site.example/a?page=2", "https://site.example/a?size=2", False),
     ("https://site.example/a.b", "https://site.example/a.b", True),
