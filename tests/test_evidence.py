@@ -16,7 +16,7 @@ from huginn.models import (
     SearchResponse,
     SearchResultItem,
 )
-from huginn.official import Hit, NothingToSearchError, OfficialSourceError
+from huginn.official import Found, Hit, NothingToSearchError, OfficialSourceError
 from huginn.routers import evidence as evidence_router
 
 
@@ -201,6 +201,13 @@ class TestRoute:
         assert [s["url"] for s in answer["sources"]] == ["https://a.example/a"]
         assert [s["url"] for s in answer["skipped"]] == ["https://[invalid"]
 
+    async def test_result_that_shares_no_word_is_not_read(self, ask):
+        found = [{"url": "https://a.example/a", "fit": "partial"}, {"url": "https://b.example/b", "fit": "none"}]
+        ask.asked["found"] = SearchResponse(success=True, data=[SearchResultItem(metadata=item) for item in found])
+        answer = await ask()
+        assert [page.url for page in ask.asked["pages"]] == ["https://a.example/a"]
+        assert "share no word" in answer["skipped"][0]["reason"]
+
     async def test_question_is_used_to_search_and_to_read(self, ask):
         answer = await ask(max_sources=2, chars_per_source=900)
         assert [s["url"] for s in answer["sources"]] == ["https://a.example/a", "https://b.example/b"]
@@ -223,17 +230,20 @@ class TestRoute:
                 data=[SearchResultItem(metadata={"url": "https://junk.example/"})],
                 metadata=SearchMetadata(low_relevance=True),
             ),
+            SearchResponse(
+                success=True, data=[SearchResultItem(metadata={"url": "https://junk.example/", "fit": "none"})]
+            ),
         ],
     )
     async def test_official_sources_stand_in_for_a_useless_search(self, ask, monkeypatch, found):
         ask.asked["found"] = found
-        hits = AsyncMock(return_value=[Hit("https://wiki.example/Cat", "Cat", "")])
+        hits = AsyncMock(return_value=Found([Hit("https://wiki.example/Cat", "Cat", "")]))
         monkeypatch.setattr(evidence_router.official, "search", hits)
         answer = await ask()
         assert [s["url"] for s in answer["sources"]] == ["https://wiki.example/Cat"]
         assert answer["searched"] == "official_sources"
 
-        hits.return_value = []
+        hits.return_value = Found([])
         answer = await ask()
         assert (answer["success"], answer["error_code"]) == (False, found.error_code or "no_fitting_results")
         assert answer["searched"] == "official_sources"
@@ -248,6 +258,14 @@ class TestRoute:
         answer = await ask()
         assert answer["error_code"] == (found.error_code or "official_sources_unavailable")
         assert "Every official source failed" in answer["error"]
+
+    async def test_official_source_that_failed_is_named_beside_the_answer(self, ask, monkeypatch):
+        ask.asked["found"] = SearchResponse(success=False, error="all down", error_code="search_failed")
+        found = Found([Hit("https://wiki.example/Cat", "Cat", "")], ("PubMed: The API answered HTTP 500",))
+        monkeypatch.setattr(evidence_router.official, "search", AsyncMock(return_value=found))
+        answer = await ask()
+        assert answer["success"]
+        assert answer["warnings"] == ["An official source was left out. PubMed: The API answered HTTP 500"]
 
     async def test_unread_pages_still_say_where_they_were_found(self, ask):
         ask.asked["found"] = SearchResponse(
@@ -270,7 +288,7 @@ class TestRoute:
     )
     async def test_proxy_rules_out_the_official_sources(self, ask, monkeypatch, found):
         ask.asked["found"] = found
-        hits = AsyncMock(return_value=[Hit("https://wiki.example/Cat", "Cat", "")])
+        hits = AsyncMock(return_value=Found([Hit("https://wiki.example/Cat", "Cat", "")]))
         monkeypatch.setattr(evidence_router.official, "search", hits)
         monkeypatch.setattr(evidence_router, "get_proxy_provider", lambda config: MagicMock(mode="static"))
         answer = await ask()
@@ -286,7 +304,7 @@ class TestRoute:
 
     async def test_search_without_a_usable_address_is_useless_too(self, ask, monkeypatch):
         ask.asked["found"] = SearchResponse(success=True, data=[SearchResultItem(metadata={"title": "no address"})])
-        hits = AsyncMock(return_value=[Hit("https://wiki.example/Cat", "Cat", "")])
+        hits = AsyncMock(return_value=Found([Hit("https://wiki.example/Cat", "Cat", "")]))
         monkeypatch.setattr(evidence_router.official, "search", hits)
         assert (await ask())["searched"] == "official_sources"
 

@@ -76,7 +76,7 @@ Blackreach handles "go find me state space model papers from 2024." Huginn handl
 - The Docker image does not install Playwright Chromium; StarSearch is its only browser. A compatibility image must be built explicitly with `HUGINN_INSTALL_PLAYWRIGHT_BROWSER=1` and still requires `HUGINN_ALLOW_PLAYWRIGHT_FALLBACK=true` at runtime. The Compose file sets that to `false`, so the change needs a Compose override.
 - Structured LLM extraction needs a configured model and its key. Search, scrape, crawl, screenshots, and browser commands do not need an LLM key.
 - Every StarSearch browser session is forced through a private loopback gateway that resolves, validates, and connects to the exact destination address. Redirects and subresources remain revalidated. This is application/process-level enforcement, not a kernel namespace or cgroup policy against arbitrary future raw-socket browser features.
-- Keyless search renders DuckDuckGo, Bing and Brave Search through StarSearch. Health scoring and a bounded circuit breaker choose between them; this improves engine resilience but does not create independent network egress because all of them use one configured provider lease across SERP fallback and optional result scraping. Exhausted configured inventory fails closed before search.
+- Keyless search renders Bing and DuckDuckGo through StarSearch. Brave is asked only by name (`engine: "brave"`): it hides the addresses of its results on purpose, Huginn does not follow the hidden links, and the answer is `links_hidden`. Health scoring and a bounded circuit breaker choose between them; this improves engine resilience but does not create independent network egress because both use one configured provider lease across SERP fallback and optional result scraping. Exhausted configured inventory fails closed before search.
 
 ## Near-Term Direction
 
@@ -296,8 +296,8 @@ huginn config                   # Show current config
 |----------|--------|-------------|
 | `/health`, `/health/ready`, `/health/live` | GET | Health, readiness (503 when not ready) and liveness |
 | `/health/detailed`, `/v1/metrics` | GET | Authenticated egress, pool, and operation detail |
-| `/v1/search` | POST | Browser-rendered keyless search. `search_options` takes `country`, `language` and `tbs` (a time range). An engine that can keep to them goes first, and `metadata.ignored_filters` names each one the results do not keep to. When an automatic search finds nothing, look in `metadata.attempts` instead |
-| `/v1/search/engines` | GET | Live health scores and circuit state of DuckDuckGo, Bing and Brave |
+| `/v1/search` | POST | Browser-rendered keyless search. `search_options` takes `country`, `language` and `tbs` (a time range). An engine that can keep to them goes first, and `metadata.ignored_filters` names each one the results do not keep to. When an automatic search finds nothing, look in `metadata.attempts` instead. All callers share one queue: an engine gets one search at a time, with a pause after each. The same search within some minutes is answered from memory (`metadata.cached`). When no engine has a turn in time the answer is `search_busy` with `retry_after_seconds`, never an empty list. `metadata.fit` of a result says whether it fits the question (`full`, `partial` or `none`), and the page of a result with `none` is not read. `browser_busy` means that every session of the local browser stayed taken |
+| `/v1/search/engines` | GET | Live health scores and circuit state of each search engine |
 | `/v1/scrape` | POST | Scrape one URL with formats/actions/screenshot. `max_chars` and `start_char` read a long page in parts, and `page_version` from the last part makes sure the page is still the same; `query` returns the introduction, the info table and the passages that fit a question, and leaves lists of sources and menus out unless the question asks for sources or nothing else fits. `link_text_only` leaves the addresses and titles of links and images out. PDFs are read as text. When Stack Exchange, PubMed or PMC refuses the browser, markdown comes from the site's own free API and `metadata.official_source` names it. A request with a proxy, cookies, headers, actions, element selectors or change tracking gets the refusal |
 | `/v1/crawl` | POST | Start a durable crawl job |
 | `/v1/crawl/{id}` | GET/DELETE | Poll or delete a crawl job |
@@ -326,7 +326,7 @@ huginn config                   # Show current config
 | `/v1/sweep` | POST | Native crawl route with SSE/NDJSON support |
 | `/v1/flock` | POST | Native batch operation |
 | `/v1/distill` | POST | Structured LLM extraction with templates |
-| `/v1/seek` | POST | Native search route behind `/v1/search` |
+| `/v1/seek` | POST | Health-selected Bing or DuckDuckGo search through StarSearch |
 | `/v1/chart`, `/v1/graph` | POST | Site map and BFS graph |
 | `/v1/research` | POST | Deep multi-hop research with memory |
 
@@ -430,6 +430,11 @@ fails when `pyproject.toml` and the lock differ.
 | `HUGINN_PROXY_PROVIDER` | `direct` or `static`; direct means host egress |
 | `HUGINN_PROXY_URLS_FILE` | Secret proxy-endpoint file; same regular-file, owner, and mode checks apply |
 | `HUGINN_PROXY_ROTATION` | `round_robin` or `sticky` |
+| `HUGINN_SEARCH_GAP_SECONDS` | `6`; how long a search engine rests after each search. Up to half longer by chance |
+| `HUGINN_SEARCH_WAIT_SECONDS` | `30`; how long a caller waits for a turn before it gets `search_busy` |
+| `HUGINN_SEARCH_CACHE_SECONDS` | `300`; how long the same search is answered from memory. `0` turns that off |
+| `HUGINN_SEARCH_BLOCK_PAUSE_SECONDS` | `300`; how long an engine is left alone after a bot check or HTTP 429. Doubles each time until a search works, up to one hour |
+| `HUGINN_API_CONTACT` | Empty. A page or address that says who runs this Huginn. When set, it is sent to Wikipedia, PubMed, PMC and Stack Exchange in the `User-Agent` header |
 | `HUGINN_DB_PATH` | Explicit SQLite path, otherwise derived from `HUGINN_DATA_DIR` |
 
 ---

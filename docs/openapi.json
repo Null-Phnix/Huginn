@@ -5339,6 +5339,7 @@
           "upstream_error",
           "circuit_open",
           "service_unavailable",
+          "browser_busy",
           "internal_error",
           "navigation_failed",
           "captcha_detected",
@@ -5464,6 +5465,20 @@
             "title": "Searched",
             "description": "Where was searched last. Empty when the caller named the pages."
           },
+          "search_cached": {
+            "type": "boolean",
+            "title": "Search Cached",
+            "description": "The same search was just made, so its results were used again.",
+            "default": false
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings",
+            "description": "What is missing although the call succeeded, such as an official source that failed."
+          },
           "error": {
             "anyOf": [
               {
@@ -5485,6 +5500,18 @@
               }
             ],
             "title": "Error Code"
+          },
+          "retry_after_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retry After Seconds",
+            "description": "When to try again, if that is known."
           }
         },
         "type": "object",
@@ -7175,9 +7202,11 @@
               "success",
               "empty",
               "error",
-              "circuit_open"
+              "circuit_open",
+              "busy"
             ],
-            "title": "Status"
+            "title": "Status",
+            "description": "'circuit_open' and 'busy' mean that the engine was not asked."
           },
           "latency_ms": {
             "type": "integer",
@@ -7190,6 +7219,12 @@
             "minimum": 0.0,
             "title": "Result Count",
             "default": 0
+          },
+          "cached": {
+            "type": "boolean",
+            "title": "Cached",
+            "description": "The engine gave this answer a moment ago and was not asked again.",
+            "default": false
           },
           "ignored_filters": {
             "items": {
@@ -7232,6 +7267,18 @@
             "type": "boolean",
             "title": "Retryable",
             "default": true
+          },
+          "retry_after_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retry After Seconds",
+            "description": "When to try again, if that is known."
           }
         },
         "type": "object",
@@ -7368,6 +7415,24 @@
             "description": "No engine gave results that fit the question. These are the best there were.",
             "default": false
           },
+          "cached": {
+            "type": "boolean",
+            "title": "Cached",
+            "description": "The same search was just made, so its answer is served again.",
+            "default": false
+          },
+          "cached_age_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cached Age Seconds",
+            "description": "How old a cached answer is."
+          },
           "applied_filters": {
             "items": {
               "type": "string",
@@ -7460,7 +7525,7 @@
               "duckduckgo"
             ],
             "title": "Engine",
-            "description": "StarSearch-rendered engine. 'auto' selects by live health score; an explicit engine fails closed without silently changing destinations.",
+            "description": "StarSearch-rendered engine. 'auto' selects bing or duckduckgo by live health score; an explicit engine fails closed without silently changing destinations.",
             "default": "auto"
           }
         },
@@ -7559,7 +7624,20 @@
                 "type": "null"
               }
             ],
-            "title": "Error Code"
+            "title": "Error Code",
+            "description": "search_busy means that other searches are ahead in the queue, and browser_busy that Huginn's own browser is full: see retry_after_seconds."
+          },
+          "retry_after_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retry After Seconds",
+            "description": "When to try again, if that is known."
           },
           "metadata": {
             "anyOf": [

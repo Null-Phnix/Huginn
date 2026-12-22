@@ -592,3 +592,16 @@ async def test_landing_address_must_be_one_of_the_web(daemon, address):
     daemon(_session({"url": address}, {"html": "<main>x</main>", "url": address}, _state(url=address)))
     data = await starsearch_scrape.scrape(REQUESTED, retries=1)
     assert (data.metadata["url"], data.metadata["url_reported"]) == (REQUESTED, False)
+
+
+async def test_engine_whose_page_did_not_load_is_not_asked_twice_in_one_turn(daemon):
+    session = [
+        {"starsearch": "1.0", "compatible": True},
+        {"ok": True, "sid": "sid-1", "result": {"sid": "sid-1", "egress": egress()}},
+        {"ok": False, "error": "NavigationTimeout"},
+        {"ok": True, "sid": "sid-1", "result": {}},
+    ]
+    holder = daemon(FakeReader(session * 3))
+    with pytest.raises(starsearch_scrape.StarSearchError, match="NavigationTimeout"):
+        await starsearch_scrape.search_web("bing", "cats")
+    assert [payload.get("cmd") for payload in holder["writer"].payloads].count("navigate") == 1

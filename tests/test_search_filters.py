@@ -120,10 +120,10 @@ class TestSearcher:
         assert metadata.applied_filters == ["time_range"]
         assert [i.name for i in metadata.ignored_filters] == ["country"]
 
-    @pytest.mark.parametrize(("options", "first"), [({}, "brave"), ({"tbs": "day"}, "duckduckgo")])
+    @pytest.mark.parametrize(("options", "first"), [({}, "bing"), ({"country": "de"}, "duckduckgo")])
     async def test_engine_that_can_filter_goes_before_a_healthier_one(self, search, options, first):
-        search.health._states["duckduckgo"].success_ema = 0.5
-        search.health._states["bing"].success_ema = 0.4
+        search.health._states["duckduckgo"].success_ema = 0.4
+        search.health._states["bing"].success_ema = 0.5
         metadata = await search(fallback_chain=False, **options)
         assert metadata.selected_engine == first
 
@@ -134,10 +134,10 @@ class TestSearcher:
         assert [i.name for i in metadata.ignored_filters] == ["time_range"]
 
     async def test_each_attempt_lists_what_its_engine_left_out(self, search):
-        search.down = {"duckduckgo", "bing", "brave"}
+        search.down = {"duckduckgo", "bing"}
         metadata = await search(country="de", tbs="day")
         assert {a.engine: [i.name for i in a.ignored_filters] for a in metadata.attempts} == {
-            "duckduckgo": [], "bing": ["country"], "brave": ["country", "time_range"],
+            "duckduckgo": [], "bing": ["country"],
         }
         assert (metadata.applied_filters, metadata.ignored_filters) == ([], [])
 

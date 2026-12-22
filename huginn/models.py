@@ -48,6 +48,7 @@ class ErrorCode(str, Enum):
     UPSTREAM_ERROR = "upstream_error"            # 502
     CIRCUIT_OPEN = "circuit_open"                 # 503
     SERVICE_UNAVAILABLE = "service_unavailable"   # 503
+    BROWSER_BUSY = "browser_busy"                 # Huginn's own browser is full, no site was asked
     INTERNAL_ERROR = "internal_error"            # 500
 
     # Scraping-specific errors
@@ -563,7 +564,7 @@ class SearchOptions(BaseModel):
     engine: Literal["auto", "bing", "brave", "duckduckgo"] = Field(
         "auto",
         description=(
-            "StarSearch-rendered engine. 'auto' selects by live health score; "
+            "StarSearch-rendered engine. 'auto' selects bing or duckduckgo by live health score; "
             "an explicit engine fails closed without silently changing destinations."
         ),
     )
@@ -597,6 +598,7 @@ class SearchEngineError(BaseModel):
     code: str
     message: str
     retryable: bool = True
+    retry_after_seconds: Optional[int] = Field(None, description="When to try again, if that is known.")
 
 
 class IgnoredSearchFilter(BaseModel):
@@ -611,9 +613,12 @@ class SearchEngineAttempt(BaseModel):
     """One engine decision or execution in the search fallback chain."""
 
     engine: Literal["bing", "brave", "duckduckgo"]
-    status: Literal["success", "empty", "error", "circuit_open"]
+    status: Literal["success", "empty", "error", "circuit_open", "busy"] = Field(
+        description="'circuit_open' and 'busy' mean that the engine was not asked."
+    )
     latency_ms: int = Field(0, ge=0)
     result_count: int = Field(0, ge=0)
+    cached: bool = Field(False, description="The engine gave this answer a moment ago and was not asked again.")
     ignored_filters: List[IgnoredSearchFilter] = Field(
         default_factory=list, description="Filters this engine was asked without, because it cannot keep to them."
     )
@@ -642,6 +647,8 @@ class SearchMetadata(BaseModel):
     low_relevance: bool = Field(
         False, description="No engine gave results that fit the question. These are the best there were."
     )
+    cached: bool = Field(False, description="The same search was just made, so its answer is served again.")
+    cached_age_seconds: Optional[int] = Field(None, description="How old a cached answer is.")
     applied_filters: List[Literal["country", "language", "time_range"]] = Field(
         default_factory=list,
         description="Filters the selected engine was given, or the named one when it found nothing.",
@@ -670,7 +677,11 @@ class SearchResponse(BaseModel):
     success: bool
     data: List[SearchResultItem] = Field(default_factory=list)
     error: Optional[str] = None
-    error_code: Optional[str] = None
+    error_code: Optional[str] = Field(
+        None, description="search_busy means that other searches are ahead in the queue, and browser_busy "
+        "that Huginn's own browser is full: see retry_after_seconds."
+    )
+    retry_after_seconds: Optional[int] = Field(None, description="When to try again, if that is known.")
     metadata: Optional[SearchMetadata] = None
 
 
@@ -859,8 +870,13 @@ class EvidenceResponse(BaseModel):
     searched: Optional[Literal["web", "official_sources"]] = Field(
         None, description="Where was searched last. Empty when the caller named the pages."
     )
+    search_cached: bool = Field(False, description="The same search was just made, so its results were used again.")
+    warnings: List[str] = Field(
+        default_factory=list, description="What is missing although the call succeeded, such as an official source that failed."
+    )
     error: Optional[str] = None
     error_code: Optional[str] = None
+    retry_after_seconds: Optional[int] = Field(None, description="When to try again, if that is known.")
 
 
 class ResearchRequest(BaseModel):

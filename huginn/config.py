@@ -5,13 +5,15 @@ Loaded from environment variables or config file.
 No Redis, no Supabase — just SQLite and environment.
 """
 
+import logging
+import math
 import os
 import stat
 from dataclasses import dataclass, field
 from typing import Optional
 
 from . import _branding
-from .errors import HuginnRuntimeError
+from .errors import HuginnRuntimeError, HuginnValueError
 
 
 def _default_user_agent() -> str:
@@ -89,6 +91,15 @@ class ServerConfig:
 
 
 @dataclass
+class SearchConfig:
+    """How gently the search engines are asked. All callers share one queue."""
+    gap_seconds: float = 6.0  # rest of an engine after a search, up to half longer by chance
+    wait_seconds: float = 30.0  # how long a caller waits for a turn before search_busy
+    cache_seconds: float = 300.0  # how long the same question is answered from memory
+    block_pause_seconds: float = 300.0  # first pause after a bot check or HTTP 429, doubled on repeats
+
+
+@dataclass
 class HuginnConfig:
     """Master configuration."""
     browser: BrowserConfig = field(default_factory=BrowserConfig)
@@ -96,6 +107,7 @@ class HuginnConfig:
     extract: ExtractConfig = field(default_factory=ExtractConfig)
     server: ServerConfig = field(default_factory=ServerConfig)
     proxy: ProxyConfig = field(default_factory=ProxyConfig)
+    search: SearchConfig = field(default_factory=SearchConfig)
     data_dir: str = os.path.expanduser("~/.huginn")
     db_path: str = ""  # derived from data_dir if empty
     log_level: str = "INFO"
@@ -142,6 +154,14 @@ def load_config(config_path: Optional[str] = None) -> HuginnConfig:
     return config
 
 
+def _seconds(value) -> float:
+    """A length of time from a file or the environment. Raises ValueError for one that cannot be waited."""
+    seconds = float(value)
+    if not 0 <= seconds < math.inf:
+        raise HuginnValueError("must be a number of 0 or more")
+    return seconds
+
+
 def _merge_config(config: HuginnConfig, data: dict):
     """Merge dict data into config object."""
     if "browser" in data:
@@ -164,6 +184,13 @@ def _merge_config(config: HuginnConfig, data: dict):
         for k, v in data["proxy"].items():
             if hasattr(config.proxy, k):
                 setattr(config.proxy, k, v)
+    if "search" in data:
+        for k, v in data["search"].items():
+            if hasattr(config.search, k):
+                try:
+                    setattr(config.search, k, _seconds(v))
+                except (TypeError, ValueError) as e:
+                    logging.getLogger(__name__).warning(f"Invalid value for search.{k} in the config file: {v!r}: {e}")
     if "data_dir" in data:
         config.data_dir = data["data_dir"]
     if "db_path" in data:
@@ -276,6 +303,10 @@ def _apply_env(config: HuginnConfig):
         f"{_P}_PROXY_FAILURE_THRESHOLD": ("proxy", "failure_threshold"),
         f"{_P}_PROXY_COOLDOWN_SECONDS": ("proxy", "cooldown_seconds"),
         f"{_P}_USER_AGENT": ("browser", "user_agent"),
+        f"{_P}_SEARCH_GAP_SECONDS": ("search", "gap_seconds"),
+        f"{_P}_SEARCH_WAIT_SECONDS": ("search", "wait_seconds"),
+        f"{_P}_SEARCH_CACHE_SECONDS": ("search", "cache_seconds"),
+        f"{_P}_SEARCH_BLOCK_PAUSE_SECONDS": ("search", "block_pause_seconds"),
     }
     for env_var, (section, attr) in env_map.items():
         # A configured key file is authoritative. In particular, an empty
@@ -293,9 +324,8 @@ def _apply_env(config: HuginnConfig):
                 elif isinstance(current, int):
                     val = int(val)
                 elif isinstance(current, float):
-                    val = float(val)
+                    val = _seconds(val)
             except (ValueError, AttributeError) as e:
-                import logging
                 logging.getLogger(__name__).warning(
                     f"Invalid value for {env_var}={os.environ.get(env_var)!r}: {e}"
                 )

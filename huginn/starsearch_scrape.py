@@ -18,13 +18,17 @@ import json
 import logging
 import os
 import re
+import time
 import urllib.parse
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, Dict, List, Optional
 
 import markdownify
 from bs4 import BeautifulSoup
 
+from . import browser_places
+from .browser_places import BrowserBusyError, is_browser_full, when_free
 from .config import read_secret_file
 from .documents import PDF_CONTENT_TYPE
 from .errors import HuginnRuntimeError, HuginnValueError, StarSearchError
@@ -92,6 +96,10 @@ class StarSearchProtocolError(RuntimeError):
 
 class SearchBlockedError(RuntimeError):
     """A search engine refused: a bot check, or too many requests. It is not asked again."""
+
+
+class LinksHiddenError(HuginnRuntimeError):
+    """A search engine showed results without the addresses of their pages."""
 
 
 def _http_status(value: Any) -> Optional[int]:
@@ -426,7 +434,7 @@ async def _fetch_page(
     When *navigation* is a dict it is filled with what is known about the
     document that was read: ``final_url`` (after redirects), ``status`` (its
     own HTTP status), ``is_pdf``, and ``blank`` (a visitor sees nothing).
-    The first two are None when neither the daemon nor the page reports them.
+    ``asked`` is set just before the site is contacted. The first two are None when neither the daemon nor the page reports them.
     """
     host, _, port = addr.partition(":")
     # limit= raises asyncio's 64 KB readline cap so large SERPs/pages don't throw
@@ -538,6 +546,7 @@ async def _fetch_page(
         sid = r.get("sid")
         if not sid:
             raise HuginnRuntimeError("StarSearch new_session returned no session id")
+        browser_places.session_opened()
         egress = validate_egress_descriptor(
             (r.get("result") or {}).get("egress"),
             proxy_configured=bool(proxy),
@@ -560,6 +569,8 @@ async def _fetch_page(
             ]
             await command("set_cookies", cookies=cookie_params)
 
+        if navigation is not None:
+            navigation.update(asked=True)
         nav = await command("navigate", url=url, timeout_s=max(1, int(timeout)))
         nav_result = _result_object(nav, "navigate")
         # The refusal first: a fault in the rest of the reply must not hide it.
@@ -810,16 +821,18 @@ async def scrape(
 ) -> Optional[ScrapeData]:
     """Scrape via StarSearch. Returns ScrapeData, or None if unavailable/blocked.
 
-    Retries transient failures (CapacityExceeded under crawl load, a crashed
-    session, a dropped connection) with backoff. A page that holds nothing of
-    what was asked for (e.g. an SSRF-blocked or genuinely blank page, or a PDF in
-    the viewer) is treated as permanent: no retry, raises StarSearchEmptyPageError
-    saying where the browser ended up.
+    Retries transient failures (a crashed session, a dropped connection) with
+    backoff. While the browser is full it waits up to *timeout* for a session,
+    whatever *retries* says, and then raises BrowserBusyError. A page that holds
+    nothing of what was asked for (e.g. an SSRF-blocked or genuinely blank page,
+    or a PDF in the viewer) is treated as permanent: no retry, raises
+    StarSearchEmptyPageError saying where the browser ended up.
     """
     addr = tcp_addr()
     if not addr:
         return None
     formats = formats or [OutputFormat.MARKDOWN]
+    session_until = time.monotonic() + timeout
     for attempt in range(retries):
         navigation: dict[str, Any] = {}
         try:
@@ -827,7 +840,8 @@ async def scrape(
                 _action_type(action) == "screenshot"
                 for action in actions or []
             )
-            html, screenshot_data, egress = await _fetch_page(
+            visit = partial(
+                _fetch_page,
                 addr,
                 url,
                 timeout=timeout,
@@ -841,6 +855,8 @@ async def scrape(
                 allow_private_network=allow_private_network,
                 navigation=navigation,
             )
+            async with browser_places.PAGE_PLACES.page(session_until):
+                html, screenshot_data, egress = await when_free(visit, session_until)
             empty = StarSearchEmptyPageError(url, navigation.get("final_url"), navigation.get("status"))
             has_picture = OutputFormat.SCREENSHOT in formats and screenshot_data
             if navigation.get("is_pdf") or not (html or has_picture):
@@ -867,6 +883,8 @@ async def scrape(
             if (navigation.get("blank") or no_text) and not _supplies_any(result, formats):
                 raise empty
             return result
+        except BrowserBusyError:
+            raise  # The time to wait for a session is used up.
         except StarSearchEmptyPageError as blank:
             if navigation.get("refused") and blank.status != 429:
                 raise StarSearchEmptyPageError(url, navigation.get("refused_at"), 429) from blank
@@ -998,10 +1016,13 @@ def _parse_brave_serp(html: str, limit: int) -> List[Dict[str, str]]:
     Brave changes generated Svelte class suffixes frequently, so the parser
     deliberately anchors on the stable ``data-type=web`` result boundary and
     semantic title/content classes instead of build-specific class names.
+
+    Raises LinksHiddenError when there are results and each one hides its page.
     """
     soup = BeautifulSoup(html, "html.parser")
     out: List[Dict[str, str]] = []
     seen: set[str] = set()
+    hidden = 0
     for card in soup.select("div.snippet[data-type='web']"):
         anchor = card.select_one("a[href].l1") or card.select_one("a[href]")
         if not anchor:
@@ -1010,9 +1031,12 @@ def _parse_brave_serp(html: str, limit: int) -> List[Dict[str, str]]:
             anchor.get("href", ""),
             base_url="https://search.brave.com/search",
         )
-        # Brave may hide the destination behind its own /go/ redirect. That is
-        # no address a caller can use or cite.
-        if not link or link in seen or urllib.parse.urlsplit(link).hostname == "search.brave.com":
+        if not link or link in seen:
+            continue
+        # Brave hides the page behind a redirect of its own on purpose. It is no
+        # address a caller can use or cite, and Huginn does not follow it.
+        if urllib.parse.urlsplit(link).hostname == "search.brave.com":
+            hidden += 1
             continue
         seen.add(link)
         title_el = card.select_one(".search-snippet-title") or card.select_one(".title")
@@ -1031,6 +1055,8 @@ def _parse_brave_serp(html: str, limit: int) -> List[Dict[str, str]]:
         )
         if len(out) >= limit:
             break
+    if hidden and not out:
+        raise LinksHiddenError("Links hidden: brave shows results without the addresses of their pages")
     return out
 
 
@@ -1096,11 +1122,11 @@ async def search_web(
 ) -> List[Dict[str, Any]]:
     """Run one keyless, browser-rendered search engine through StarSearch.
 
-    The engine URL is explicit and never substituted. Transport/navigation
-    failures are raised after bounded retries so Huginn can distinguish an
-    unhealthy engine from a valid empty result set and update its circuit.
-    An HTTP error and a blank page are failures too. A bot check or a 429 is
-    raised at once as SearchBlockedError. *params* are more
+    The engine URL is explicit and never substituted. A failure before the
+    engine was contacted is tried again. Later ones are raised at once: a second
+    request belongs to another turn in the search queue. An HTTP error and a
+    blank page are failures too, so Huginn can tell an unhealthy engine from a
+    valid empty result set. A bot check or a 429 is a SearchBlockedError. *params* are more
     options for the engine's address, such as its time range.
     """
     config = STARSEARCH_SEARCH_ENGINES.get(engine)
@@ -1112,12 +1138,12 @@ async def search_web(
     url = config["url"].format(query=urllib.parse.quote_plus(query))
     if params:
         url += "&" + urllib.parse.urlencode(params)
-    last_error: Optional[Exception] = None
     too_many = SearchBlockedError(f"{engine} answered HTTP 429, too many requests")
     for attempt in range(retries):
         navigation: dict[str, Any] = {}
         try:
             html, _, egress = await _fetch_page(addr, url, proxy=proxy, navigation=navigation)
+            navigation["asked"] = True
             if navigation.get("refused"):
                 raise too_many
             status = navigation.get("status") or 200
@@ -1135,12 +1161,11 @@ async def search_web(
         except Exception as exc:
             if navigation.get("refused") or navigation.get("status") == 429:
                 raise too_many from exc
-            last_error = exc
-            if attempt == retries - 1:
-                break
+            # The caller waits for a free browser. It knows how long.
+            if navigation.get("asked") or is_browser_full(exc) or attempt == retries - 1:
+                raise
             await asyncio.sleep(0.4 * (attempt + 1))
-    assert last_error is not None
-    raise last_error
+    raise HuginnRuntimeError(f"{engine} was not asked")
 
 
 async def search_bing(
