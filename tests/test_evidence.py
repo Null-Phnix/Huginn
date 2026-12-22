@@ -230,6 +230,9 @@ class TestRoute:
                 data=[SearchResultItem(metadata={"url": "https://junk.example/"})],
                 metadata=SearchMetadata(low_relevance=True),
             ),
+            SearchResponse(
+                success=True, data=[SearchResultItem(metadata={"url": "https://junk.example/", "fit": "none"})]
+            ),
         ],
     )
     async def test_official_sources_stand_in_for_a_useless_search(self, ask, monkeypatch, found):

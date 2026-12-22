@@ -334,6 +334,16 @@ class TestSearch:
         hits = (await official.search("bash purr")).hits
         assert sorted(hit.url for hit in hits) == ["https://stackoverflow.com/q/1", "https://unix.stackexchange.com/q/1"]
 
+    async def test_repeated_address_keeps_the_place_of_its_first_result(self, api):
+        """Stack Overflow lists a question again when one of its answers fits too."""
+        api["search/excerpts"] = {"items": [
+            {"question_id": 1, "title": "bash purr first", "body": ""},
+            {"question_id": 2, "title": "bash purr second", "body": ""},
+            {"question_id": 1, "title": "bash purr an answer", "body": ""},
+        ]}
+        hits = [hit for hit in (await official.search("bash purr", 9)).hits if "stackoverflow" in hit.url]
+        assert [(hit.url[-1], hit.title) for hit in hits] == [("1", "bash purr first"), ("2", "bash purr second")]
+
     async def test_small_words_are_not_sent(self, api):
         api.update(NOTHING_FOUND)
         await official.search("How do I limit a service's memory with MemoryMax?")

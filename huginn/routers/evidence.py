@@ -87,9 +87,9 @@ def _from_search(found: SearchResponse) -> _Pages:
     )
     if not found.success:
         pages.error, pages.error_code = found.error or "The search failed", found.error_code
-    elif results and not pages.candidates:
+    elif results and not any(web_parts(r.get("url")) for r in results):
         pages.error, pages.error_code = "The search gave only results without a usable address", "search_failed"
-    elif not results or (found.metadata and found.metadata.low_relevance):
+    elif not pages.candidates or (found.metadata and found.metadata.low_relevance):
         pages.error, pages.error_code = "No search engine gave results that fit the question", "no_fitting_results"
     if pages.error:
         pages.candidates = []  # Passages from pages about something else would read like evidence.

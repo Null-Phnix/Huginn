@@ -119,7 +119,7 @@ def api(monkeypatch):
     async def get(url, params=None):
         asked.append((url, params or {}))
         for part, answer in answers.items():
-            if part in url:
+            if part != "asked" and part in url:
                 if isinstance(answer, Exception):
                     raise answer
                 return reply(answer)

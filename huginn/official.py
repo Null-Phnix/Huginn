@@ -577,6 +577,8 @@ async def search(query: str, limit: int = 5) -> Found:
     if failed and not any(given):
         who = "The other official sources have nothing that fits, and these failed" if given else "Every official source failed"
         raise OfficialSourceError(f"{who} ({'; '.join(failed)})")
-    turns = [hit for turn in zip_longest(*given) for hit in turn if hit]
-    # A question and its answers are separate results with one address.
-    return Found(list({hit.url: hit for hit in reversed(turns)}.values())[::-1][:limit], failed)
+    best: dict[str, Hit] = {}
+    for hit in (hit for turn in zip_longest(*given) for hit in turn if hit):
+        # A question and its answers are separate results with one address. The first keeps its place.
+        best.setdefault(hit.url, hit)
+    return Found(list(best.values())[:limit], failed)

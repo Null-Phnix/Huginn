@@ -6,7 +6,7 @@ import time
 import pytest
 
 from huginn import search_queue, starsearch_scrape
-from huginn.config import HuginnConfig, SearchConfig
+from huginn.config import HuginnConfig, SearchConfig, load_config
 from huginn.models import SearchRequest
 from huginn.routers import search as search_router
 from huginn.search_queue import EngineNotAskedError, Question, SearchBusyError, SearchQueue
@@ -438,6 +438,13 @@ class TestSettings:
     def test_number_that_would_end_the_pauses_is_not_taken(self, monkeypatch, value):
         monkeypatch.setenv("HUGINN_SEARCH_GAP_SECONDS", value)
         assert HuginnConfig().search.gap_seconds == 6.0
+
+    @pytest.mark.parametrize(("value", "seconds"), [("9", 9.0), ("-1", 6.0), (".nan", 6.0), ("soon", 6.0), ("[]", 6.0)])
+    def test_config_file_keeps_to_the_same_rule(self, monkeypatch, tmp_path, value, seconds):
+        monkeypatch.delenv("HUGINN_SEARCH_GAP_SECONDS")
+        file = tmp_path / "huginn.yaml"
+        file.write_text(f"search:\n  gap_seconds: {value}\n")
+        assert load_config(str(file)).search.gap_seconds == seconds
 
     def test_settings_reach_the_shared_queue(self, monkeypatch):
         monkeypatch.setattr(SEARCH_ENGINE_HEALTH, "block_pause_seconds", 300.0)
