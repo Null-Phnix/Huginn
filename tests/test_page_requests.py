@@ -290,7 +290,7 @@ class TestRowThatBeginsWithTheNumberOfTheQuestion:
                 ["Bo Second | Peru", "Cy Third | Fiji"],
             ),
             (
-                "<ul><li>2024: Ann Early</li><li>2025: shared<ul><li>Bo Second</li><li>Cy Third</li></ul></li>"
+                "<ul>" + "".join(f"<li>{year}: Someone from a far country</li>" for year in range(1960, 2025)) + "<li>2025: shared<ul><li>Bo Second</li><li>Cy Third</li></ul></li>"
                 "<li>2026: Di Last</li></ul>",
                 ["Bo Second", "Cy Third"],
             ),
