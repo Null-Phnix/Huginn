@@ -35,7 +35,7 @@ class AppState:
     scheduler: Optional[Scheduler] = None
     watcher: Optional[Any] = None
     crawl_tasks: dict = field(default_factory=dict)  # The work of each job that runs, by job ID.
-    background: Background = field(default_factory=Background)  # The jobs, until their webhooks are told.
+    background: Background = field(default_factory=Background)  # The jobs, until their webhooks are told, and the webhooks of the watches.
     browser_sessions: dict[str, dict[str, Any]] = field(default_factory=dict)
     browser_session_locks: dict[str, asyncio.Lock] = field(default_factory=dict)
     proxy_provider: Optional[Any] = None

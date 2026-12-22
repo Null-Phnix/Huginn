@@ -51,6 +51,7 @@ class Site:
     def __init__(self):
         self.links: dict[str, list[str]] = {}
         self.answers: dict[str, dict] = {}  # Metadata, for a page that is not a plain 200.
+        self.texts: dict[str, str] = {}
         self.read: list[str] = []
         self.options: dict = {}  # What the last page was asked for with.
         self.open_at_close: list[int] = []  # How many pages were open when a scraper was closed.
@@ -85,7 +86,7 @@ class Site:
         metadata = {"url": url, "status_code": 200, **self.answers.get(url, {})}
         if metadata["status_code"] >= 400:
             return ScrapeData(metadata=metadata)
-        return ScrapeData(markdown=f"The page {url}", links=self.links.get(url, []), metadata=metadata)
+        return ScrapeData(markdown=self.texts.get(url, f"The page {url}"), links=self.links.get(url, []), metadata=metadata)
 
     def _page_closed(self):
         self._open -= 1
@@ -787,7 +788,7 @@ async def test_schedule_that_could_never_run_is_refused(client, wrong):
 # ─── Restarts and Old Jobs ───────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("event", ["job.completed", "schedule.fired"])
+@pytest.mark.parametrize("event", ["job.completed", "schedule.fired", "page_changed"])
 async def test_webhook_on_its_way_arrives_before_the_service_stops(
     config, receiver, private_webhooks, site, clock, event
 ):
@@ -795,6 +796,10 @@ async def test_webhook_on_its_way_arrives_before_the_service_stops(
     async with running(config) as client:
         if event == "job.completed":
             await start(client, "/v1/crawl", url=HOME, webhook_url=receiver.hook)
+        elif event == "page_changed":
+            for text in ("Price: 10", "Price: 12"):
+                site.texts[HOME] = text
+                await client.post("/v1/watch", json={"url": HOME, "webhook_url": receiver.hook})
         else:
             await add_schedule(client, webhook_url=receiver.hook)
             clock.ahead = real_time.timedelta(days=1)

@@ -98,12 +98,9 @@ async def lifespan(app: FastAPI):
     # Cleanup
     logger.info("Shutting down Huginn...")
     await state.scheduler.stop()  # First, because it starts jobs.
-    await stop_jobs()
-    # Stop all watch monitoring tasks
     if state.watcher:
-        for url, task in list(state.watcher._monitor_tasks.items()):
-            task.cancel()
-            logger.info(f"Stopped monitoring {url}")
+        state.watcher.stop_all()  # Before the wait for the webhooks, because it starts some.
+    await stop_jobs()
     from .routers.browser_sessions import close_all_browser_sessions
     browser_session_drain = await close_all_browser_sessions()
     if browser_session_drain["failed"]:
