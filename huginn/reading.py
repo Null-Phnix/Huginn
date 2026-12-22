@@ -437,11 +437,12 @@ def _select(
         return []
     for row in numbered:
         selection.add(row, selection.room // 2)
-    _fill(selection, page, [passage for passage in found if passage not in intro], rows, wanted, query)
+    found = [passage for passage in found if passage not in intro]
+    _fill(selection, page, found, rows, _code_blocks(page, pieces), wanted, query)
     return sorted(selection.passages, key=_place)
 
 
-def _code_after(page: str, passages: list[_Passage]) -> dict[int, _Passage]:
+def _code_blocks(page: str, passages: list[_Passage]) -> dict[int, _Passage]:
     """The passages that open with a code block, by where they start.
 
     A text says what a command is for, and the block below it holds hardly a word of the question.
@@ -454,12 +455,19 @@ def _code_after(page: str, passages: list[_Passage]) -> dict[int, _Passage]:
 
 
 def _fill(
-    selection: _Selection, page: str, found: list[_Passage], rows: list[_Passage], wanted: set[str], query: str
+    selection: _Selection,
+    page: str,
+    found: list[_Passage],
+    rows: list[_Passage],
+    code: dict[int, _Passage],
+    wanted: set[str],
+    query: str,
 ) -> None:
     """Take the passages found, best first, and the rows that no word of the question names.
 
     Such a row can hold the answer: "Elevation" to "How tall is it?". It goes in after the
-    passages with a wanted word, so it pushes none of them out.
+    passages with a wanted word, so it pushes none of them out. A code block goes in with
+    the passage right before it.
     """
     room = selection.room - len(_GAP)
     found = [passage for passage in found if not passage.is_row or passage.size <= room]
@@ -470,7 +478,6 @@ def _fill(
         for passage in found
         if count_words(wanted, _words(f"{passage.heading} {page[passage.start : passage.end]}"))
     ]
-    code = _code_after(page, found)
     waiting = []
     for passage in matching:
         if not selection.add(passage):
