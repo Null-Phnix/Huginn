@@ -131,7 +131,23 @@ async def test_given_pages_are_all_that_is_read(client, web, site, model):  # no
     assert {c["url"] for c in done["citations"]} == {VET, PURR}
     assert (web, sorted(site.visits), done["depth_achieved"]) == ([], [PURR, VET, WALL], 1)
     assert "Is it healthy?" in model.prompts[0]
-    assert len((await _research(client, urls=[VET, PURR], max_sources=1))["citations"]) == 1
+    assert not any("max_sources" in warning for warning in done["warnings"])
+
+
+async def test_given_pages_beyond_max_sources_are_counted_in_a_warning(client, site):  # noqa: F811
+    done = await _research(client, urls=[VET, PURR, WALL, VET], max_sources=1)
+    assert site.visits == [VET]
+    assert "2 of the given pages were not read, because max_sources is 1" in done["warnings"]
+
+
+@pytest.mark.parametrize("contradictions", [True, 1, "none", {"1": 2}])
+async def test_contradictions_that_are_no_list_do_not_lose_the_report(client, model, contradictions):  # noqa: F811
+    usual = model.answer
+    model.answer = lambda prompt: (
+        {**answer, "contradictions": contradictions} if "contradictions" in (answer := usual(prompt)) else answer
+    )
+    done = await _research(client, urls=[VET, PURR])
+    assert done["success"] and done["summary"] == "Cats purr when content." and len(done["findings"]) > 1
 
 
 async def test_page_about_unusual_traffic_is_no_source(client, site):  # noqa: F811

@@ -187,7 +187,9 @@ class DeepResearcher:
         questions, rounds = [query, *(background_questions or [])], 0
         if urls:
             rounds = 1
-            await run.read(" ".join(questions), urls)
+            left = await run.read(" ".join(questions), urls)
+            if left:
+                run.warnings.append(f"{left} of the given pages were not read, because max_sources is {max_sources}")
         else:
             questions += await self._split(query) if depth > 1 else []
             while questions and rounds < depth and run.room:
@@ -253,7 +255,8 @@ class DeepResearcher:
         except HuginnRuntimeError as exc:
             warnings.append(f"The model gave no summary, and contradictions were not looked for: {own_words(exc)}")
             return " ".join(f.claim for f in findings[:5])
-        for pair in verdict.get("contradictions") or []:
+        contradictions = verdict.get("contradictions")
+        for pair in contradictions if isinstance(contradictions, list) else []:
             if not (isinstance(pair, list) and len(pair) == 2 and all(n in range(1, len(findings) + 1) for n in pair)):
                 continue
             one, other = (findings[n - 1] for n in pair)
@@ -318,14 +321,15 @@ class _Run:
             self.warnings.append(f"The search for '{question}' found nothing")
         return [url for result in results if (url := (result.metadata or {}).get("url"))]
 
-    async def read(self, question: str, urls: List[str]) -> None:
-        """Read pages until there are none left or *max_sources* is reached."""
+    async def read(self, question: str, urls: List[str]) -> int:
+        """Read pages until there are none left or *max_sources* is reached. Returns how many are left."""
         fresh = [url for url in dict.fromkeys(urls) if url not in self._visited]
         while fresh and self.room:
             size = min(_PAGES_AT_ONCE, self.room)
             batch, fresh = fresh[:size], fresh[size:]
             self._visited.update(batch)
             await asyncio.gather(*(self._read_page(question, url) for url in batch))
+        return len(fresh)
 
     async def _read_page(self, question: str, url: str) -> None:
         try:

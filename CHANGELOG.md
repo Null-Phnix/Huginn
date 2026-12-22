@@ -59,7 +59,7 @@
 - An engine is asked once in each turn. A failed page was asked for three times within two seconds before.
 - `/v1/research` waits for the same queue before it reads Bing.
 - **Brave is asked only by name.** It hides the addresses of its results on purpose, so it never gave one. The answer is now `links_hidden` in place of "no web results", and it does not count against the engine. Huginn does not follow the hidden links.
-- **Extraction fails when it found nothing.** An answer of the model that is no usable JSON, has another shape than the schema, or fills no field of it, is a failed job. It was a success with raw text or empty fields in it.
+- **Extraction fails when it found nothing.** An answer of the model that is no usable JSON, has another shape than the schema, or fills no field of it, is a failed job. It was a success with raw text or empty fields in it. An answer that was cut off fails too. Of several values in one answer, the last one that fits the schema counts, so an example or a citation such as `[1]` is not taken for the data.
 - An unknown template, and a `target_length` other than `brief`, `standard` or `comprehensive`, are refused with 422. So is an unknown `type` in a memory search.
 - `merge_strategy` is gone from the templates. It never had an effect.
 - Default models: `gpt-6-luna`, `claude-haiku-5-5`, `gemini-3.6-flash`, `grok-4.20-0309-non-reasoning` and `gpt-oss:20b`. Some of the old ones have ended or will soon. `HUGINN_LLM_MODEL` names another.
@@ -69,7 +69,7 @@
 - `huginn screenshot` has no `--full-page` and `--viewport` any more. They never had an effect.
 - `huginn_cli.py` prints JSON only, ends with 1 on a failure, and sends only what the API takes. `schedule create` needs a name.
 - Removed, because it did nothing or nothing used it: OCR for scanned PDFs read with Playwright (its packages were never installed), `ResearchAgent` and `ResearchSource` (use `DeepResearcher`), `store_finding`, `store_citation` and `store_snippet` of `ResearchMemory` (use `store_research`), and in `huginn_cli.py` `--start-urls`, the `pdf` format, and `--wait` and `--timeout` of `chart` and `flock`.
-- `/v1/research` with `urls` reads those pages and searches nothing.
+- `/v1/research` with `urls` reads those pages and searches nothing. `warnings` says how many were not read because of `max_sources`.
 - Ollama's cloud is not asked for JSON mode, which it does not support. A local Ollama is.
 - The cache holds at most 100 MB and 10,000 pages. The oldest leave first, and an expired page leaves without anybody asking for it.
 
@@ -105,7 +105,7 @@
 - **The official sources give pages that fit the question.** "How tall is Mount Everest?" gave Stack Overflow posts before the Wikipedia page. Now the kind of question decides who is asked: Wikipedia for all, Stack Exchange only for programming, PubMed only for medicine and life science. Each source keeps its own order and they take turns. Words that only ask ("on what date did") are not sent, and "sank" and "sinking" count as one word.
 - **An official source that fails is named.** Wikipedia answered HTTP 500 and the caller read that the official sources have nothing. Now the error names each failed source with its reason, `warnings` names it when other sources helped, and "have none" is said only when every source answered. A 5xx or 429 is tried once more after the time in `Retry-After`. A host that wants more than 5 seconds is left alone for that long.
 - **Search results that fit the question go first.** A page of results passes when 3 in 10 fit, and the other 7 were read as well. Each result now says how it fits in `metadata.fit` (`full`, `partial` or `none`). One that shares no word with the question is listed, and its page is not read. `/v1/evidence` names it in `skipped`.
-- **A watch reported a bot check as a change of the page.** A page that cannot be read is now an error, and the last good version stays. `selectors` had no effect and now limit the watch. A second `POST /v1/watch` for a page that changed reports the change.
+- **A watch reported a bot check as a change of the page.** A page that cannot be read is now an error, and the last good version stays. `selectors` had no effect and now limit the watch. A second `POST /v1/watch` for a page that changed reports the change. No request waits for the webhook, and a webhook on its way still arrives when the page is watched again or the service stops.
 - **Map gave sitemap files as pages.** It now follows sitemap indexes, keeps to the site by its host name, and gives an error when it could read nothing, also with `sitemap: "only"`. Only a site without a sitemap gives an empty list.
 - **Research works.** It searches, reads the pages, checks each quote on its page, asks follow-up questions in each round, and says so when there was no page or no usable answer of the model. Without a key it stops before it reads anything. It was a success with an empty report, and a bot check could be one of its sources.
 - **The research memory works.** Listing reports always failed, and two first uses at the same time broke it.
