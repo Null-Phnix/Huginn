@@ -12,6 +12,7 @@ Run:
 """
 
 import logging
+import sqlite3
 from contextlib import asynccontextmanager
 from typing import Optional
 
@@ -23,7 +24,7 @@ from slowapi.errors import RateLimitExceeded
 from . import __version__, _branding
 from .browser import BrowserManager
 from .config import HuginnConfig
-from .errors import HuginnRuntimeError
+from .errors import HuginnRuntimeError, is_own_fault
 from .job_store import JobStore
 
 # ─── Module-level LLM helpers (re-exported from huginn.llm) ───────────────────
@@ -41,35 +42,26 @@ from .proxy import build_proxy_provider
 from .replay_log import ReplayLog
 from .scheduler import Scheduler
 from .searcher import configure_search
-from .state import get_state, limiter, reset_state
+from .state import AppState, get_state, limiter, reset_state
 from .tasks import end_interrupted_jobs, register_scheduler_handlers, stop_jobs
 from .utils import make_verify_api_key
+from .web_address import own_words
 
 logger = logging.getLogger(__name__)
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    """Startup and shutdown lifecycle."""
-    state = get_state()
-    config = app.state.config
-
-    logging.basicConfig(
-        level=getattr(logging, config.log_level),
-        format="%(asctime)s %(name)s %(levelname)s %(message)s",
-    )
-
-    # Ensure data directory exists
-    config.ensure_data_dir()
-
-    # Initialize job store
-    state.job_store = JobStore(config.db_path)
-    await state.job_store.init()
-    await end_interrupted_jobs()
-
-    # Initialize replay log (shares the same data directory)
-    state.replay_log = ReplayLog(config.db_path)
-    await state.replay_log.init()
+async def _start(state: AppState, config: HuginnConfig) -> None:
+    try:
+        config.ensure_data_dir()
+        state.job_store = JobStore(config.db_path)
+        await state.job_store.init()
+        await end_interrupted_jobs()
+        # The replay log shares the same data directory.
+        state.replay_log = ReplayLog(config.db_path)
+        await state.replay_log.init()
+    except (OSError, sqlite3.Error) as exc:
+        why = getattr(exc, "sqlite_errorname", None) or own_words(exc)
+        raise HuginnRuntimeError(f"The data folder {config.data_dir} or its database cannot be used ({why})") from exc
 
     # Initialize browser
     state.browser = BrowserManager(config=config.browser)
@@ -93,11 +85,11 @@ async def lifespan(app: FastAPI):
     logger.info(f"Huginn started on {config.server.host}:{config.server.port}")
     logger.info(f"Browser: backend={state.browser.backend}, headless={config.browser.headless}, stealth={config.browser.stealth_mode}")
 
-    yield
 
-    # Cleanup
-    logger.info("Shutting down Huginn...")
-    await state.scheduler.stop()  # First, because it starts jobs.
+async def _stop(state: AppState) -> None:
+    """Close what _start() opened, also when it did not get to the end. An open database keeps the process alive."""
+    if state.scheduler:
+        await state.scheduler.stop()  # First, because it starts jobs.
     if state.watcher:
         state.watcher.stop_all()  # Before the wait for the webhooks, because it starts some.
     await stop_jobs()
@@ -110,13 +102,39 @@ async def lifespan(app: FastAPI):
         )
     elif browser_session_drain["closed"]:
         logger.info("Closed tracked StarSearch browser sessions: %s", browser_session_drain)
-    await state.browser.stop()
-    await state.job_store.close()
+    if state.browser:
+        await state.browser.stop()
+    if state.job_store:
+        await state.job_store.close()
     if state.replay_log:
         await state.replay_log.close()
 
     # Reset state for next run
     reset_state()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Startup and shutdown lifecycle."""
+    state = get_state()
+    config = app.state.config
+
+    logging.basicConfig(
+        level=getattr(logging, config.log_level),
+        format="%(asctime)s %(name)s %(levelname)s %(message)s",
+    )
+
+    try:
+        await _start(state, config)
+    except Exception as exc:
+        logger.error("Huginn did not start: %s", own_words(exc), exc_info=is_own_fault(exc))
+        await _stop(state)
+        raise
+
+    yield
+
+    logger.info("Shutting down Huginn...")
+    await _stop(state)
 
 
 def create_app(config: Optional[HuginnConfig] = None) -> FastAPI:

@@ -39,9 +39,7 @@ def clean_log(caplog):
     """The server logs at INFO. A traceback counts too."""
     caplog.set_level(logging.INFO)
     yield
-    # The crawler still logs the whole text of an error.
-    records = [record for record in caplog.get_records("call") if record.name != "huginn.crawler"]
-    assert "Secret" not in "\n".join(map(logging.Formatter().format, records))
+    assert "Secret" not in "\n".join(map(logging.Formatter().format, caplog.get_records("call")))
 
 
 class UnprintableError(Exception):

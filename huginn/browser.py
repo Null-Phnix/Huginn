@@ -176,7 +176,7 @@ class StarSearchBackend:
             logger.info(f"StarSearch backend connected to {self.socket_path}")
             return True
         except Exception as exc:
-            logger.warning(f"StarSearch: failed to connect to {self.socket_path}: {text_of(exc)}")
+            logger.warning(f"StarSearch: failed to connect to {self.socket_path}: {own_words(exc)}")
             self._connected = False
             return False
 
@@ -366,10 +366,12 @@ class BrowserManager:
                 args=launch_args,
             )
         except Exception as e:
-            logger.error(f"Failed to launch browser: {text_of(e)}")
+            logger.error(f"Failed to launch browser: {own_words(e)}")
             if self._playwright:
                 await self._playwright.stop()
                 self._playwright = None
+            if "Executable doesn't exist" in text_of(e):
+                raise HuginnRuntimeError("Playwright has no Chromium here. Run: playwright install chromium") from e
             raise
         logger.info(f"Browser launched (headless={self.headless}, stealth={self.stealth})")
 

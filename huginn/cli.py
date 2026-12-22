@@ -903,6 +903,8 @@ def serve_cmd(host, port, config, no_stealth, no_headless, api_key, log_level):
         load_dotenv()
     except ImportError:
         pass
+    import logging
+
     import uvicorn
 
     from .api import create_app
@@ -930,6 +932,8 @@ def serve_cmd(host, port, config, no_stealth, no_headless, api_key, log_level):
             _note(f"Error: {exc}"); sys.exit(1)
 
     console.print(f"[green]Starting server on {cfg.server.host}:{cfg.server.port}[/green]")
+    # lifespan() says in one line why a start failed. uvicorn would add the whole traceback.
+    logging.getLogger("uvicorn.error").addFilter(lambda record: not record.getMessage().startswith("Traceback"))
     uvicorn.run(
         create_app(cfg),
         host=cfg.server.host,
