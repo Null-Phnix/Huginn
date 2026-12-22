@@ -13,6 +13,7 @@ from typing import Any, Optional
 from slowapi import Limiter
 from slowapi.util import get_remote_address
 
+from .background import Background
 from .browser import BrowserManager
 from .config import HuginnConfig
 from .job_store import JobStore
@@ -33,7 +34,8 @@ class AppState:
     replay_log: Optional[ReplayLog] = None
     scheduler: Optional[Scheduler] = None
     watcher: Optional[Any] = None
-    crawl_tasks: dict = field(default_factory=dict)
+    crawl_tasks: dict = field(default_factory=dict)  # The work of each job that runs, by job ID.
+    background: Background = field(default_factory=Background)  # The jobs, until their webhooks are told.
     browser_sessions: dict[str, dict[str, Any]] = field(default_factory=dict)
     browser_session_locks: dict[str, asyncio.Lock] = field(default_factory=dict)
     proxy_provider: Optional[Any] = None

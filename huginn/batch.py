@@ -45,11 +45,16 @@ class BatchResult:
 async def scrape_batch(req: FlockRequest, browser: BrowserManager, config: HuginnConfig) -> BatchResult:
     """Scrape every address of the request. One that fails does not stop the others."""
     batch = _Batch(req, browser, config)
+    pages = [asyncio.create_task(batch.scrape_one(url)) for url in req.urls]
     try:
-        items = await asyncio.gather(*(batch.scrape_one(url) for url in req.urls))
+        await asyncio.wait(pages)
     finally:
+        # Once only: a second cancel would cut off the closing of a page.
+        for page in pages:
+            page.cancel()
+        await asyncio.gather(*pages, return_exceptions=True)
         await batch.scraper.close()
-    return BatchResult(list(items), batch.warnings)
+    return BatchResult([page.result() for page in pages], batch.warnings)
 
 
 class _Batch:

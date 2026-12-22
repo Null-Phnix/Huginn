@@ -16,6 +16,7 @@ from .batch import scrape_batch
 from .crawler import Crawler, CrawlResult
 from .errors import HuginnValueError, text_of
 from .extractor import Extractor
+from .job_store import INTERRUPTED
 from .models import CrawlRequest, DistillRequest, FlockRequest, OutputFormat, ScrapeData
 from .state import get_state
 from .utils import scrape_options_kwargs, sse_event
@@ -23,8 +24,6 @@ from .web_address import own_words
 from .webhook import fire_webhook_for_job
 
 logger = logging.getLogger(__name__)
-
-_CANCELLED = "Job cancelled"
 
 
 # ─── Starting and Ending Jobs ───────────────────────────────────────────────
@@ -35,7 +34,7 @@ async def _start_job(job_type: str, run: Callable, req: BaseModel) -> str:
     job_id = await state.job_store.create_job(
         job_type, req.model_dump(mode="json", exclude_none=True), ttl=state.config.server.job_ttl
     )
-    state.crawl_tasks[job_id] = asyncio.create_task(run(job_id, req))
+    state.crawl_tasks[job_id] = state.background.start(run(job_id, req))
     return job_id
 
 
@@ -57,12 +56,30 @@ async def cancel_job(job_id: str) -> Optional[str]:
     A job that is over keeps its state and its result.
     """
     state = get_state()
+    # First, because a job that is stopped without this was interrupted.
+    await state.job_store.update_job(job_id, status="cancelled", error="Job cancelled")
     task = state.crawl_tasks.pop(job_id, None)
     if task:
         task.cancel()
-    await state.job_store.update_job(job_id, status="cancelled", error=_CANCELLED)
     job = await state.job_store.get_job(job_id)
     return job["status"] if job else None
+
+
+async def stop_jobs() -> None:
+    """Interrupt the jobs that run, and give their webhooks time to be told."""
+    state = get_state()
+    for task in state.crawl_tasks.values():
+        task.cancel()
+    await state.background.end()
+
+
+async def end_interrupted_jobs() -> None:
+    """End the jobs that a crash cut off, and tell their webhooks. Only for the start of the service."""
+    state = get_state()
+    for job in await state.job_store.fail_interrupted_jobs():
+        webhook_url = json.loads(job["request_json"]).get("webhook_url")
+        if webhook_url:
+            state.background.start(_tell_webhook(webhook_url, job["id"]))
 
 
 async def _run_job(job_id: str, webhook_url: Optional[str], work: Callable[[], Awaitable[dict]]) -> None:
@@ -76,7 +93,8 @@ async def _run_job(job_id: str, webhook_url: Optional[str], work: Callable[[], A
         await job_store.update_job(job_id, status="running")
         await job_store.update_job(job_id, **await work())
     except asyncio.CancelledError:
-        await job_store.update_job(job_id, status="cancelled", error=_CANCELLED)
+        # Nothing changes for a job that was cancelled or deleted: that is stored already.
+        await job_store.update_job(job_id, status="failed", error=INTERRUPTED)
     except Exception as e:
         logger.error(f"Job {job_id} failed: {text_of(e)}", exc_info=True)
         await job_store.update_job(job_id, status="failed", error=own_words(e))
