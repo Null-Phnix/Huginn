@@ -594,7 +594,11 @@ paths:
 
         With *urls*, each of those pages is read and nothing is searched or
 
-        replaced, so ``max_sources`` applies to a search only.
+        replaced, so ``max_sources`` applies to a search only. A page that a
+
+        search found and that just timed out is left out for three minutes,
+
+        unless this request gives it more time. ``skipped`` names it.
 
         No model is used, so the text is always quoted from the page, without the
 

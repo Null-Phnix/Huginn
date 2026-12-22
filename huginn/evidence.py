@@ -8,6 +8,8 @@ the pages that could not be read.
 from __future__ import annotations
 
 import asyncio
+import math
+import time
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -24,8 +26,13 @@ CONCURRENCY = 4
 # Seconds after which one more page is opened beside a slow one. Most pages take 2 to 5.
 SLOW_AFTER = 8.0
 
+# How long a page that timed out is left out of the pages a search found.
+SLOW_PAGE_REST = 180.0
+
 Fetch = Callable[[str], Awaitable[ScrapeResponse]]
 
+# A page that timed out: when it may be tried again, and the milliseconds that were too few.
+_too_slow: dict[str, tuple[float, int]] = {}
 _left_running: set[asyncio.Task[Any]] = set()  # The event loop alone does not keep a task alive.
 
 
@@ -62,6 +69,27 @@ def spread_over_sites(candidates: list[Candidate], per_site: int = MAX_PER_SITE)
 
 def _skip(candidate: Candidate, reason: str) -> SkippedSource:
     return SkippedSource(url=without_credentials(candidate.url), reason=reason)
+
+
+def note_timeout(url: str, timeout_ms: int) -> None:
+    """Remember for a while that the page did not load within *timeout_ms*."""
+    now = time.monotonic()
+    for page in [page for page, (until, _) in _too_slow.items() if until <= now]:
+        del _too_slow[page]
+    _too_slow[_page(url)] = (now + SLOW_PAGE_REST, timeout_ms)
+
+
+def without_slow_pages(candidates: list[Candidate], timeout_ms: int) -> tuple[list[Candidate], list[SkippedSource]]:
+    """The candidates to read, and those that just timed out and would get no more time now."""
+    now, kept, skipped = time.monotonic(), [], []
+    for candidate in candidates:
+        until, too_few = _too_slow.get(_page(candidate.url), (0.0, 0))
+        if until <= now or timeout_ms > too_few:
+            kept.append(candidate)
+        else:
+            reason = f"It timed out a short while ago, so it is not tried again for {math.ceil(until - now)} seconds"
+            skipped.append(_skip(candidate, reason))
+    return kept, skipped
 
 
 def _as_source(candidate: Candidate, response: ScrapeResponse) -> EvidenceSource | SkippedSource:

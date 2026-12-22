@@ -8,8 +8,16 @@ from fastapi import APIRouter, Depends, Request
 from .. import official
 from ..browser_places import BrowserBusyError, shared_places
 from ..config import HuginnConfig
-from ..evidence import MAX_PER_SITE, Candidate, gather, spread_over_sites
+from ..evidence import (
+    MAX_PER_SITE,
+    Candidate,
+    gather,
+    note_timeout,
+    spread_over_sites,
+    without_slow_pages,
+)
 from ..models import (
+    ErrorCode,
     EvidenceRequest,
     EvidenceResponse,
     ScrapeRequest,
@@ -167,7 +175,9 @@ def create_evidence_router(config: HuginnConfig, verify_api_key) -> APIRouter:
         """Search, read the best pages, and return what stands first and the passages that fit.
 
         With *urls*, each of those pages is read and nothing is searched or
-        replaced, so ``max_sources`` applies to a search only.
+        replaced, so ``max_sources`` applies to a search only. A page that a
+        search found and that just timed out is left out for three minutes,
+        unless this request gives it more time. ``skipped`` names it.
         No model is used, so the text is always quoted from the page, without the
         addresses of its links and images.
         """
@@ -185,6 +195,8 @@ def create_evidence_router(config: HuginnConfig, verify_api_key) -> APIRouter:
                     error_code=pages.error_code,
                     retry_after_seconds=pages.retry_after,
                 )
+            pages.candidates, too_slow = without_slow_pages(pages.candidates, req.timeout_per_page)
+            pages.not_read += too_slow
 
         async def fetch(url: str) -> ScrapeResponse:
             page = ScrapeRequest(
@@ -195,7 +207,10 @@ def create_evidence_router(config: HuginnConfig, verify_api_key) -> APIRouter:
                 timeout=req.timeout_per_page,
                 max_retries=0,
             )
-            return await _do_scrape(request, page, config)
+            answer = await _do_scrape(request, page, config)
+            if answer.error_code == ErrorCode.TIMEOUT:
+                note_timeout(url, req.timeout_per_page)
+            return answer
 
         with shared_places() as reader:
             sources, skipped = await gather(pages.candidates, fetch, wanted, per_site=pages.per_site if req.urls is None else None)

@@ -12,6 +12,7 @@ from httpx import ASGITransport, AsyncClient
 from huginn import evidence as evidence_module
 from huginn import official
 from huginn.api import create_app
+from huginn.errors import StarSearchError
 from huginn.evidence import Candidate, gather, spread_over_sites
 from huginn.models import (
     ScrapeData,
@@ -23,6 +24,7 @@ from huginn.models import (
 from huginn.official import Found, Hit, NothingToSearchError, OfficialSourceError
 from huginn.routers import evidence as evidence_router
 from huginn.routers.scrape import _page_response
+from huginn.utils import UnreadablePageError
 
 
 def page(url, text="Cats purr."):
@@ -288,6 +290,34 @@ class TestRoute:
         answer = await ask()
         assert [page.url for page in ask.asked["pages"]] == ["https://a.example/a"]
         assert "share no word" in answer["skipped"][0]["reason"]
+
+    async def test_page_that_timed_out_does_not_make_the_next_caller_wait(self, ask, monkeypatch):
+        monkeypatch.setattr(evidence_module, "_too_slow", {})
+        read_page, slow = evidence_router._do_scrape, "https://a.example/a"
+
+        async def scrape(request, req, config):
+            answer = await read_page(request, req, config)
+            code = UnreadablePageError.because(StarSearchError("navigate", "NavigationTimeout"), slow).code
+            return ScrapeResponse(success=False, error="Timed out", error_code=code) if req.url == slow else answer
+
+        async def opened(**body):
+            ask.asked["pages"].clear()
+            answer = await ask(**body)
+            return slow in [page.url for page in ask.asked["pages"]], answer
+
+        monkeypatch.setattr(evidence_router, "_do_scrape", scrape)
+        assert (await opened())[0] is True
+
+        again, answer = await opened()
+        assert again is False
+        assert [(s["url"], "timed out a short while ago" in s["reason"]) for s in answer["skipped"]] == [(slow, True)]
+        assert [s["url"] for s in answer["sources"]] == ["https://b.example/b", "https://c.example/c"]
+
+        assert (await opened(urls=[slow]))[0] is True  # The caller asked for this very page.
+        assert (await opened(timeout_per_page=60_000))[0] is True  # It gets more time than before.
+        monkeypatch.setattr(evidence_module, "SLOW_PAGE_REST", 0.0)
+        assert (await opened(timeout_per_page=90_000))[0] is True
+        assert (await opened())[0] is True  # The rest is over.
 
     async def test_question_is_used_to_search_and_to_read(self, ask):
         answer = await ask(max_sources=2, chars_per_source=900)

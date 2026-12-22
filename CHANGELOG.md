@@ -14,6 +14,7 @@
 - A caller that has no turn within 30 seconds gets `search_busy` with `retry_after_seconds`. `circuit_open` names a time too.
 - Settings: `HUGINN_SEARCH_GAP_SECONDS`, `HUGINN_SEARCH_WAIT_SECONDS`, `HUGINN_SEARCH_CACHE_SECONDS`, `HUGINN_SEARCH_BLOCK_PAUSE_SECONDS`.
 - The official APIs are told the exact version of Huginn in the `User-Agent` header. `HUGINN_API_CONTACT` adds a contact, and is empty unless you set it.
+- A page that timed out is left out of the next answers of `/v1/evidence` for three minutes, so not every caller waits for it. `skipped` says so. A page named in `urls` is always read, and so is one that now gets more time.
 - `HUGINN_CONTACT` adds a contact of your own to the `User-Agent` header of direct requests. It is empty unless you set it.
 - `DELETE /v1/memory/reports/{id}`, which the README named and which did not exist.
 - `/v1/map` has `warnings`: the sitemaps that could not be read.
@@ -80,6 +81,7 @@
 - The cache holds at most 100 MB and 10,000 pages. The oldest leave first, and an expired page leaves without anybody asking for it.
 
 ### Fixed
+- A page that StarSearch could not load in time has the error code `timeout`. It had `navigation_failed`.
 - `benchmarks/bench.py` saves its result. It crashed just before that. The README has new measured numbers: the old ones said less memory than the program printed.
 - Two requests at the same time could swap their `skip_tls_verification`, and one page could get the status of another. Each now keeps its own.
 - A failed `click`, `type`, `scroll`, `evaluate`, `go_back` or `go_forward` in a browser session is no longer marked `retryable`, because it may have been done. A text that was typed only in part has the code `type_incomplete` and says how much was typed.

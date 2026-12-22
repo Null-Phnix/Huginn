@@ -937,7 +937,7 @@
           "Research"
         ],
         "summary": "Evidence",
-        "description": "Search, read the best pages, and return what stands first and the passages that fit.\n\nWith *urls*, each of those pages is read and nothing is searched or\nreplaced, so ``max_sources`` applies to a search only.\nNo model is used, so the text is always quoted from the page, without the\naddresses of its links and images.",
+        "description": "Search, read the best pages, and return what stands first and the passages that fit.\n\nWith *urls*, each of those pages is read and nothing is searched or\nreplaced, so ``max_sources`` applies to a search only. A page that a\nsearch found and that just timed out is left out for three minutes,\nunless this request gives it more time. ``skipped`` names it.\nNo model is used, so the text is always quoted from the page, without the\naddresses of its links and images.",
         "operationId": "evidence_v1_evidence_post",
         "parameters": [
           {
