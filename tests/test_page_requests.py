@@ -4,12 +4,13 @@ import asyncio
 import base64
 import sys
 from types import SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from aiohttp import web
 from httpx import ASGITransport, AsyncClient
 
-from huginn import cache, circuit_breaker, starsearch_scrape
+from huginn import cache, circuit_breaker, starsearch_scrape, searcher
 from huginn.api import create_app
 from huginn.config import HuginnConfig
 from huginn.proxy import ProxyEndpoint, StaticProxyProvider
@@ -23,6 +24,7 @@ async def service(monkeypatch):
     """The API with a browser that shows ``service.html`` and notes each visit."""
     reset_state()
     monkeypatch.setattr(circuit_breaker, "_cb_registry", {})
+    monkeypatch.setattr(searcher, "SEARCH_ENGINE_HEALTH", searcher.SearchEngineHealthRegistry())
     monkeypatch.setenv("HUGINN_STARSEARCH_TCP", "127.0.0.1:1")
     await cache.invalidate_cache()
     config = HuginnConfig()
@@ -315,3 +317,39 @@ class TestRowThatBeginsWithTheNumberOfTheQuestion:
         service.html = f"<title>The final</title><main><h1>The final</h1><p>A match.</p>{other}{told}{other}</main>"
         answer = await service(url=PAGE, query="What was the score of the final?", max_chars=800)
         assert "1-0" in answer["data"]["markdown"]
+
+
+class TestWordsSentToTheSearchEngine:
+    @pytest.mark.parametrize(
+        ("question", "sent"),
+        [
+            ("How many bones does an adult human have?", "bones adult human"),
+            ("Who won the 2026 Nobel Prize in Physics and for what?", "won 2026 Nobel Prize in Physics"),
+            ("How do I get rid of \"blue screen of death\" on a laptop?", "get rid \"blue screen of death\" laptop"),
+            ("what is the best c++ library for json site:example.org -java", "best c++ library for json site:example.org -java"),
+            ("Which foods are not safe for dogs or cats?", "foods not safe for dogs or cats"),
+            ("Who wrote The Lord of the Rings and when?", "wrote The Lord of the Rings"),
+            ("How do I write a will in Ohio?", "write a will Ohio"),
+        ],
+    )
+    async def test_bing_gets_the_words_that_carry_the_question(self, service, question, sent):
+        await service("/v1/search", query=question, search_options={"engine": "bing"}, scrape_results=False)
+        assert parse_qs(urlsplit(service.visits[0]).query)["q"] == [sent]
+
+    @pytest.mark.parametrize(
+        "question",
+        [
+            "how tall is Everest",
+            "How I Met Your Mother Schauspieler und Rollen in der letzten Staffel",
+            "Was ist der höchste Berg in den Alpen und wie hoch ist er?",
+            "Quel est le plus haut sommet de France et qui y est monté ?",
+            "富士山の高さは何メートルですか",
+        ],
+    )
+    async def test_short_query_and_other_languages_go_unchanged(self, service, question):
+        await service("/v1/search", query=question, search_options={"engine": "bing"}, scrape_results=False)
+        assert parse_qs(urlsplit(service.visits[0]).query)["q"] == [question]
+
+    async def test_duckduckgo_gets_the_whole_question(self, service):
+        await service("/v1/search", query=PRIZE_QUESTION, search_options={"engine": "duckduckgo"}, scrape_results=False)
+        assert parse_qs(urlsplit(service.visits[0]).query)["q"] == [PRIZE_QUESTION]

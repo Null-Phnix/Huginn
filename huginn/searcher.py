@@ -34,6 +34,7 @@ from .reading import fair_share
 from .scraper import Scraper
 from .search_filters import EngineFilters, SearchFilters, filters_for
 from .search_queue import EngineNotAskedError, Question, SearchBusyError, SearchQueue
+from .search_text import without_asking
 from .utils import (
     _map_exception_to_error_code,
     build_egress_metadata,
@@ -530,10 +531,11 @@ class Searcher:
         if paused := self.health_registry.paused_for(engine):
             raise _PausedError(engine, paused)
         started = time.monotonic()
+        asked = without_asking(request.query) if engine == "bing" else request.query
         try:
             results = await when_free(
                 lambda: starsearch_scrape.search_web(
-                    engine, request.query, request.limit, proxy=self.proxy, params=request.filters[engine].params
+                    engine, asked, request.limit, proxy=self.proxy, params=request.filters[engine].params
                 ),
                 request.wait_until,
             )
