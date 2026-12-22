@@ -6,6 +6,7 @@
 - **One queue for all searches.** An engine gets one search at a time, in the order the callers came, and rests at least 6 seconds after each. The same search within 5 minutes is answered from memory and marked `cached`. Callers that ask the same at the same time share one search.
 - A caller that has no turn within 30 seconds gets `search_busy` with `retry_after_seconds`. `circuit_open` names a time too.
 - Settings: `HUGINN_SEARCH_GAP_SECONDS`, `HUGINN_SEARCH_WAIT_SECONDS`, `HUGINN_SEARCH_CACHE_SECONDS`, `HUGINN_SEARCH_BLOCK_PAUSE_SECONDS`.
+- The official APIs are told the exact version of Huginn in the `User-Agent` header. `HUGINN_API_CONTACT` adds a contact, and is empty unless you set it.
 
 ### Changed
 - An engine that answers with a bot check or HTTP 429 is left alone for 5 minutes at once, and twice as long each time it happens again, up to one hour. It was 30 seconds, after two failures.

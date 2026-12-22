@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import os
 import re
 import time
 from collections.abc import Awaitable, Callable
@@ -27,13 +28,13 @@ import httpx
 import markdownify
 from bs4 import BeautifulSoup
 
+from . import __version__
 from .page_content import make_links_absolute
 from .question import Kind, is_about, kind_of, names_in, search_words
 from .web_address import has_default_port, own_words
 
 logger = logging.getLogger(__name__)
 
-_HEADERS = {"User-Agent": "Huginn/1.3 (+https://github.com/Null-Phnix/Huginn)"}
 _TIMEOUT = 15.0
 _STACK_API = "https://api.stackexchange.com/2.3"
 _NCBI_API = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
@@ -102,9 +103,20 @@ class Hit:
     description: str = ""  # What the page is about, in the source's own words.
 
 
+def _user_agent() -> str:
+    """The software and its version, which Wikimedia asks for.
+
+    HUGINN_API_CONTACT adds a way to reach whoever runs it. Each API gets to see
+    that, so it is empty unless someone sets it.
+    """
+    contact = re.sub(r"[^ -~]|[()]", "", os.environ.get("HUGINN_API_CONTACT", "")).strip()
+    about = "+https://github.com/Null-Phnix/Huginn" + (f"; {contact}" if contact else "")
+    return f"Huginn/{__version__} ({about})"
+
+
 async def _get(url: str, params: Optional[dict[str, Any]] = None) -> httpx.Response:
     try:
-        async with httpx.AsyncClient(headers=_HEADERS, timeout=_TIMEOUT, trust_env=False) as client:
+        async with httpx.AsyncClient(headers={"User-Agent": _user_agent()}, timeout=_TIMEOUT, trust_env=False) as client:
             response = await client.get(url, params=params)
     except httpx.HTTPError as exc:
         raise OfficialSourceError(f"The API could not be reached: {type(exc).__name__}") from exc

@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 import httpx
 import pytest
 
+import huginn
 from huginn import official
 from huginn.models import OutputFormat, ScrapeData, ScrapeRequest
 from huginn.routers.scrape import _page_response
@@ -592,3 +593,24 @@ class TestFailures:
         monkeypatch.setattr(official, "_RETRY_PAUSE", 0.0)
         await official._get_ncbi("https://eutils.example/")
         assert api.asked_at[1] - api.asked_at[0] >= official._NCBI_PAUSE
+
+
+@pytest.mark.parametrize(
+    ("contact", "added"),
+    [(None, ""), ("  ", ""), ("https://ops.example/huginn", "; https://ops.example/huginn"), ("a\r\nX-Key: (b)é", "; aX-Key: b")],
+)
+async def test_api_is_told_which_software_asks_and_no_contact_unless_set(monkeypatch, contact, added):
+    seen = []
+
+    def answer(request):
+        seen.append(request.headers["User-Agent"])
+        return httpx.Response(200, json={})
+
+    real = httpx.AsyncClient
+    transport = httpx.MockTransport(answer)
+    monkeypatch.setattr(official.httpx, "AsyncClient", lambda **options: real(**{**options, "transport": transport}))
+    monkeypatch.delenv("HUGINN_API_CONTACT", raising=False)
+    if contact is not None:
+        monkeypatch.setenv("HUGINN_API_CONTACT", contact)
+    await official._get("https://api.example/")
+    assert seen == [f"Huginn/{huginn.__version__} (+https://github.com/Null-Phnix/Huginn{added})"]
