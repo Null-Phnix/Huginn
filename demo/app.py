@@ -32,22 +32,40 @@ def check_health(api_key: str) -> dict:
         return {"error": str(e)}
 
 
-def scrape_url(api_key: str, url: str, formats: list, webhook_url: str = "") -> dict:
-    client = get_client(api_key)
-    payload = {"url": url, "formats": formats}
-    if webhook_url:
-        payload["webhook_url"] = webhook_url
-    r = client.post("/v1/probe", json=payload)
+def scrape_url(api_key: str, url: str, formats: list) -> dict:
+    r = get_client(api_key).post("/v1/probe", json={"url": url, "formats": formats}, timeout=120)
     r.raise_for_status()
     return r.json()
 
 
 def crawl_url(api_key: str, url: str, max_depth: int, limit: int, webhook_url: str = "") -> dict:
+    """Start a crawl and wait for its end."""
     client = get_client(api_key)
-    payload = {"url": url, "maxDepth": max_depth, "limit": limit}
+    payload = {"url": url, "max_depth": max_depth, "limit": limit}
     if webhook_url:
         payload["webhook_url"] = webhook_url
     r = client.post("/v1/sweep", json=payload)
+    r.raise_for_status()
+    job = f"/v1/sweep/{r.json()['id']}"
+    while True:
+        r = client.get(job)
+        r.raise_for_status()
+        if r.json()["status"] in ("completed", "failed", "cancelled"):
+            return r.json()
+        time.sleep(1)
+
+
+def create_schedule(api_key: str, name: str, job_type: str, cron: str, request: dict, webhook_url: str = "") -> dict:
+    payload = {"name": name, "job_type": job_type, "cron": cron, "request": request}
+    if webhook_url:
+        payload["webhook_url"] = webhook_url
+    r = get_client(api_key).post("/v1/schedule", json=payload)
+    r.raise_for_status()
+    return r.json()
+
+
+def get_schedules(api_key: str) -> list:
+    r = get_client(api_key).get("/v1/schedule")
     r.raise_for_status()
     return r.json()
 
@@ -102,8 +120,6 @@ with tab_scrape:
             default=["markdown"],
         )
 
-    webhook_url = st.text_input("Webhook URL (optional)", placeholder="https://your-endpoint.com/callback")
-
     if st.button("Scrape", type="primary", use_container_width=True):
         if not api_key:
             st.error("Enter API key in sidebar")
@@ -115,25 +131,28 @@ with tab_scrape:
             with st.spinner("Scraping..."):
                 try:
                     start = time.time()
-                    result = scrape_url(api_key, url, formats, webhook_url)
+                    result = scrape_url(api_key, url, formats)
                     elapsed = time.time() - start
 
-                    st.success(f"Done in {elapsed:.2f}s")
+                    if result["success"]:
+                        st.success(f"Done in {elapsed:.2f}s")
+                    else:
+                        st.error(result.get("error"))
 
                     for fmt in formats:
-                        if fmt == "markdown" and "markdown" in result.get("data", {}):
+                        if fmt == "markdown" and "markdown" in (result.get("data") or {}):
                             md = result["data"]["markdown"]
                             st.markdown("**Markdown**")
                             st.markdown(md[:2000] + ("..." if len(md) > 2000 else ""), unsafe_allow_html=False)
-                        elif fmt == "html" and "html" in result.get("data", {}):
+                        elif fmt == "html" and "html" in (result.get("data") or {}):
                             st.markdown("**HTML**")
                             st.code(result["data"]["html"][:2000], language="html")
-                        elif fmt == "links" and "links" in result.get("data", {}):
+                        elif fmt == "links" and "links" in (result.get("data") or {}):
                             links = result["data"]["links"]
                             st.markdown(f"**Links ({len(links)} found)**")
                             for link in links[:50]:
                                 st.markdown(f"- {link}")
-                        elif fmt == "screenshot" and "screenshot" in result.get("data", {}):
+                        elif fmt == "screenshot" and "screenshot" in (result.get("data") or {}):
                             import base64
                             img_data = result["data"]["screenshot"]
                             if img_data:
@@ -173,21 +192,18 @@ with tab_crawl:
                     result = crawl_url(api_key, crawl_url_input, max_depth, limit, webhook_url_crawl)
                     elapsed = time.time() - start
 
-                    st.success(f"Done in {elapsed:.2f}s")
+                    if result["success"]:
+                        st.success(f"Done in {elapsed:.2f}s")
+                    else:
+                        st.error(result.get("error"))
 
-                    pages = result.get("data", {}).get("pages", [])
+                    pages = result.get("data") or []
                     st.markdown(f"**Crawled {len(pages)} pages**")
 
                     for page in pages[:20]:
                         with st.container():
-                            cols = st.columns([4, 1, 1])
-                            with cols[0]:
-                                st.markdown(f"**{page.get('url', 'unknown')}**")
-                            with cols[1]:
-                                status = page.get("status", "unknown")
-                                st.write(f"Status: {status}")
-                            with cols[2]:
-                                st.write(f"Depth: {page.get('depth', '?')}")
+                            metadata = page.get("metadata") or {}
+                            st.markdown(f"**{metadata.get('url', 'unknown')}**")
                             if page.get("markdown"):
                                 st.markdown(page["markdown"][:300] + "...")
 
@@ -208,10 +224,9 @@ with tab_scheduled:
     st.header("Scheduled Jobs")
 
     job_types = {
-        "scrape": {"label": "Scrape (single URL)", "fields": ["url", "formats"]},
-        "crawl": {"label": "Crawl (site)", "fields": ["url", "maxDepth", "limit"]},
-        "map": {"label": "Map (URL discovery)", "fields": ["url"]},
-        "distill": {"label": "Distill (LLM extract)", "fields": ["url", "prompt"]},
+        "crawl": "Crawl (site)",
+        "flock": "Scrape (list of URLs)",
+        "distill": "Distill (LLM extract)",
     }
 
     col1, col2 = st.columns([1, 1])
@@ -219,27 +234,24 @@ with tab_scheduled:
     with col1:
         st.subheader("Create Schedule")
         sched_name = st.text_input("Schedule Name", placeholder="daily-docs-check")
-        sched_type = st.selectbox("Job Type", list(job_types.keys()), format_func=lambda x: job_types[x]["label"])
+        sched_type = st.selectbox("Job Type", list(job_types.keys()), format_func=job_types.get)
         sched_cron = st.text_input("Cron Expression", value="0 9 * * *", help="Standard cron: minute hour day month weekday")
         sched_webhook = st.text_input("Webhook URL", placeholder="https://your-endpoint.com/callback")
 
         st.markdown("**Job Request**")
-        if sched_type == "scrape":
-            req_url = st.text_input("URL")
-            req_formats = st.multiselect("Formats", ["markdown", "html", "links"], default=["markdown"])
-            request_json = {"url": req_url, "formats": req_formats}
-        elif sched_type == "crawl":
+        if sched_type == "crawl":
             req_url = st.text_input("URL")
             req_depth = st.number_input("Max Depth", value=2)
             req_limit = st.number_input("Page Limit", value=50)
-            request_json = {"url": req_url, "maxDepth": req_depth, "limit": req_limit}
-        elif sched_type == "map":
-            req_url = st.text_input("URL")
-            request_json = {"url": req_url}
+            request_json = {"url": req_url, "max_depth": req_depth, "limit": req_limit}
         else:
-            req_url = st.text_input("URL")
-            req_prompt = st.text_area("LLM Prompt")
-            request_json = {"url": req_url, "prompt": req_prompt}
+            req_urls = st.text_area("URLs, one on each line").split()
+            if sched_type == "flock":
+                req_formats = st.multiselect("Formats", ["markdown", "html", "links"], default=["markdown"])
+                request_json = {"urls": req_urls, "formats": req_formats}
+            else:
+                req_prompt = st.text_area("LLM Prompt")
+                request_json = {"urls": req_urls, "prompt": req_prompt}
 
         if st.button("Create Schedule", type="primary"):
             if not api_key:
@@ -247,19 +259,11 @@ with tab_scheduled:
             elif not sched_name:
                 st.error("Enter a schedule name")
             else:
-                client = get_client(api_key)
-                payload = {
-                    "name": sched_name,
-                    "job_type": sched_type,
-                    "cron": sched_cron,
-                    "request": request_json,
-                }
-                if sched_webhook:
-                    payload["webhook_url"] = sched_webhook
                 try:
-                    r = client.post("/v1/schedule", json=payload)
-                    r.raise_for_status()
-                    st.success(f"Schedule created: {r.json()}")
+                    created = create_schedule(
+                        api_key, sched_name, sched_type, sched_cron, request_json, sched_webhook
+                    )
+                    st.success(f"Schedule created: {created}")
                 except Exception as e:
                     st.error(str(e))
 
@@ -270,9 +274,7 @@ with tab_scheduled:
                 st.rerun()
             try:
                 client = get_client(api_key)
-                r = client.get("/v1/schedule")
-                r.raise_for_status()
-                schedules = r.json().get("schedules", [])
+                schedules = get_schedules(api_key)
                 if schedules:
                     for s in schedules:
                         with st.container():
