@@ -51,6 +51,8 @@ dependencies = [
     "slowapi>=0.1.0",
     "python-dotenv>=1.0.0",
     "chromadb>=0.5.0",
+    # Not used here. chromadb 1.5.9 does not work with tokenizers 1.0, and does not say so.
+    "tokenizers<1",
     "defusedxml>=0.7.0",
     "pymupdf>=1.23.0",
 ]

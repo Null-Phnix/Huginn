@@ -1364,6 +1364,7 @@ dependencies = [
     { name = "rich", marker = "python_full_version >= '3.11.5'" },
     { name = "slowapi", marker = "python_full_version >= '3.11.5'" },
     { name = "soupsieve", marker = "python_full_version >= '3.11.5'" },
+    { name = "tokenizers", marker = "python_full_version >= '3.11.5'" },
     { name = "uvicorn", marker = "python_full_version >= '3.11.5'" },
 ]
 
@@ -1410,6 +1411,7 @@ requires-dist = [
     { name = "slowapi", specifier = ">=0.1.0" },
     { name = "soupsieve", marker = "python_full_version < '3.11.5'", specifier = ">=2.9" },
     { name = "soupsieve", marker = "python_full_version >= '3.11.5'", specifier = ">=4.0.0" },
+    { name = "tokenizers", specifier = "<1" },
     { name = "uvicorn", specifier = ">=0.24.0" },
 ]
 provides-extras = ["dev"]

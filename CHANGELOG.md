@@ -86,6 +86,7 @@
 - **One rule for the forms of a word.** Passages now know "depth", "deepest" and "sank" as search already did. The answer is found on more of the saved pages, and on a few short answers (2,500 characters) it is not found any more.
 
 ### Fixed
+- A new installation gets a `tokenizers` below 1.0. The database behind the research memory does not work with 1.0, so nothing was kept.
 - **A second server on the same data folder does not start.** It ended every running job of the first one, even when it could not start itself because the port was taken. It now ends with code 3 and says why. This also holds between a container and the host, and for `uvicorn --workers`, which never worked with Huginn. Commands such as `huginn jobs` still work beside a server.
 - **A stop of `huginn serve` no longer waits for an open stream.** A crawl that streamed held it up until its last page, so Docker killed the server and the jobs were not told. Open requests now have 5 seconds, and a whole stop takes at most about 35. With `uvicorn huginn.api:app`, give `--timeout-graceful-shutdown 5`.
 - When `huginn serve` cannot start it says why in one line and ends with code 3. It stayed up without answering, so Docker did not start it again.

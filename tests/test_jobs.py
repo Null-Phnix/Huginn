@@ -818,7 +818,8 @@ async def test_schedule_says_why_its_last_run_failed(config, site, clock):
         assert await last_error(client) is None
 
         site.answers[HOME] = {"status_code": 404, "error": "HTTP 404"}
-        clock.ahead = real_time.timedelta(days=1)
+        now = clock.now(real_time.timezone.utc)
+        clock.ahead = now.replace(hour=9, minute=5) + real_time.timedelta(days=2) - now  # Just after it is due.
         await tick()
         [job] = (await client.get("/v1/jobs")).json()["jobs"]
         reason = (await ended(client, f"/v1/crawl/{job['id']}"))["error"]
