@@ -159,7 +159,7 @@ class Action(FirecrawlOptions):
     type: ActionType
     selector: Optional[str] = None
     text: Optional[str] = None
-    key: Optional[str] = None
+    key: Optional[str] = None  # for press, such as "Enter"
     direction: Optional[str] = "down"  # for scroll
     amount: Optional[int] = None  # pixels for scroll, ms for wait
     values: Optional[List[str]] = None  # for select (multiple options)

@@ -553,6 +553,54 @@ async def test_a_command_that_fails_for_another_reason_keeps_the_session(daemon,
     assert SID in get_state().browser_sessions
 
 
+INCOMPLETE = "at most 6 of 10 characters were typed: Secret lost. Read or clear the field before typing again"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("command", "error", "detail", "code", "retryable", "says"), [
+    # A second try would put the text in twice.
+    ("type", "TypeIncomplete", INCOMPLETE, "type_incomplete", False, "at most 6 of 10 characters"),
+    ("type", "TypeIncomplete", "Secret", "type_incomplete", False, "Read or clear the field"),
+    # Nobody knows whether these were done.
+    ("type", "TypeFailed: Secret", None, "browser_command_failed", False, "Look at the page"),
+    ("click", "ClickFailed: Secret", None, "browser_command_failed", False, "Look at the page"),
+    ("scroll", "ScrollFailed: Secret", None, "browser_command_failed", False, "Look at the page"),
+    ("evaluate", "EvaluateFailed: Secret", None, "browser_command_failed", False, "Look at the page"),
+    ("go_back", "GoBackFailed: Secret", None, "browser_command_failed", False, "Look at the page"),
+    ("go_forward", "GoForwardFailed: Secret", None, "browser_command_failed", False, "Look at the page"),
+    # The page was not touched, and the element may still come.
+    ("click", "ElementNotFound", None, "browser_command_failed", True, "ElementNotFound"),
+    # The page was not touched, and the answer stays the same.
+    ("click", "CapabilityDenied", None, "browser_command_failed", False, "CapabilityDenied"),
+    ("get_cookies", "CapabilityDenied", None, "browser_command_failed", False, "CapabilityDenied"),
+    # These change nothing.
+    ("hover", "HoverFailed: Secret", None, "browser_command_failed", True, "HoverFailed"),
+    ("wait_for", "WaitForTimeout", None, "browser_command_failed", True, "WaitForTimeout"),
+    ("get_content", "GetContentFailed: Secret", None, "browser_command_failed", True, "GetContentFailed"),
+    ("screenshot", "ScreenshotFailed: Secret", None, "browser_command_failed", True, "ScreenshotFailed"),
+])
+async def test_a_failed_command_may_be_repeated_only_when_that_does_nothing_twice(
+    daemon, config, command, error, detail, code, retryable, says
+):
+    async with _client(config) as client:
+        await _open(client, allow_evaluate=True)
+        daemon.errors[command] = (error, detail)
+        fields = {"selector": "#a", "text": "0123456789"}
+        if command == "evaluate":
+            fields = {"script": "1"}
+        elif command in {"scroll", "go_back", "go_forward", "get_content", "get_cookies", "screenshot"}:
+            fields = {}
+        response = await client.post(
+            f"/v1/browser/sessions/{SID}/commands", json={"command": command, **fields}, headers=AUTH
+        )
+
+    answer = response.json()["detail"]
+    assert (response.status_code, answer["code"], answer["retryable"]) == (502, code, retryable)
+    assert says in answer["message"] and "Secret" not in answer["message"]
+    assert ("Look at the page" in answer["message"]) == (says == "Look at the page")
+    assert SID in get_state().browser_sessions
+
+
 @pytest.mark.asyncio
 async def test_a_visit_to_a_site_with_an_invalid_certificate_says_so_and_keeps_the_session(daemon, config):
     async with _client(config) as client:

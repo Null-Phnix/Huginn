@@ -273,6 +273,10 @@ def _handshake(client_version: str) -> dict:
     return payload
 
 
+# The keys that the daemon's press_key knows.
+_REAL_KEYS = frozenset({"Enter", "Tab", "Escape", "Backspace", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"})
+
+
 def _action_type(action: dict) -> str:
     """Normalize JSON strings and Pydantic Enum values to the wire action name."""
     value = action.get("type", "")
@@ -467,6 +471,10 @@ async def _fetch_page(
             expect_ok=True,
         )
 
+    async def knows(feature: str) -> bool:
+        status = await send({"v": 1, "cmd": "status"})
+        return feature in ((status.get("result") or {}).get("features") or [])
+
     async def execute_action(action: dict) -> Optional[str]:
         action_type = _action_type(action)
         selector = action.get("selector")
@@ -491,6 +499,10 @@ async def _fetch_page(
             await asyncio.sleep(max(0, int(action.get("amount") or 1000)) / 1000)
         elif action_type == "press":
             key = str(action.get("key") or "Enter")
+            if key in _REAL_KEYS and await knows("press_key"):
+                await command("press_key", key=key, **({"selector": selector} if selector else {}))
+                return None
+            # An older daemon has no real key press. The page hears this one, but Enter submits no form.
             selector_js = json.dumps(selector) if selector else "null"
             key_js = json.dumps(key)
             await command(

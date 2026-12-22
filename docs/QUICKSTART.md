@@ -93,3 +93,4 @@ Set these before you start the server.
 | `huginn doctor` says Chromium FAIL | Run `uv run playwright install chromium` |
 | `captcha_detected` | The site showed a bot check. Huginn does not try to pass it |
 | `ssl_error` | The site's certificate is not valid, so StarSearch did not load the page |
+| `type_incomplete` | A browser session typed only a part of a text. Read or clear the field before you type again |

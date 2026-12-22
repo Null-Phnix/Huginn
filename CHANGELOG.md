@@ -76,6 +76,8 @@
 - The cache holds at most 100 MB and 10,000 pages. The oldest leave first, and an expired page leaves without anybody asking for it.
 
 ### Fixed
+- A failed `click`, `type`, `scroll`, `evaluate`, `go_back` or `go_forward` in a browser session is no longer marked `retryable`, because it may have been done. A text that was typed only in part has the code `type_incomplete` and says how much was typed.
+- The action `press` of `/v1/scrape` presses a real key when StarSearch can, so Enter submits a form. With an older StarSearch it works as before.
 - **Schedules fire.** None ever did, and `GET /v1/schedule` failed as soon as one existed. A schedule made with `enabled: false` is stored, `sweep` works as a `job_type`, and a long job no longer holds up the other schedules. Pause and resume a schedule from an older version once, to give it a next run. Resume answers 400 when the schedule can never run.
 - **Webhooks arrive** when a crawl, an extraction or a batch job ends. The first two never sent one, and a batch with one ended as `failed`. They also arrive for a job that a stop or a crash of the service cut off: at the stop, or at the next start.
 - **A crawl keeps to its `limit`.** It could read twice as many pages. `max_depth: 0` reads only the start page.

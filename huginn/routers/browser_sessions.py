@@ -204,6 +204,45 @@ def _session_is_gone(exc: Exception) -> bool:
     return daemon_category(exc) in _SESSION_GONE
 
 
+# Commands that change the page or act on the site. A failed one may have done so already.
+_ACTING_COMMANDS = frozenset({
+    BrowserCommand.CLICK,
+    BrowserCommand.TYPE,
+    BrowserCommand.SCROLL,
+    BrowserCommand.EVALUATE,
+    BrowserCommand.GO_BACK,
+    BrowserCommand.GO_FORWARD,
+})
+
+# What StarSearch refuses before it touches the page, each time it is asked.
+_ALWAYS_REFUSED = frozenset({"CapabilityDenied", "InjectionDetected"})
+
+_TYPED_AT_MOST = re.compile(r"StarSearch type failed: TypeIncomplete: (at most \d+ of \d+ characters)\b")
+
+
+def _command_error(command: BrowserCommand, exc: Exception) -> HTTPException:
+    """The answer for a failed command. Retryable only when a second try cannot do a thing twice."""
+    category = daemon_category(exc)
+    code, message, retryable = "browser_command_failed", _safe_daemon_error(exc), False
+    if category in _SESSION_GONE:
+        message += ". StarSearch no longer has this session. Open a new one."
+    elif category == "TypeIncomplete":
+        code = "type_incomplete"
+        typed = _TYPED_AT_MOST.match(text_of(exc))
+        message = (
+            f"Only a part of the text was typed{f', {typed.group(1)}' if typed else ''}. "
+            "Read or clear the field before you type again."
+        )
+    elif command not in _ACTING_COMMANDS or category == "ElementNotFound":
+        retryable = category not in _ALWAYS_REFUSED
+    elif category not in _ALWAYS_REFUSED:
+        message += ". It may have been done all the same. Look at the page before you do it again."
+    return HTTPException(
+        status_code=502,
+        detail={"code": code, "message": message, "layer": "starsearch", "retryable": retryable},
+    )
+
+
 # A daemon category mapped to the status, the code, and whether to ask again.
 _DOWNLOAD_ERRORS = {
     "DownloadNotFound": (404, "download_not_found", False),
@@ -994,18 +1033,7 @@ def create_browser_sessions_router(config: HuginnConfig, verify_api_key) -> APIR
                             "retryable": False,
                         },
                     ) from exc
-                message = _safe_daemon_error(exc)
-                if gone:
-                    message += ". StarSearch no longer has this session. Open a new one."
-                raise HTTPException(
-                    status_code=502,
-                    detail={
-                        "code": "browser_command_failed",
-                        "message": message,
-                        "layer": "starsearch",
-                        "retryable": not gone,
-                    },
-                ) from exc
+                raise _command_error(req.command, exc) from exc
             _touch(metadata)
             lease = metadata.get("proxy_lease")
             if lease and _proves_proxy_egress(req):

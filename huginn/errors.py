@@ -19,9 +19,9 @@ _DAEMON_KINDS = frozenset(
     "EvaluateSerializationError ForwardSerializeFailed GetContentFailed GetCookiesFailed GoBackFailed GoForwardFailed "
     "HoverFailed IncompatibleProtocol InjectionDetected InvalidContextName InvalidCookie InvalidDownloadId "
     "InvalidNavigationURL InvalidOffset InvalidSelector InvalidTimeout NavigationFailed NavigationMetadataFailed "
-    "NavigationTimeout NoBrowserPage ParseError ProfileDirectoryFailed ReadFailed "
+    "NavigationTimeout NoBrowserPage ParseError PressKeyFailed ProfileDirectoryFailed ReadFailed "
     "RecoveryConfirmationRequired SSRFBlocked ScreenshotFailed ScrollFailed SessionClosed SessionNotFound "
-    "SessionOwnerUnreachable SetCookiesFailed StealthSetupFailed TypeFailed UnsupportedVersion WaitForNavigationFailed "
+    "SessionOwnerUnreachable SetCookiesFailed StealthSetupFailed TypeFailed TypeIncomplete UnsupportedVersion WaitForNavigationFailed "
     "WaitForNavigationTimeout WaitForTimeout".split()
 )
 
