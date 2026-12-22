@@ -12,7 +12,7 @@ import zlib
 from dataclasses import dataclass, field
 from html import unescape
 from typing import Dict, List, Optional, Set, Tuple
-from urllib.parse import urldefrag, urljoin
+from urllib.parse import urljoin
 
 from defusedxml import DefusedXmlException, ElementTree
 
@@ -21,7 +21,7 @@ from .documents import DocumentError, DocumentFetchError, fetch_file
 from .models import CrawlGraph, OutputFormat, PageEdge, PageNode
 from .scraper import Scraper
 from .utils import UnreadablePageError, _map_exception_to_error_code, require_page
-from .web_address import has_default_port, own_words, shown, web_parts
+from .web_address import has_default_port, joined, own_words, shown, web_parts
 
 logger = logging.getLogger(__name__)
 
@@ -195,7 +195,7 @@ class Mapper:
                         self._warn(f"The sitemap {shown(address)} could not be read: {own_words(answer)}")
                     continue
                 any_read = True
-                found.update(page for page in (urldefrag(p).url for p in answer.pages) if wanted(page))
+                found.update(page for page in (joined("", p) for p in answer.pages) if wanted(page))
                 fresh = sorted(answer.sitemaps - seen)
                 seen.update(fresh)
                 queue += fresh
@@ -230,7 +230,10 @@ class Mapper:
             self._warn(f"{shown(robots)} could not be read: {own_words(exc)}")
             return [], exc
         lines = (line.partition(":") for line in text.splitlines())
-        return [urljoin(robots, value.strip()) for name, _, value in lines if name.strip().lower() == "sitemap"], None
+        named = [joined(robots, value.strip()) for name, _, value in lines if name.strip().lower() == "sitemap"]
+        if not all(named):
+            self._warn(f"{shown(robots)} names a sitemap at an address that cannot be read")
+        return [address for address in named if address], None
 
     async def _read_sitemap(self, address: str) -> "_Sitemap | Exception":
         """What a sitemap names, or why it could not be read."""
@@ -256,7 +259,7 @@ class Mapper:
             raise UnreadablePageError.because(exc, url) from exc
         metadata = data.metadata or {}
         landed = metadata.get("url") or url
-        links = (urldefrag(urljoin(landed, link.strip())).url for link in data.links or [] if link)
+        links = (joined(landed, link.strip()) for link in data.links or [] if link)
         return _Page(
             links={link for link in links if web_parts(link)},
             title=metadata.get("title") or "",

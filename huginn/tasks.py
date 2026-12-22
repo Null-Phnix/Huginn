@@ -74,6 +74,14 @@ async def stop_jobs() -> None:
     await state.background.end()
 
 
+def _webhook_of(job: dict) -> Optional[str]:
+    """The webhook of a stored job. None when its request cannot be read: then there is nobody to tell."""
+    try:
+        return json.loads(job["request_json"]).get("webhook_url")
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
 async def end_interrupted_jobs() -> None:
     """End the jobs that a crash cut off, and tell the webhooks of those made in the last 24 hours.
 
@@ -83,7 +91,7 @@ async def end_interrupted_jobs() -> None:
     yesterday = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
     untold = 0
     for job in await state.job_store.fail_interrupted_jobs():
-        webhook_url = json.loads(job["request_json"]).get("webhook_url")
+        webhook_url = _webhook_of(job)
         if not webhook_url:
             continue
         if job["created_at"] < yesterday:

@@ -52,7 +52,7 @@ from .page_content import (
 )
 from .proxy import ProxyEndpoint
 from .session_downloads import daemon_category
-from .web_address import own_words, resolve, shown, web_parts, without_credentials
+from .web_address import own_words, parts_of, resolve, shown, web_parts, without_credentials
 
 logger = logging.getLogger(__name__)
 
@@ -606,7 +606,7 @@ async def _fetch_page(
             "(() => { try { document.createDocumentFragment().querySelector("
             f"{json.dumps(selector)}); return true; }} catch {{ return false; }} }})()"
         )
-        if (await command("evaluate", script=script)).get("result", {}).get("value") is False:
+        if ((await command("evaluate", script=script)).get("result") or {}).get("value") is False:
             raise InvalidSelectorError(where)
 
     async def wait_for_element(selector: str, at_most: float = timeout) -> None:
@@ -1177,7 +1177,7 @@ def _decode_bing_url(href: str) -> str:
     """Bing wraps results in /ck/a redirects with the target base64 in u=a1<b64>."""
     if "bing.com/ck/a" not in href:
         return href
-    u = urllib.parse.parse_qs(urllib.parse.urlparse(href).query).get("u", [""])[0]
+    u = urllib.parse.parse_qs(parts_of(href).query).get("u", [""])[0]
     if u.startswith("a1"):
         b = u[2:] + "=" * (-len(u[2:]) % 4)
         try:
@@ -1194,7 +1194,7 @@ def _decode_ddg_url(href: str) -> str:
     a plain (percent-encoded) query param. Returns "" if it can't be resolved
     to an http(s) URL so callers never emit an unusable/unsafe link.
     """
-    parsed = urllib.parse.urlparse(href)
+    parsed = parts_of(href)
     if "duckduckgo.com" in parsed.netloc and parsed.path == "/l/":
         # Extract the raw (still percent-encoded) uddg value and unquote it
         # exactly once. parse_qs must NOT be used here: it already unquotes its
@@ -1207,7 +1207,7 @@ def _decode_ddg_url(href: str) -> str:
                 uddg_raw = pair[len("uddg="):]
                 break
         target = urllib.parse.unquote(uddg_raw)
-        if urllib.parse.urlparse(target).scheme in {"http", "https"}:
+        if parts_of(target).scheme in {"http", "https"}:
             return target
         return ""
     if parsed.scheme in {"http", "https"}:

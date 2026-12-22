@@ -11,7 +11,7 @@ from urllib.parse import urlparse
 from aiohttp.abc import AbstractResolver, ResolveResult
 
 from .errors import HuginnValueError
-from .web_address import web_parts
+from .web_address import parts_of, web_parts
 
 _BLOCKED_HOSTS = {
     "localhost",
@@ -64,7 +64,7 @@ def refuse_credentials(url: str) -> None:
     Addresses end up in logs, errors and results, and a relative link on the page
     would inherit them.
     """
-    if "@" in urlparse(url).netloc:
+    if "@" in parts_of(url).netloc:
         raise HuginnValueError("URL must not contain a user name or password")
 
 

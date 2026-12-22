@@ -6,7 +6,7 @@ import ipaddress
 import re
 import traceback
 from typing import Any, Optional
-from urllib.parse import SplitResult, unquote, urlsplit, urlunsplit
+from urllib.parse import SplitResult, unquote, urldefrag, urljoin, urlsplit, urlunsplit
 
 from .errors import CertificateInvalidError, StarSearchError, text_of
 
@@ -26,6 +26,7 @@ _NET_CODES = frozenset(
 )
 # A browser refuses a host name with one of these in it.
 _NOT_IN_A_HOST = frozenset("#/<>?@[\\]^|%")
+_NO_PARTS = SplitResult("", "", "", "", "")
 
 
 def _usable_host(parts: SplitResult) -> bool:
@@ -49,6 +50,28 @@ def web_parts(address: Any) -> Optional[SplitResult]:
         return parts if parts.scheme in _DEFAULT_PORTS and _usable_host(parts) else None
     except ValueError:
         return None
+
+
+def parts_of(address: Any) -> SplitResult:
+    """The parts of an address that a page, a file, a search engine or a stored row gave. Never raises.
+
+    One that cannot be taken apart, or whose port is no port, has empty parts, so
+    that it is on no site and passes no check.
+    """
+    try:
+        parts = urlsplit(address) if isinstance(address, str) else _NO_PARTS
+        parts.port  # Raises for a port that is no number, or too large.
+        return parts
+    except ValueError:
+        return _NO_PARTS
+
+
+def joined(base: str, link: Any) -> str:
+    """The address that *link* means on the page *base*, without its fragment. "" for one that cannot be read."""
+    try:
+        return urldefrag(urljoin(base, link)).url if isinstance(link, str) else ""
+    except ValueError:
+        return ""
 
 
 def origin(address: Any) -> Optional[tuple[str, str, int]]:
@@ -104,22 +127,23 @@ def resolve(link: str, base: str) -> str:
     return urlunsplit((at.scheme, at.netloc, path, query, to.fragment))
 
 
-def without_credentials(address: str) -> str:
-    """The same address with no user name and password. For a field that names a page."""
+def without_credentials(address: Any) -> str:
+    """The same address with no user name and password. For a field that names a page. Never raises."""
+    if not isinstance(address, str):
+        return shown(address)
     if "@" not in address:
         return address
     try:
-        netloc = urlsplit(address).netloc
-    except ValueError:
+        if "@" not in urlsplit(address).netloc:
+            return address
+        # The authority stands between the first "//" and the path. Nothing else is touched.
+        before, mark, rest = address.partition("//")
+        end = re.search(r"[/?#]|$", rest).start()
+        cleaned = before + mark + rest[:end].rpartition("@")[2] + rest[end:]
+        # A line break inside the "//" would hide the place.
+        return shown(address) if "@" in urlsplit(cleaned).netloc else cleaned
+    except ValueError:  # Also for what is left when the name is gone, as in "http://a]@[::1/".
         return shown(address)
-    if "@" not in netloc:
-        return address
-    # The authority stands between the first "//" and the path. Nothing else is touched.
-    before, mark, rest = address.partition("//")
-    end = re.search(r"[/?#]|$", rest).start()
-    cleaned = before + mark + rest[:end].rpartition("@")[2] + rest[end:]
-    # A line break inside the "//" would hide the place.
-    return shown(address) if "@" in urlsplit(cleaned).netloc else cleaned
 
 
 def shown(address: Any) -> str:

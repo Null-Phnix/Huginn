@@ -14,7 +14,6 @@ import logging
 import re
 from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple, Union
-from urllib.parse import urlparse
 
 from bs4 import BeautifulSoup
 from playwright.async_api import Browser, BrowserContext, Page, async_playwright
@@ -24,7 +23,7 @@ from pydantic import BaseModel, Field
 from .config import BrowserConfig
 from .errors import HuginnRuntimeError, StarSearchError, certificate_refusal, text_of
 from .guarded_proxy import GuardedProxy
-from .web_address import origin, own_words, shown
+from .web_address import origin, own_words, parts_of, shown
 
 logger = logging.getLogger(__name__)
 
@@ -262,8 +261,8 @@ class StarSearchBackend:
         })
         links: List[str] = (resp.get("result") or {}).get("value") or []
         if base_url:
-            domain = urlparse(base_url).netloc
-            links = [link for link in links if urlparse(link).netloc == domain]
+            domain = parts_of(base_url).netloc
+            links = [link for link in links if parts_of(link).netloc == domain]
         return links
 
     async def take_screenshot(self, full_page: bool = True) -> str:
@@ -927,9 +926,8 @@ class BrowserManager:
 
         if base_url:
             # Filter to same domain if base_url provided
-            parsed = urlparse(base_url)
-            domain = parsed.netloc
-            raw_links = [link for link in raw_links if urlparse(link).netloc == domain]
+            domain = parts_of(base_url).netloc
+            raw_links = [link for link in raw_links if parts_of(link).netloc == domain]
 
         return raw_links
 

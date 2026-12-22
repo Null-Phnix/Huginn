@@ -16,7 +16,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
-from urllib.parse import unquote, urlparse
+from urllib.parse import unquote
 
 import aiohttp
 from anyio import CapacityLimiter, fail_after
@@ -33,7 +33,7 @@ from .security import (
     resolve_public_url_target,
     validate_public_url,
 )
-from .web_address import origin, own_words, resolve, shown
+from .web_address import origin, own_words, parts_of, resolve, shown
 
 PDF_CONTENT_TYPE = "application/pdf"
 MAX_DOCUMENT_BYTES = 50 * 1024 * 1024
@@ -109,7 +109,7 @@ class PdfText:
 
 
 def looks_like_pdf_url(url: str) -> bool:
-    return urlparse(url).path.lower().endswith(".pdf")
+    return parts_of(url).path.lower().endswith(".pdf")
 
 
 def _is_whole_file(status: int) -> bool:
@@ -183,7 +183,10 @@ async def _follow(
             async with client.get(url, headers=sent, allow_redirects=False, **through) as response:
                 location = response.headers.get("Location")
                 if response.status in _REDIRECT_STATUSES and location:
-                    before, url = url, resolve(location, url)
+                    try:
+                        before, url = url, resolve(location, url)
+                    except ValueError as exc:
+                        raise DocumentFetchError("The site redirects to an address that cannot be read") from exc
                     if origin(before) != origin(url):
                         callers_headers = {}
                     continue
@@ -278,7 +281,7 @@ async def read_pdf(body: bytes, url: str, *, timeout: float = 30.0) -> PdfText:
     markdown = "\n\n".join(
         f"## Page {number}\n\n{text or '[No text on this page]'}" for number, text in enumerate(pages, 1)
     )
-    name = unquote(urlparse(url).path.rsplit("/", 1)[-1])
+    name = unquote(parts_of(url).path.rsplit("/", 1)[-1])
     links = [link for link in answer["links"] if absolute_link(link, "")]
     empty = [number for number, text in enumerate(pages, 1) if not text]
     return PdfText(markdown, answer["title"] or name, len(pages), empty, links)

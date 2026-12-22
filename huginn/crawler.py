@@ -18,7 +18,6 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterator, List, Optional, Set
-from urllib.parse import urlparse
 
 from .browser import BrowserManager
 from .documents import fetch_file
@@ -26,7 +25,7 @@ from .errors import is_own_fault
 from .models import OutputFormat, ScrapeData
 from .scraper import Scraper
 from .utils import scrape_failure
-from .web_address import own_words, shown
+from .web_address import own_words, parts_of, shown
 
 logger = logging.getLogger(__name__)
 
@@ -79,7 +78,7 @@ class RobotsChecker:
     def __init__(self, base_url: str, allow_private: bool = False):
         self.base_url = base_url.rstrip("/")
         self.allow_private = allow_private
-        parsed = urlparse(self.base_url)
+        parsed = parts_of(self.base_url)
         self.robots_url = f"{parsed.scheme}://{parsed.netloc}/robots.txt"
         self.rules: Optional[Dict[str, List[str]]] = None  # None = not fetched yet
 
@@ -161,7 +160,7 @@ class _Run:
 
     def add(self, url: str, depth: int) -> None:
         """Queue an address. The own site goes first, then the shallow pages, then the short addresses."""
-        priority = (not _same_site(urlparse(url).netloc, self.host), depth, len(url))
+        priority = (not _same_site(parts_of(url).netloc, self.host), depth, len(url))
         heapq.heappush(self.waiting, (priority, next(self.order), url, depth))
 
 
@@ -258,7 +257,7 @@ class Crawler:
         """Fetch and enforce robots.txt once per origin unless explicitly ignored."""
         if self.ignore_robots:
             return True
-        parsed = urlparse(url)
+        parsed = parts_of(url)
         origin = f"{parsed.scheme}://{parsed.netloc}"
         async with self._robots_lock:
             checker = self._robots_checkers.get(origin)
@@ -287,7 +286,7 @@ class Crawler:
         import re
         seen_bases = {}
         for link in links:
-            parsed = urlparse(link)
+            parsed = parts_of(link)
             for pattern in self._PAGINATION_PATTERNS:
                 m = re.search(pattern, parsed.path + "?" + parsed.query)
                 if m:
@@ -329,7 +328,7 @@ class Crawler:
                      waiting for the full crawl to finish.
         """
         formats = scrape_formats or [OutputFormat.MARKDOWN]
-        start = urlparse(start_url)
+        start = parts_of(start_url)
         run = _Run(
             host=start.netloc,
             path_prefix="/" if self.allow_backward else start.path.rstrip("/"),
@@ -435,7 +434,7 @@ class Crawler:
         return True
 
     def _crawl_the_site_of(self, landed: str, run: _Run) -> None:
-        parts = urlparse(landed)
+        parts = parts_of(landed)
         run.host = parts.netloc
         if not self.allow_backward and not parts.path.startswith(run.path_prefix):
             run.path_prefix = parts.path.rstrip("/")
@@ -463,7 +462,7 @@ class Crawler:
 
     def _normalize_url(self, url: str) -> str:
         """Normalize URL for deduplication: strip fragment, trailing slash, query sort."""
-        parsed = urlparse(url)
+        parsed = parts_of(url)
         # Remove fragment
         path = parsed.path.rstrip("/") or "/"
         # Sort query params for consistent hashing
@@ -479,7 +478,7 @@ class Crawler:
         if depth > self.max_depth:
             return False
 
-        parsed = urlparse(url)
+        parsed = parts_of(url)
 
         # Skip non-http(s) URLs
         if parsed.scheme not in ("http", "https"):
@@ -499,7 +498,7 @@ class Crawler:
 
     def _in_scope(self, url: str, base_domain: str, base_path_prefix: str) -> bool:
         """Whether an address is on the site and on a path that this crawl was asked for."""
-        parsed = urlparse(url)
+        parsed = parts_of(url)
         # External link check
         if not self.allow_external and not _same_site(parsed.netloc, base_domain):
             return False

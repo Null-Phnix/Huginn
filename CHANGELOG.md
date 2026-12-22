@@ -156,6 +156,7 @@
 - A search or a research run stops when its caller hangs up. It used to go on and visit pages for nobody. Callers that share the same search still get their answer.
 - **A scrape clicks, types, presses and selects at most once.** When something failed after such an action, the page was opened again, or in a second browser, and the action was repeated. One request could order three times. Now there is no other try from then on. The error says that the actions may have been done, and `retryable` is `false`, in `/v1/scrape` and in the `metadata` of a search result. A failure before the first such action is tried again as before.
 - A page that the Playwright browser lost while reading is an error. It was a success with no text when the site had answered 200.
+- An address that cannot be read costs only itself. One broken link on a page (such as `http://[x`) ended a whole crawl, map or graph, one such `Sitemap:` line or sitemap entry ended a map, one such search result lost the others, and one old entry of the replay log or one stored job with a broken request kept the server from starting. A file that redirects to such an address now says so.
 
 ### Removed
 - **`failure_rate_5m` in the circuit breaker's numbers.** It was always 0, because nothing was ever counted for it.
