@@ -2,11 +2,14 @@
 
 import json
 import sqlite3
+from datetime import datetime, timezone
+from unittest.mock import AsyncMock
 
 import pytest
 
 from huginn.config import HuginnConfig
 from huginn.job_store import JobStore
+from huginn.scheduler import _HANDLERS
 from tests.test_jobs import running, site  # noqa: F401 - site is a fixture
 
 HOOK = "https://hooks.example/services/T000/B000/HOOK-KEY?sig=HOOK-SIG"
@@ -123,13 +126,19 @@ async def test_a_schedule_shows_no_secret_and_starts_its_job_with_all_of_them(tm
     config.browser.backend = "starsearch"
     request = {"url": REQUEST["url"], names[0]: HOOK, names[1]: {"headers": {"X-Key": "HEADER-KEY"}}}
     body = {"name": "daily", "job_type": "crawl", "interval_seconds": 86400, "webhook_url": HOOK, "request": request}
+    started = AsyncMock(return_value="job")
     async with running(config) as client:
         from huginn.state import get_state
 
         made = await client.post("/v1/schedule", json=body)
         answers = [made, await client.get("/v1/schedule"), await client.get(f"/v1/schedule/{made.json()['id']}")]
-        kept = await get_state().scheduler.get_schedule(made.json()["id"])
-    assert (kept["request"], kept["webhook_url"]) == (request, HOOK)
+        schedules = get_state().scheduler
+        await schedules.stop()  # Or its own first tick can take the turn.
+        monkeypatch.setitem(_HANDLERS, "crawl", started)
+        monkeypatch.setattr("huginn.webhook.send_webhook", AsyncMock(return_value=True))
+        await get_state().job_store.update_schedule(made.json()["id"], next_run=datetime(2020, 1, 1, tzinfo=timezone.utc))
+        assert await schedules.tick() == [made.json()["id"]]
+    started.assert_awaited_once_with("crawl", request)
     for answer in answers:
         assert answer.status_code == 200 and "shop.example/list?token=***" in answer.text
         assert "https://hooks.example/***" in answer.text

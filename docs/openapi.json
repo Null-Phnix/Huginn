@@ -1266,6 +1266,18 @@
             }
           },
           {
+            "name": "exact",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Take the address only as the whole one, and not as an answer shows it",
+              "default": false,
+              "title": "Exact"
+            },
+            "description": "Take the address only as the whole one, and not as an answer shows it"
+          },
+          {
             "name": "authorization",
             "in": "header",
             "required": false,
@@ -1321,6 +1333,18 @@
               "type": "string",
               "title": "Url"
             }
+          },
+          {
+            "name": "exact",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Take the address only as the whole one, and not as an answer shows it",
+              "default": false,
+              "title": "Exact"
+            },
+            "description": "Take the address only as the whole one, and not as an answer shows it"
           },
           {
             "name": "authorization",
@@ -1380,6 +1404,18 @@
               "type": "string",
               "title": "Url"
             }
+          },
+          {
+            "name": "exact",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Take the address only as the whole one, and not as an answer shows it",
+              "default": false,
+              "title": "Exact"
+            },
+            "description": "Take the address only as the whole one, and not as an answer shows it"
           },
           {
             "name": "authorization",

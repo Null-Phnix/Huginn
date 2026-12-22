@@ -34,7 +34,7 @@ from tests.test_jobs import (  # noqa: F401 - three are fixtures
     start,
 )
 from tests.test_research import WordsAsMeaning
-from tests.waiting import soon
+from tests.waiting import happens, soon
 
 PAGE = f"{HOME}list?access_token=PAGE-TOKEN&sig=PAGE%2BSIG%3D1&page=2"
 GONE = f"{HOME}gone?access_token=GONE-TOKEN"
@@ -522,11 +522,62 @@ def test_request_with_both_names_of_a_field_keeps_no_secret_of_either():
 
 
 async def test_secret_of_a_webhook_goes_from_what_a_job_reads(client, site):  # noqa: F811
-    site.texts[HOME] = f"The word long-secret, and {HOOK}"
+    site.texts[HOME] = f"The word long-secret, and {HOOK}, /services/HOOK-PATH, HOOK-PATH or HOOK-VALUE of our services"
     crawl = await start(client, "/v1/crawl", url=HOME, limit=1, webhook_url=HOOK_WITH_SECRET)
     batch = await start(client, "/v1/batch/scrape", urls=[HOME], webhook_url=HOOK)
     assert (await ended(client, crawl))["data"][0]["markdown"].startswith("The word ***")
-    assert (await ended(client, batch))["data"][0]["data"]["markdown"] == "The word long-secret, and ***"
+    assert (await ended(client, batch))["data"][0]["data"]["markdown"] == "The word long-secret, and ***, /***, *** or *** of our services"
+
+
+@pytest.mark.parametrize(("behind", "said", "in_page", "in_error"), [
+    ("notify/abcdefgh", "/notify/abcdefgh", "/***", "/***"),
+    ("notify/abcdefg1", "abcdefg1", "***", "***"),
+    ("notify/abcdeFgh", "abcdeFgh", "***", "***"),
+    ("notify/abcdefghijklmnop", "abcdefghijklmnop", "***", "***"),
+    ("services/completed", "The services completed", "The services completed", "The *** ***"),
+    ("services", "/services", "/services", "/***"),
+    ("a/%41bcdefg1", "%41bcdefg1 or Abcdefg1", "*** or ***", "*** or ***"),
+    ("T1/B2/k3?x=1", "https://hooks.example/T1/B2/k3 and T1/B2/k3?x=1 and T1", "https://hooks.example/*** and *** and T1", "https://hooks.example/*** and *** and T1"),
+    ("send?k=abcdefg1&hidden-one#part-of-1", "abcdefg1 hidden-one part-of-1", "*** hidden-one ***", "*** *** ***"),
+    ("hook", "The hook", "The hook", "The hook"),
+])
+def test_what_stands_behind_the_site_of_a_webhook_goes(behind, said, in_page, in_error):
+    given = GivenAddresses([], [f"https://hooks.example/{behind}"])
+    assert (given.hide(said), given.hide_in_log(said)) == (in_page, in_error)
+
+
+async def test_key_of_a_webhook_goes_from_the_error_of_a_job(client, site):  # noqa: F811
+    site.answers[HOME] = {"status_code": 404, "error": "No abcdefgh here"}
+    job = await ended(client, await start(client, "/v1/crawl", url=HOME, limit=1, webhook_url="https://hooks.example/notify/abcdefgh"))
+    assert job["status"] == "failed" and "No *** here" in job["error"]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_key_of_a_webhook_goes_from_the_log(client, monkeypatch, caplog, stream):  # noqa: F811
+    monkeypatch.setattr("huginn.tasks._read_site", AsyncMock(side_effect=HuginnValueError("No abcdefgh here")))
+    answer = await client.post("/v1/crawl", json={"url": HOME, "stream": stream, "webhook_url": "https://hooks.example/notify/abcdefgh"})
+    if not stream:
+        await ended(client, f"/v1/crawl/{answer.json()['id']}")
+    assert "failed: No *** here" in caplog.text and "abcdefgh" not in caplog.text
+
+
+@pytest.mark.parametrize(("address", "shown", "said", "left"), [
+    (f"{HOME}page&lang=en?token=abcdefgh", f"{HOME}page&lang=en?token=***", "abcdefgh", "***"),
+    (f"{HOME}a=b&token=abcdefgh", f"{HOME}a=b&token=abcdefgh", "abcdefgh", "abcdefgh"),  # A path.
+    (f"{HOME}?token=abc?defgh=1&x=2", f"{HOME}?token=***&x=***", "abc?defgh=1", "***"),
+    (f"{HOME}#a?b=1&token=abcdefgh", f"{HOME}#a?b=***&token=***", "abcdefgh", "***"),
+    (f"{HOME}#/login?token=abcdefgh", f"{HOME}#/login?token=***", "abcdefgh", "***"),
+    (f"{HOME}#/token?page=elephants", f"{HOME}#/token?page=***", "elephants", "elephants"),
+    (f"{HOME}?next=/in?token=abcdefgh", f"{HOME}?next=***", "abcdefgh", "***"),
+    (f"{HOME}?next=https%3A%2F%2Fann:password1%40b.example%2F%3Ftoken%3Dabcdefgh", f"{HOME}?next=***", "password1 abcdefgh", "*** ***"),
+    (f"{HOME}?token=a%252Fb%252Fc", f"{HOME}?token=***", "a%2Fb%2Fc or a%252Fb%252Fc", "*** or ***"),
+    (f"{HOME}?token=%61%62%63", f"{HOME}?token=***", "abc or %61%62%63", "abc or %61%62%63"),
+    (f"{HOME}?authorization=Bearer%20a%252Fb%252Fc", f"{HOME}?authorization=***", "a%2Fb%2Fc or a%252Fb%252Fc", "*** or ***"),
+    ("https://a.example:99999/?token=abcdefgh", "https://a.example:99999/?token=***", "abcdefgh", "***"),
+])
+def test_names_are_looked_for_in_the_query_and_the_fragment_only(address, shown, said, left):
+    given = GivenAddresses([address])
+    assert (given.hide(address), given.hide(said), given.hide_in_log(said)) == (shown, left, left)
 
 
 async def test_schedule_shows_no_secret_of_its_own_webhook_and_sends_none(client, site, monkeypatch):  # noqa: F811
@@ -569,7 +620,7 @@ async def test_watch_shows_no_secret_of_its_webhook_or_in_its_selectors(client, 
     assert (await watcher.get_watch_store().get(page)).selectors == [selector]
 
 
-async def test_schedule_that_cannot_start_tells_its_webhook_no_secret(client, monkeypatch):  # noqa: F811
+async def test_schedule_that_cannot_start_tells_its_webhook_no_secret(client, monkeypatch, caplog):  # noqa: F811
     sent = AsyncMock(return_value=True)
     monkeypatch.setattr("huginn.webhook.send_webhook", sent)
 
@@ -585,3 +636,45 @@ async def test_schedule_that_cannot_start_tells_its_webhook_no_secret(client, mo
     assert await schedules.tick() == []
     await soon(schedules._webhooks.end())
     assert sent.await_args.args[1]["error"] == "The page /items/*** cannot be read"
+    assert "The page /items/*** cannot be read" in caplog.text and "long-secret" not in caplog.text
+
+
+@pytest.mark.parametrize("known", [None, "https://hooks.example/known-key"])
+async def test_reason_of_a_failed_update_tells_no_secret_of_the_webhook_that_came_with_it(client, site, monkeypatch, known):  # noqa: F811
+    monkeypatch.setattr(watcher, "_watch_store", watcher.WatchStore())
+    get_state().watcher.store = watcher.get_watch_store()
+    assert (await client.post("/v1/watch", json={"url": HOME, "webhook_url": known})).json()["success"]
+    site.answers[HOME] = {"status_code": 404, "error": "No long-secret and no known-key here"}
+    answers = [await client.post("/v1/watch", json={"url": HOME, "webhook_url": HOOK_WITH_SECRET})]
+    answers += [await client.get("/v1/watches"), await client.get(f"/v1/watch/{quote(HOME, safe='')}")]
+    for answer in answers:
+        assert f"No *** and no {'***' if known else 'known-key'} here" in answer.text
+
+
+async def test_older_change_tells_no_secret_of_a_newer_webhook(client, site, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(watcher, "_watch_store", watcher.WatchStore())
+    get_state().watcher.store = watcher.get_watch_store()
+    for text in ("Bread", "Bread. And long-secret."):
+        site.texts[HOME] = text
+        await client.post("/v1/watch", json={"url": HOME})
+    await client.post("/v1/watch", json={"url": HOME, "webhook_url": HOOK_WITH_SECRET})
+    [_, change, _] = (await client.get(f"/v1/watch/{quote(HOME, safe='')}")).json()["history"]
+    assert change["detected_changes"] == ["+ Added: Bread.", "+ Added: And ***.", "- Removed: Bread"]
+
+
+async def test_log_of_a_check_that_fails_later_tells_no_secret(monkeypatch, caplog):
+    store, again = watcher.WatchStore(), asyncio.Event()
+    page = f"{HOME}long-secret"
+    await store.watch(page, webhook_url=HOOK_WITH_SECRET)
+    pages = watcher.PageWatcher(None, store)
+
+    async def fails_once(url):
+        if caplog.records:
+            again.set()
+            await asyncio.Event().wait()
+        raise HuginnValueError("No long-secret here")
+
+    monkeypatch.setattr(pages, "check_and_notify", fails_once)
+    await happens(again, await pages.start_monitoring(page, 0))
+    pages.stop_all()
+    assert f"Monitor check failed for {HOME}***: No *** here" in caplog.text

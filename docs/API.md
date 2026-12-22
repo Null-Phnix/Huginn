@@ -77,7 +77,7 @@ and you have to start them again.
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/v1/watch` | POST | Start page change detection. `selectors` limits it to parts of the page |
-| `/v1/watch/{url}` | GET | Watch status. Each route of a watch takes its whole address, or the one that `/v1/watches` shows, with `***` for the values. 409 when that one stands for more than one watch |
+| `/v1/watch/{url}` | GET | Watch status. Each route of a watch takes its whole address, or the one that `/v1/watches` shows, with `***` for the values. 409 when that one stands for more than one watch: give the whole address of one, with `?exact=true` |
 | `/v1/watch/{url}/check` | POST | Manual check |
 | `/v1/watch/{url}` | DELETE | Stop watching |
 | `/v1/watches` | GET | List all watches. The values in an address are `***`, and a webhook is shown as `https://host/***` |
@@ -89,7 +89,7 @@ and you have to start them again.
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
-| `/v1/jobs` | GET | List jobs. `request_json` shows the query of an address as names with `***` for the values, no user name or password, and of a webhook only its site, as `https://host/***`. In a result, a secret of the addresses that were sent is `***` wherever a page has it: a value of 8 or more characters whose name says that it is a secret, such as `token`, `key`, `sig`, `authorization` or `session`. Other values, such as the words of a search, stay in the text |
+| `/v1/jobs` | GET | List jobs. `request_json` shows the query of an address as names with `***` for the values, no user name or password, and of a webhook only its site, as `https://host/***`. In a result, a secret of the addresses that were sent is `***` wherever a page has it: a value of 8 or more characters whose name says that it is a secret, such as `token`, `key`, `sig`, `authorization` or `session`. Other values, such as the words of a search, stay in the text. What stands behind the site of a webhook is `***` too, and so is each part of its path with 8 characters or more. In the text of a page such a part stays when it looks like a word, such as `services`: fewer than 16 characters, no digit, and no capital letter after the first |
 | `/v1/jobs/{id}` | DELETE | Delete a job and its result, and stop it when it still runs. Without this, a job is deleted one hour after it ended |
 | `/v1/replay`, `/v1/replay/{id}`, `/v1/replay/stats` | GET | The log of past scrapes. The values of headers, cookies and the query of an address, and typed text, are stored as `***`. `url` takes the whole address or the one that the log shows. Each `***` in a stored address stands for any text, so entries that differ only there are found together. Entries are deleted after 7 days |
 | `/v1/replay/cleanup` | DELETE | Delete old entries of that log |
