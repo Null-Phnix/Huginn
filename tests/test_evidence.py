@@ -329,8 +329,8 @@ class TestRoute:
         monkeypatch.setattr(scraper, "get_domain_rate_limiter", lambda: limits)
         read_page, waits = evidence_router._do_scrape, "https://a.example/a"
 
-        async def scrape(request, req, config):
-            return await (_do_scrape if req.url == waits else read_page)(request, req, config)
+        async def scrape(req, config):
+            return await (_do_scrape if req.url == waits else read_page)(req, config)
 
         monkeypatch.setattr(evidence_router, "_do_scrape", scrape)
         for _ in range(2):
