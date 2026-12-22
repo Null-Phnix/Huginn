@@ -787,17 +787,21 @@ async def test_schedule_that_could_never_run_is_refused(client, wrong):
 # ─── Restarts and Old Jobs ───────────────────────────────────────────────────
 
 
-async def test_webhook_on_its_way_arrives_before_the_service_stops(config, receiver, private_webhooks, site, clock):
-    """The one of a finished job, and the one of a schedule that fired."""
+@pytest.mark.parametrize("event", ["job.completed", "schedule.fired"])
+async def test_webhook_on_its_way_arrives_before_the_service_stops(
+    config, receiver, private_webhooks, site, clock, event
+):
     receiver.gate.clear()
     async with running(config) as client:
-        await add_schedule(client, webhook_url=receiver.hook)
-        await start(client, "/v1/crawl", url=HOME, webhook_url=receiver.hook)
+        if event == "job.completed":
+            await start(client, "/v1/crawl", url=HOME, webhook_url=receiver.hook)
+        else:
+            await add_schedule(client, webhook_url=receiver.hook)
+            clock.ahead = real_time.timedelta(days=1)
+            await get_state().scheduler.tick()
         await soon(receiver.arrived.wait())
-        clock.ahead = real_time.timedelta(days=1)
-        await get_state().scheduler.tick()
         asyncio.get_running_loop().call_later(0.1, receiver.gate.set)
-    assert {receiver.got.get_nowait()["event"] for _ in range(2)} == {"job.completed", "schedule.fired"}
+    assert receiver.got.get_nowait()["event"] == event
 
 
 async def test_job_that_a_stop_or_a_crash_cut_off_has_failed(config, site, tmp_path, receiver, private_webhooks):
