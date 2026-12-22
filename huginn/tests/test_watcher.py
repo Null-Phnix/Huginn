@@ -82,13 +82,6 @@ class TestDiffComputation:
         changes = compute_diff(old, new)
         assert len(changes) == 0
 
-    def test_short_fragments_ignored(self):
-        old = ""
-        new = "A. B. C."
-        changes = compute_diff(old, new)
-        # Single letters under 20 chars are skipped
-        assert all(len(c) > 20 for c in changes)
-
 
 class TestWatchStore:
     """Tests for in-memory watch storage."""

@@ -1,30 +1,44 @@
 """Page watch / change detection endpoints."""
 
-import logging
+from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 
+from ..circuit_breaker import extract_domain
 from ..config import HuginnConfig
 from ..models import WatchRequest, WatchResponse, WatchSnapshot, WatchStatusResponse
 from ..state import get_state
 from ..utils import _map_exception_to_error_code
+from ..watcher import PageUnreadableError, WatchEntry, get_watch_store
 from ..web_address import own_words
 
-logger = logging.getLogger(__name__)
+
+def _unreadable(url: str, error: Exception, entry: Optional[WatchEntry] = None) -> WatchResponse:
+    """The page could not be read. With an *entry* its last good version is named too."""
+    latest = entry.latest_snapshot() if entry else None
+    return WatchResponse(
+        success=False,
+        url=url,
+        domain=extract_domain(url),
+        content_hash=latest.content_hash if latest else "",
+        change_count=entry.change_count if entry else 0,
+        last_check=entry.last_check if entry else None,
+        last_change=entry.last_change if entry else None,
+        error=own_words(error, url),
+        error_code=error.code if isinstance(error, PageUnreadableError) else _map_exception_to_error_code(error),
+    )
 
 
 def create_watch_router(config: HuginnConfig, verify_api_key) -> APIRouter:
     router = APIRouter()
-
-    from ..models import ErrorCode as EC  # noqa: N817
-    from ..watcher import get_watch_store
 
     @router.post("/v1/watch", response_model=WatchResponse, tags=["Watch"])
     async def watch_page(req: WatchRequest, auth=Depends(verify_api_key)):
         """
         Start watching a page for content changes.
 
-        Takes an initial snapshot and returns the content hash.
+        Reads the page once and returns the content hash. A page that cannot be
+        read is not watched. `selectors` limits the watch to the parts they match.
         Use GET /v1/watch/{url} to check status,
         and DELETE /v1/watch/{url} to stop watching.
         """
@@ -32,56 +46,25 @@ def create_watch_router(config: HuginnConfig, verify_api_key) -> APIRouter:
         if not state.browser:
             raise HTTPException(status_code=503, detail="Browser not initialized")
 
-        from ..circuit_breaker import get_circuit_breaker
-        from ..watcher import extract_domain
-
         domain = extract_domain(req.url)
-        cb = get_circuit_breaker()
-
-        if cb.is_open(domain):
-            return WatchResponse(
-                success=False,
-                url=req.url,
-                domain=domain,
-                content_hash="",
-                error=f"Circuit breaker open for {domain}",
-                error_code=EC.CIRCUIT_OPEN,
-            )
-
         store = get_watch_store()
-
+        known = await store.get(req.url)
+        selectors = req.selectors if req.selectors is not None or known is None else known.selectors
         try:
-            # Take initial snapshot
-            snapshot = await state.watcher.check(req.url)
+            snapshot = await state.watcher.check(req.url, selectors)
         except Exception as e:
-            return WatchResponse(
-                success=False,
-                url=req.url,
-                domain=domain,
-                content_hash="",
-                error=own_words(e),
-                error_code=_map_exception_to_error_code(e),
-            )
+            return _unreadable(req.url, e)
 
-
-        # Register watching
-        await store.watch(
-            url=req.url,
-            selectors=req.selectors,
-            webhook_url=req.webhook_url,
-        )
+        entry = await store.watch(url=req.url, selectors=selectors, webhook_url=req.webhook_url)
         await store.add_snapshot(req.url, snapshot)
-
-        # Start background monitoring if interval is set
-        if req.check_interval_seconds >= 60:
-            await state.watcher.start_monitoring(req.url, req.check_interval_seconds)
+        await state.watcher.start_monitoring(req.url, req.check_interval_seconds)
 
         return WatchResponse(
             success=True,
             url=req.url,
             domain=domain,
             content_hash=snapshot.content_hash,
-            change_count=0,
+            change_count=entry.change_count,
             last_check=snapshot.created_at,
             message="Now watching for changes. Webhook will fire on content changes.",
         )
@@ -107,6 +90,8 @@ def create_watch_router(config: HuginnConfig, verify_api_key) -> APIRouter:
             change_count=entry.change_count,
             last_check=entry.last_check,
             last_change=entry.last_change,
+            last_error=entry.last_error,
+            last_error_at=entry.last_error_at,
             latest_hash=entry.latest_snapshot().content_hash if entry.latest_snapshot() else None,
             history=[
                 WatchSnapshot(
@@ -122,12 +107,10 @@ def create_watch_router(config: HuginnConfig, verify_api_key) -> APIRouter:
     async def check_watch(url: str, auth=Depends(verify_api_key)):
         """
         Manually trigger a check for a watched URL.
-        Returns the new snapshot and any detected changes.
+        Returns the new content hash and the detected changes. When the page
+        cannot be read, `success` is false and the last good version stays.
         """
-        from ..watcher import extract_domain
-
         state = get_state()
-        domain = extract_domain(url)
         store = get_watch_store()
 
         entry = await store.get(url)
@@ -137,23 +120,17 @@ def create_watch_router(config: HuginnConfig, verify_api_key) -> APIRouter:
         try:
             snapshot = await state.watcher.check_and_notify(url)
         except Exception as e:
-            return WatchResponse(
-                success=False,
-                url=url,
-                domain=domain,
-                content_hash="",
-                error=own_words(e),
-                error_code=_map_exception_to_error_code(e),
-            )
+            return _unreadable(url, e, entry)
 
         return WatchResponse(
             success=True,
             url=url,
-            domain=domain,
+            domain=entry.domain,
             content_hash=snapshot.content_hash,
             change_count=entry.change_count,
             last_check=snapshot.created_at,
             last_change=entry.last_change,
+            changes=snapshot.detected_changes,
             message="No changes detected" if not snapshot.detected_changes else f"Detected {len(snapshot.detected_changes)} change(s)",
         )
 

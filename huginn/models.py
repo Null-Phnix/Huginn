@@ -1188,7 +1188,9 @@ class WatchRequest(BaseModel):
     """POST /v1/watch request."""
     url: str = Field(..., description="URL to watch for changes")
     selectors: Optional[List[str]] = Field(
-        None, description="CSS selectors to monitor (default: whole page)"
+        None,
+        description="CSS selectors of the parts to watch (default: the main content). "
+                    "Left out for a page that is already watched, its selectors stay; [] ends them",
     )
     webhook_url: Optional[str] = Field(
         None, description="Webhook URL to fire when content changes"
@@ -1215,6 +1217,7 @@ class WatchResponse(BaseModel):
     change_count: int = 0
     last_check: Optional[datetime] = None
     last_change: Optional[datetime] = None
+    changes: Optional[List[str]] = Field(None, description="What was added and removed, when the page changed")
     message: Optional[str] = None
     error: Optional[str] = None
     error_code: Optional[ErrorCode] = None
@@ -1232,6 +1235,10 @@ class WatchStatusResponse(BaseModel):
     change_count: int
     last_check: Optional[datetime] = None
     last_change: Optional[datetime] = None
+    last_error: Optional[str] = Field(
+        None, description="Why the newest check could not read the page. Such a check is not a change"
+    )
+    last_error_at: Optional[datetime] = None
     latest_hash: Optional[str] = None
     history: List[WatchSnapshot] = Field(default_factory=list)
     error: Optional[str] = None
