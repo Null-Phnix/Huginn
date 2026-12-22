@@ -34,12 +34,15 @@ from .errors import HuginnRuntimeError, text_of
 from .models import OutputFormat, ScrapeData
 from .pdf import extract_pdf_text
 from .selector_memory import SelectorMemory, get_selector_memory
+from .session_downloads import daemon_category
 from .starsearch_scrape import (
     FileDownloadError,
+    InvalidSelectorError,
     StarSearchEmptyPageError,
     _gives_nothing,
     _html_to_scrapedata,
     _needs_another_look,
+    check_picked_elements,
 )
 from .utils import scrape_failure
 from .web_address import own_words, shown, web_parts, without_credentials
@@ -301,6 +304,10 @@ def _unhealthy_status(status: int) -> bool:
     return status == 429 or status >= 500
 
 
+def _bad_request(url: str, error: Exception) -> ScrapeData:
+    return ScrapeData(metadata={"url": url, "error": own_words(error), "status_code": 400})
+
+
 def _host_answered(error: Exception) -> bool:
     """True when the host is fine and only this page or request was unusable.
 
@@ -310,8 +317,10 @@ def _host_answered(error: Exception) -> bool:
         return not _unhealthy_status(error.status or 200)
     if isinstance(error, DocumentFetchError):
         return error.status is not None and not _unhealthy_status(error.status)
-    # A host that offers a file to save has answered.
-    return isinstance(error, (DocumentError, FileDownloadError))
+    if daemon_category(error) in ("WaitForTimeout", "ElementNotFound"):
+        return True  # The page came, without the element that was asked for.
+    # A host that offers a file to save has answered, and so has one whose page was searched.
+    return isinstance(error, (DocumentError, FileDownloadError, InvalidSelectorError))
 
 
 def _host_not_asked(error: Exception) -> bool:
@@ -474,6 +483,11 @@ class Scraper:
             resolve_dns=isinstance(self.browser, BrowserManager),
         )
 
+        try:
+            check_picked_elements(include_tags=include_tags, exclude_tags=exclude_tags)
+        except InvalidSelectorError as bad:
+            return _bad_request(url, bad)
+
         if formats is None:
             formats = [OutputFormat.MARKDOWN]
 
@@ -552,6 +566,8 @@ class Scraper:
                     "circuit_open": True,
                 }
             )
+        except InvalidSelectorError as bad:
+            return _bad_request(url, bad)
         except Exception as exc:
             if _host_not_asked(exc):
                 raise  # So it is not slowed down either.

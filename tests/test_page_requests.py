@@ -353,3 +353,13 @@ class TestWordsSentToTheSearchEngine:
     async def test_duckduckgo_gets_the_whole_question(self, service):
         await service("/v1/search", query=PRIZE_QUESTION, search_options={"engine": "duckduckgo"}, scrape_results=False)
         assert parse_qs(urlsplit(service.visits[0]).query)["q"] == [PRIZE_QUESTION]
+
+
+@pytest.mark.parametrize("option", ["include_tags", "exclude_tags"])
+async def test_selector_that_is_not_valid_is_refused_before_the_visit(service, option):
+    for _ in range(6):  # More than the breaker takes.
+        answer = await service(url=PAGE, **{option: ["main", "div[["]})
+        assert (answer["error_code"], answer["error"]) == ("bad_request", f"An entry of {option} is not a valid CSS selector")
+    assert service.visits == []
+    service.html = "<main><p>Still read</p></main>"
+    assert (await service(url=PAGE, include_tags=["p"]))["data"]["markdown"] == "Still read"

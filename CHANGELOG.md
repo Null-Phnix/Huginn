@@ -68,6 +68,12 @@
 - **A search result says why its page is missing.** The item of a page that was blocked or could not be read looked like one that nobody had tried. Its `metadata` now has `error` and `error_code`, and `status_code` and `blocked_by` when they are known.
 - **The row with the year of your question comes back whole.** With `query` and in `/v1/evidence`, a table row or list item that begins with a number of the question, such as `2026` in a list of winners, was often pushed out by text that repeats the other words. "Score" now finds "scored" too.
 - **The `press` action sends a form with Enter.** It reported success and nothing happened. Enter in a field now sends its form as a browser does, and the answer holds the page that follows. A key that did nothing, and a form that could not be sent, is named in `warnings`.
+- **A CSS selector that is not valid is refused as `bad_request`.** It visited the site three times and could make Huginn leave the whole host alone. Now `include_tags` and `exclude_tags` are checked before the visit, and `wait_for` and actions cost one visit. An element that does not appear no longer counts against the host either.
+- **A timeout of the browser is a `timeout`.** It was reported as `navigation_failed`.
+- **`wait_for: "load"` works.** It waited for an element with the name `load` and failed.
+
+### Removed
+- **`failure_rate_5m` in the circuit breaker's numbers.** It was always 0, because nothing was ever counted for it.
 
 ### Security
 - Raised the locked packages with known vulnerabilities: aiohttp, black, certifi, filelock, mcp, multidict, oauthlib, opentelemetry-api, pyasn1, PyJWT, soupsieve and urllib3.

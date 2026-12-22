@@ -25,6 +25,7 @@ from functools import partial
 from typing import Any, Dict, List, Optional
 
 import markdownify
+import soupsieve
 from bs4 import BeautifulSoup, Tag
 
 from . import browser_places
@@ -415,8 +416,35 @@ async def daemon_command(payload: dict, timeout: float = 30.0) -> dict:
                 pass
 
 
+class StarSearchTimeoutError(StarSearchError):
+    """The browser waited as long as it may for a page or an element."""
+
+
+class InvalidSelectorError(HuginnRuntimeError):
+    """A selector of the caller is no CSS. Another visit cannot change that."""
+
+    def __init__(self, where: str):
+        super().__init__(f"{where} is not a valid CSS selector")
+
+
+def check_picked_elements(**options: Optional[List[str]]) -> None:
+    """Raise InvalidSelectorError for a selector that the page's HTML cannot be searched with."""
+    for name, selectors in options.items():
+        for selector in selectors or []:
+            try:
+                soupsieve.compile(selector)
+            except (soupsieve.SelectorSyntaxError, NotImplementedError) as exc:
+                raise InvalidSelectorError(f"An entry of {name}") from exc
+
+
+_TIMEOUT_CATEGORIES = frozenset({"NavigationTimeout", "WaitForTimeout", "WaitForNavigationTimeout"})
+
+
 def _response_error(response: dict, command: str) -> StarSearchError:
-    return StarSearchError(command, response.get("error"), response.get("detail"))
+    error = StarSearchError(command, response.get("error"), response.get("detail"))
+    if daemon_category(error) in _TIMEOUT_CATEGORIES:
+        return StarSearchTimeoutError(command, response.get("error"), response.get("detail"))
+    return error
 
 
 def validate_egress_descriptor(
@@ -461,6 +489,10 @@ def validate_egress_descriptor(
         "upstream_identity": identity,
         "resolution": "local_frozen",
     }
+
+
+# Names a caller can give for wait_for in place of a selector. navigate waits for the page to load.
+_LOAD_STATES = frozenset({"load", "domcontentloaded", "networkidle", "network-idle", "network_idle"})
 
 
 async def _fetch_page(
@@ -513,6 +545,15 @@ async def _fetch_page(
             expect_ok=True,
         )
 
+    async def check_selector(where: str, selector: str) -> None:
+        """Ask the browser, which knows more CSS than Huginn. The daemon would wait in vain for a bad one."""
+        script = (
+            "(() => { try { document.createDocumentFragment().querySelector("
+            f"{json.dumps(selector)}); return true; }} catch {{ return false; }} }})()"
+        )
+        if (await command("evaluate", script=script)).get("result", {}).get("value") is False:
+            raise InvalidSelectorError(where)
+
     async def page_birth() -> Any:
         """When the page in the browser began. None while it moves to another one."""
         reply = await send({"v": 1, "cmd": "evaluate", "sid": sid, "script": "performance.timeOrigin"})
@@ -535,6 +576,9 @@ async def _fetch_page(
     async def execute_action(action: dict) -> Optional[str]:
         action_type = _action_type(action)
         selector = action.get("selector")
+        # The daemon takes more than CSS for a click and for typing.
+        if selector and action_type in ("wait_for_selector", "press", "select"):
+            await check_selector(f"The selector of the {action_type} action", selector)
         if action_type == "click" and selector:
             await command("click", selector=selector, human=True)
         elif action_type == "type" and selector:
@@ -642,7 +686,8 @@ async def _fetch_page(
         if wait_for is not None:
             if isinstance(wait_for, (int, float)):
                 await asyncio.sleep(max(0, float(wait_for)) / 1000)
-            elif str(wait_for) not in {"networkidle", "network-idle", "network_idle", "domcontentloaded"}:
+            elif str(wait_for) not in _LOAD_STATES:
+                await check_selector("wait_for", str(wait_for))
                 await command("wait_for", selector=str(wait_for), timeout_s=max(1, int(timeout)))
 
         captured: Optional[str] = None
@@ -978,8 +1023,8 @@ async def scrape(
             if notes := navigation.get("notes"):
                 result.metadata["notes"] = notes
             return result
-        except BrowserBusyError:
-            raise  # The time to wait for a session is used up.
+        except (BrowserBusyError, InvalidSelectorError):
+            raise  # The time to wait for a session is used up, or the caller has to change the request.
         except StarSearchEmptyPageError as blank:
             if navigation.get("refused") and blank.status != 429:
                 raise StarSearchEmptyPageError(url, navigation.get("refused_at"), 429) from blank
