@@ -22,6 +22,7 @@ from huginn.errors import CertificateInvalidError
 from huginn.models import ScrapeOptions, ScrapeRequest
 from huginn.routers import scrape as scrape_router
 from huginn.scraper import Scraper
+from tests.test_documents import pdf_bytes
 from tests.test_starsearch_scrape import daemon_answering  # noqa: F401 - a fixture
 
 REFUSED = {"ok": False, "error": "CertificateInvalid", "detail": "net::ERR_CERT_AUTHORITY_INVALID"}
@@ -50,7 +51,7 @@ def self_signed(certificate):
         def do_GET(self):  # noqa: N802
             self.send_response(200)
             self.end_headers()
-            self.wfile.write(b"<main><p>Mine</p></main>")
+            self.wfile.write(pdf_bytes("Mine") if ".pdf" in self.path else b"<main><p>Mine</p></main>")
 
     class Server(HTTPServer):
         def handle_error(self, *_):
@@ -82,7 +83,7 @@ class Chromium:
             return MagicMock(status=200, ok=True, url=url)
 
         page.goto = goto
-        return MagicMock(new_page=AsyncMock(return_value=page), add_init_script=AsyncMock(), close=AsyncMock())
+        return MagicMock(new_page=AsyncMock(return_value=page), add_init_script=AsyncMock(), add_cookies=AsyncMock(), close=AsyncMock())
 
 
 @pytest.fixture
@@ -160,6 +161,18 @@ async def test_light_reads_a_self_signed_site_only_when_asked_to(self_signed, br
     read = await _ask(self_signed, render_mode="light", skip_tls_verification=True)
 
     assert (read.success, read.data.markdown, chromium.opened) == (True, "Mine", []), read.error
+
+
+@pytest.mark.parametrize("cookies", [None, {"a": "b"}])  # With a cookie it goes through the browser.
+async def test_a_pdf_is_read_without_the_check_only_when_asked_to(self_signed, browser, chromium, cookies):
+    paper = self_signed.partition("/page")[0] + "/paper.pdf"
+
+    refused = await _ask(paper, cookies=cookies)
+    read = await _ask(paper, cookies=cookies, skip_tls_verification=True)
+
+    assert (refused.success, refused.error_code) == (False, "ssl_error")
+    assert "Mine" in read.data.markdown and "## Page 1" in read.data.markdown
+    assert chromium.opened == ([False, True] if cookies else [False])
 
 
 async def test_a_request_without_the_check_does_not_turn_it_off_for_another(browser, chromium):

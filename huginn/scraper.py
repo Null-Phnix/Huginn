@@ -808,7 +808,11 @@ class Scraper:
             return None
         try:
             return await self._scrape_pdf(
-                request.url, request.formats, request.timeout, picks_elements=request.picks_elements
+                request.url,
+                request.formats,
+                request.timeout,
+                picks_elements=request.picks_elements,
+                skip_tls_verification=request.skip_tls_verification,
             )
         except DocumentFetchError as exc:
             if exc.status and _unhealthy_status(exc.status):
@@ -939,6 +943,7 @@ class Scraper:
                     request.timeout,
                     source_url=request.url,
                     picks_elements=request.picks_elements,
+                    skip_tls_verification=request.skip_tls_verification,
                 )
                 missed.download = None
             except DocumentFetchError as exc:
@@ -1277,6 +1282,7 @@ class Scraper:
         *,
         source_url: Optional[str] = None,
         picks_elements: bool = False,
+        skip_tls_verification: bool = False,
     ) -> Optional[ScrapeData]:
         """Read *url* as a PDF, or return None when it is something else.
 
@@ -1290,6 +1296,7 @@ class Scraper:
             url,
             timeout=max(1.0, timeout / 1000),
             allow_private=self._allow_private,
+            skip_tls_verification=skip_tls_verification,
         )
         if not found:
             return None

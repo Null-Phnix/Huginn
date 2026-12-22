@@ -3,7 +3,8 @@ Huginn Replay Log — SQLite-backed scrape audit trail.
 
 Records every scrape/crawl/extract call with timing, status, and
 abbreviated request/response context so failures can be looked into
-later. The secrets in a request are not kept, so it cannot be sent again. Lives in the same SQLite DB as JobStore.
+later. The secrets in a request are not kept, so it cannot be sent again.
+Lives in the same SQLite DB as JobStore.
 """
 
 import json

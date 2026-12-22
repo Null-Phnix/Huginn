@@ -285,13 +285,15 @@ async def read_pdf(body: bytes, url: str, *, timeout: float = 30.0) -> PdfText:
 
 
 async def fetch_pdf(
-    url: str, *, timeout: float = 30.0, allow_private: bool = False
+    url: str, *, timeout: float = 30.0, allow_private: bool = False, skip_tls_verification: bool = False
 ) -> Optional[tuple[FetchedFile, PdfText]]:
     """Fetch and read *url* when it is a PDF. None when it answers with anything else.
 
     An HTTP error is a DocumentFetchError. It does not say what the file is.
     """
-    fetched = await fetch_file(url, timeout=timeout, allow_private=allow_private)
+    fetched = await fetch_file(
+        url, timeout=timeout, allow_private=allow_private, skip_tls_verification=skip_tls_verification
+    )
     if not _is_whole_file(fetched.status):
         raise DocumentFetchError(
             f"Could not download {shown(fetched.url)}: HTTP {fetched.status}", fetched.status, fetched.url

@@ -88,7 +88,7 @@
 ### Fixed
 - One failure costs less: a page of a batch that fails early, a page of a research that the model fails on, and a step of a stop that fails no longer take the rest with them. Schedules fire even when old jobs cannot be deleted.
 - A crawl reads a page once when several links redirect to it.
-- A PDF that Playwright opens is fetched with the cookies, headers and `skip_tls_verification` of the request. Cookies and headers do not follow a redirect to another site.
+- A PDF follows `skip_tls_verification` too, and one that Playwright opens is fetched with the cookies and headers of the request. Cookies and headers do not follow a redirect to another site.
 - A proxy address without a scheme, such as `proxy.example:8080`, is an HTTP proxy, and one without a host is refused. Such a proxy could lead to the machine that Huginn runs on.
 - A new installation gets a `tokenizers` below 1.0. The database behind the research memory does not work with 1.0, so nothing was kept.
 - **A second server on the same data folder does not start.** It ended every running job of the first one, even when it could not start itself because the port was taken. It now ends with code 3 and says why. This also holds between a container and the host, and for `uvicorn --workers`, which never worked with Huginn. Commands such as `huginn jobs` still work beside a server.
