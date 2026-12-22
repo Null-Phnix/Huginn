@@ -80,6 +80,11 @@ def _close_to_others(path: str) -> Tuple[int, int]:
     if not stat.S_ISREG(found.st_mode):
         what = "a link" if stat.S_ISLNK(found.st_mode) else "no regular file"
         raise HuginnRuntimeError(f"{path} is {what}. Huginn keeps its data only in a file of its own")
+    if found.st_nlink > 1:  # Each name has a lock of its own, so two servers could use the one file.
+        raise HuginnRuntimeError(
+            f"{path} has {found.st_nlink} names (hard links), and each could be used by another server. "
+            "Copy it, and put the copy in its place"
+        )
     if os.name != "nt":  # Windows has no such owner and permissions.
         if found.st_uid != os.geteuid():
             raise HuginnRuntimeError(

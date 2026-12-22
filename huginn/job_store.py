@@ -38,9 +38,10 @@ _NEW_COLUMNS = (
 # In place of a request that is no JSON object. It could hold a secret at any place.
 _UNREADABLE = {"unreadable": "This request was stored by an older version and could not be read"}
 _NOT_CONVERTED = "This job is of an older version and not converted yet. The next start of huginn serve does it"
-_DROPPED = "The result was dropped at the update of Huginn, because it could hold secrets of the address. Start the job again"
-# A longer result of an older version that holds a secret is dropped: to take it apart needs many times its size in memory.
-_LONGEST_TO_CONVERT = 20_000_000
+_DROPPED = (
+    "An older version of Huginn stored the result and the error of this job. Both were dropped at the update, "
+    "because they could hold secrets. Start the job again"
+)
 INTERRUPTED = "Interrupted: the service stopped while this job ran. Start it again."
 
 SCHEMA = """
@@ -97,26 +98,21 @@ def _with_site_of_webhook(request_json: Any) -> str:
     return json.dumps(_UNREADABLE if request is None else without_webhook(request))
 
 
+def _masked_request(job_id: str, request_json: Any, keep_webhook: int) -> str:
+    """The request of an older version as it is stored now."""
+    request = _stored_request(request_json)
+    if request is None:
+        logger.warning("The request of job %s cannot be read, so it is not kept and no webhook in it is told", job_id)
+        return json.dumps(_UNREADABLE)
+    return json.dumps(GivenAddresses.of_request(request).hide_request(request, keep_webhook=bool(keep_webhook)))
+
+
 def _shown(row: aiosqlite.Row) -> dict:
     """A job as a caller may see it. The webhook is named by its site only, also while the whole address is still needed."""
     job = dict(row)
     if not job.pop("masked"):
         return {**job, "request_json": json.dumps({"unreadable": _NOT_CONVERTED}), "result_json": None, "error": _NOT_CONVERTED}
     return {**job, "request_json": _with_site_of_webhook(job["request_json"])}
-
-
-def _old_result(given: GivenAddresses, result: Any) -> Optional[str]:
-    """The result of an older version without the secrets of its request. None for one that cannot be kept."""
-    if not isinstance(result, str):
-        return None
-    if given.hide_in_log(result) == result:
-        return result
-    if len(result) > _LONGEST_TO_CONVERT:
-        return None
-    try:
-        return json.dumps(given.hide_result(json.loads(result)))
-    except (ValueError, RecursionError):
-        return None
 
 
 class JobStore:
@@ -130,45 +126,30 @@ class JobStore:
         """Open the database. The server calls cleanup_expired() and convert_old_jobs() after it, and nobody else does."""
         self._db = await open_database(self.db_path, SCHEMA, _NEW_COLUMNS)
         await self._db.create_function("with_site_of_webhook", 1, _with_site_of_webhook)
+        await self._db.create_function("masked_request", 3, _masked_request)
         logger.info(f"JobStore initialized: {self.db_path}")
 
     async def convert_old_jobs(self) -> None:
         """Take the secrets out of the jobs that an older version stored.
 
-        One at a time, so that a start that is cut off goes on from there at the next one.
+        It took logins and headers out of a request and left them in the result and the error. So nobody can say
+        which words there are secret, and both go. An unfinished job stays so, for fail_interrupted_jobs().
         """
-        old = await self._db.execute_fetchall("SELECT rowid FROM jobs WHERE masked = 0")
-        if old:
-            await note_old_secrets(self._db)
-        for (rowid,) in old:
-            [job] = await self._db.execute_fetchall(
-                f"SELECT id, request_json, result_json, error, status, {_UNFINISHED} AS goes_on FROM jobs WHERE rowid = ?", (rowid,)
-            )
-            await self._db.execute(
-                "UPDATE jobs SET request_json = ?, result_json = ?, error = ?, status = ?, masked = 1 WHERE rowid = ?",
-                (*self._converted(dict(job)), rowid),
-            )
-        if old:
-            logger.info("Looked for secrets in %s stored jobs and took them out", len(old))
+        if not await self._db.execute_fetchall("SELECT 1 FROM jobs WHERE masked = 0 LIMIT 1"):
+            return
+        await note_old_secrets(self._db)
+        done = await self._db.execute(
+            # As a BLOB, because a text that is no UTF-8 reaches no function.
+            f"UPDATE jobs SET request_json = masked_request(id, CAST(request_json AS BLOB), {_UNFINISHED}), result_json = NULL, "
+            f"error = CASE WHEN {_UNFINISHED} THEN NULL ELSE ? END, "
+            "status = CASE status WHEN 'completed' THEN 'failed' ELSE status END, masked = 1 WHERE masked = 0",
+            (_DROPPED,),
+        )
+        logger.info("Took the secrets out of %s jobs of an older version, and dropped their results", done.rowcount)
 
     async def forget_old_secrets(self) -> None:
         """See database.forget_old_secrets(). For the server, after everything of an older version is converted."""
         await forget_old_secrets(self._db)
-
-    @staticmethod
-    def _converted(job: dict) -> tuple:
-        """Request, result, error and status of an old job, as they are stored now."""
-        request, result, error, status = _stored_request(job["request_json"]), job["result_json"], job["error"], job["status"]
-        given = GivenAddresses.of_request(request)
-        if request is not None:
-            request = given.hide_request(request, keep_webhook=bool(job["goes_on"]))
-            result, error = result and _old_result(given, result), error and given.hide_in_log(str(error))
-        else:
-            logger.warning("The request of job %s cannot be read, so it is not kept and no webhook in it is told", job["id"])
-            result, error = None, error and _DROPPED  # Nobody can say which secrets they hold.
-        if job["result_json"] and not result:
-            status, error = "failed", _DROPPED
-        return json.dumps(_UNREADABLE if request is None else request), result, error, status
 
     async def close(self):
         """Close database connection."""

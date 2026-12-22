@@ -84,18 +84,21 @@ async def test_jobs_of_an_older_version_are_masked_at_the_start(tmp_path):
 ], ids=str)
 async def test_stored_request_of_any_shape_does_not_stop_the_start(tmp_path, odd):
     path = str(tmp_path / "huginn.db")
-    for text in ("{}", json.dumps(odd)):
+    jobs = {}
+    for request in ({}, odd):
         store = JobStore(path)
         await store.init()
-        await store.create_job("sweep", REQUEST)
+        job_id = await store.create_job("sweep", REQUEST)
         await store.close()
+        jobs[job_id] = request
         with sqlite3.connect(path) as db:
-            db.execute("UPDATE jobs SET request_json = ?, status = 'completed', masked = 0", (text,))
+            db.execute("UPDATE jobs SET request_json = ?, status = 'completed', masked = 0 WHERE id = ?", (json.dumps(request), job_id))
     store = JobStore(path)
     await store.init()
     await store.convert_old_jobs()
-    assert len(await store.list_jobs()) == 2
+    shown = {job["id"]: json.loads(job["request_json"]) for job in await store.list_jobs()}
     await store.close()
+    assert {job_id: list(request) for job_id, request in shown.items()} == {job_id: list(request) for job_id, request in jobs.items()}
 
 
 async def test_the_jobs_route_gives_no_secret_of_an_address(tmp_path, monkeypatch, site):  # noqa: F811

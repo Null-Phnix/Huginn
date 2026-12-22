@@ -67,6 +67,8 @@ Schedules are stored with the whole request, because each run needs it: the
 values in its addresses, its cookies, its headers and its webhook. The database
 is the only place that keeps them, and only its owner can read it. On a drive
 without permissions the log says `Other users of this machine may read <path>`.
+On Windows, Huginn checks no owner and no permissions, and the log says nothing
+about it: there you have to close the data folder yourself.
 An answer shows `***` for the secrets.
 
 Watches are not stored: after a restart of the server they are gone,
@@ -89,7 +91,7 @@ and you have to start them again.
 |----------|--------|-------------|
 | `/v1/jobs` | GET | List jobs. `request_json` shows the query of an address as names with `***` for the values, no user name or password, and of a webhook only its site, as `https://host/***`. In a result, a secret of the addresses that were sent is `***` wherever a page has it: a value of 8 or more characters whose name says that it is a secret, such as `token`, `key`, `sig`, `authorization` or `session`. Other values, such as the words of a search, stay in the text |
 | `/v1/jobs/{id}` | DELETE | Delete a job and its result, and stop it when it still runs. Without this, a job is deleted one hour after it ended |
-| `/v1/replay`, `/v1/replay/{id}`, `/v1/replay/stats` | GET | The log of past scrapes. The values of headers, cookies and the query of an address, and typed text, are stored as `***`. Entries are deleted after 7 days |
+| `/v1/replay`, `/v1/replay/{id}`, `/v1/replay/stats` | GET | The log of past scrapes. The values of headers, cookies and the query of an address, and typed text, are stored as `***`. `url` takes the whole address or the one that the log shows. Each `***` in a stored address stands for any text, so entries that differ only there are found together. Entries are deleted after 7 days |
 | `/v1/replay/cleanup` | DELETE | Delete old entries of that log |
 | `/v1/circuit-breakers` | GET | Hosts Huginn has stopped asking for a while, and when it tries again |
 | `/v1/circuit-breakers/reset` | POST | Reset one host with `{"domain": "..."}`, or all with `{}` |

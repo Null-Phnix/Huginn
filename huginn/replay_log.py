@@ -16,7 +16,8 @@ from typing import Any, Dict, List, Optional, Tuple
 import aiosqlite
 
 from .database import note_old_secrets, open_database
-from .masking import GivenAddresses, without_values
+from .masking import MASK, GivenAddresses
+from .web_address import without_credentials
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +46,7 @@ _MAX_SUMMARY_LEN = 4096
 _MASKED = 2
 _NEW_COLUMNS = (("scrape_replay_log", "masked", "INTEGER NOT NULL DEFAULT 0"),)
 _OLD_AT_ONCE = 100
+_DROPPED = "An older version of Huginn stored this error. It was dropped at the update, because it could hold secrets"
 
 
 def _stored_request(text: Optional[str]) -> Optional[Dict[str, Any]]:
@@ -69,6 +71,23 @@ def _without_secrets(
     )
 
 
+def _stands_for(stored: str, address: str) -> bool:
+    """Whether *stored* is what the log holds for *address*. Each `***` in it stands for any text."""
+    first, *parts = stored.split(MASK)
+    if not parts:
+        return stored == address
+    last = parts.pop()
+    at, end = len(first), len(address) - len(last)
+    if at > end or not address.startswith(first) or not address.endswith(last):
+        return False
+    for part in parts:
+        at = address.find(part, at, end)
+        if at < 0:
+            return False
+        at += len(part)
+    return True
+
+
 def _entry(row: aiosqlite.Row) -> Dict[str, Any]:
     return {name: row[name] for name in row.keys() if name != "masked"}
 
@@ -90,6 +109,7 @@ class ReplayLog:
         """Open the database, delete what is too old, and take the secrets out of what an older version stored."""
         self._db = await open_database(self.db_path, SCHEMA, _NEW_COLUMNS)
         try:
+            await self._db.create_function("stands_for", 2, _stands_for)
             await self.cleanup_expired()
             await self._mask_old_entries()
         except BaseException:  # Nobody closes a log that never opened, and its thread would keep the program from ending.
@@ -98,10 +118,14 @@ class ReplayLog:
         logger.info(f"ReplayLog initialized: {self.db_path}")
 
     async def _mask_old_entries(self):
-        """That older version may run again, and gives a lower *masked*. A few at a time, so that they fit in the memory."""
+        """That older version may run again, and gives a lower *masked*. A few at a time, so that they fit in the memory.
+
+        It took logins and headers out of the request only, so nobody can say what is secret in the error and the
+        summary. Both go.
+        """
         done = 0
         while rows := await self._db.execute_fetchall(
-            "SELECT id, url, request_json, error, response_summary FROM scrape_replay_log WHERE masked < ? LIMIT ?",
+            "SELECT id, url, request_json, error IS NOT NULL AS failed FROM scrape_replay_log WHERE masked < ? LIMIT ?",
             (_MASKED, _OLD_AT_ONCE),
         ):
             if not done:
@@ -111,7 +135,7 @@ class ReplayLog:
                 await self._db.executemany(
                     "UPDATE scrape_replay_log SET url = ?, request_json = ?, error = ?, response_summary = ?, masked = ? WHERE id = ?",
                     [
-                        (*_without_secrets(row["url"], _stored_request(row["request_json"]), row["error"], row["response_summary"]),
+                        (*_without_secrets(row["url"], _stored_request(row["request_json"]), _DROPPED if row["failed"] else None, None),
                          _MASKED, row["id"])
                         for row in rows
                     ],
@@ -181,12 +205,12 @@ class ReplayLog:
         limit: int = 50,
         offset: int = 0,
     ) -> List[dict]:
-        """List replay log entries, optionally filtered."""
+        """List replay log entries, optionally filtered. *url* is an address as it was sent, or as the log shows it."""
         clauses: List[str] = []
         params: List[Any] = []
         if url:
-            clauses.append("url = ?")
-            params.append(without_values(url))  # As it is stored.
+            clauses.append("stands_for(url, ?)")
+            params.append(without_credentials(url))
         if status:
             clauses.append("status = ?")
             params.append(status)

@@ -72,6 +72,22 @@ async def test_database_of_another_user_is_refused(tmp_path, monkeypatch):
         await JobStore(path).init()
 
 
+async def test_database_with_two_names_is_refused_by_both_and_not_changed(tmp_path, usual_umask):
+    """Each name has a lock of its own, so two servers could use the one file."""
+    one, two = str(tmp_path / "one.db"), str(tmp_path / "two.db")
+    keep_private(one)
+    os.chmod(one, 0o644)
+    os.link(one, two)
+    for path in (one, two):
+        with pytest.raises(HuginnRuntimeError, match="2 names .hard links.*Copy it"):
+            await JobStore(path).init()
+    assert mode(one) == 0o644
+    os.unlink(two)
+    await (store := JobStore(one)).init()
+    await store.close()
+    assert mode(one) == 0o600
+
+
 @pytest.mark.parametrize("store", [JobStore, ReplayLog])
 @pytest.mark.parametrize("given", ["./huginn.db", "huginn.db", "{folder}/huginn.db"])
 async def test_folder_around_a_database_stays_as_it_is(tmp_path, monkeypatch, usual_umask, store, given):

@@ -4,6 +4,7 @@ All stores are filled once, and then every GET route and every table is looked t
 until somebody says how to read it.
 """
 
+import asyncio
 import html
 import json
 import sqlite3
@@ -15,13 +16,14 @@ from urllib.parse import quote
 import aiosqlite
 import pytest
 
-from huginn import job_store, memory, watcher
+from huginn import job_store, memory, tasks, watcher
 from huginn.errors import HuginnRuntimeError, HuginnValueError
 from huginn.job_store import JobStore
 from huginn.masking import GivenAddresses, without_values
 from huginn.researcher import Citation, ResearchReport
 from huginn.scheduler import _HANDLERS
 from huginn.state import get_state
+from huginn.web_address import without_credentials
 from tests.test_jobs import (  # noqa: F401 - three are fixtures
     HOME,
     client,
@@ -203,15 +205,54 @@ async def test_value_without_a_name_is_masked_in_the_address(client, site, addre
     assert (await ended(client, job))["data"][0]["url"] == shown
 
 
-async def _old_job(config, url, size=100):  # noqa: F811
-    """A job as version 1.4.0 left it, with the whole address in its request and in a result of a bit more than *size* bytes."""
+async def _old_job(config, url, status="completed", **request):  # noqa: F811
+    """A job as version 1.4.0 left it: it took a login out of the request, and out of nothing else."""
     async with running(config):
-        job_id = await get_state().job_store.create_job("flock", {"urls": [url]})
-    head = json.dumps({"results": [{"url": url, "success": True, "data": {"markdown": "Bread TOKEN-IN-TEXT"}}]})[:-1]
+        job_id = await get_state().job_store.create_job("flock", {})
+    result = {"results": [{"url": url, "success": True, "data": {"markdown": f"Bread at {url}"}}]}
     with sqlite3.connect(config.db_path) as db:
-        db.execute("UPDATE jobs SET status = 'completed', request_json = ?", (json.dumps({"urls": [url]}),))
-        db.execute("UPDATE jobs SET masked = 0, result_json = ? || ', \"rest\": \"' || replace(hex(zeroblob(?)), '0', 'A') || '\"}'", (head, size // 2))
+        db.execute(
+            "UPDATE jobs SET masked = 0, status = ?, request_json = ?, result_json = ?, error = ? WHERE id = ?",
+            (status, json.dumps({"urls": [without_credentials(url)], **request}), json.dumps(result), f"No answer from {url}", job_id),
+        )
     return job_id
+
+
+async def test_old_job_keeps_its_request_and_loses_its_result_and_its_error(config, site):  # noqa: F811
+    """The password stands nowhere in the request, so nobody can say that it is one."""
+    async with running(config):
+        new = await get_state().job_store.create_job("flock", {"urls": [HOME]})
+        await get_state().job_store.update_job(new, status="completed", job_result={"results": []})
+    address = f"{HOME[:8]}ann:longpassword@{HOME[8:]}list?token=long-secret"
+    ends = {"completed": "failed", "failed": "failed", "cancelled": "cancelled"}
+    jobs = {await _old_job(config, address, status): shown for status, shown in ends.items()}
+    async with running(config) as client:  # noqa: F811
+        rows = {row["id"]: row for row in [await get_state().job_store.get_job(job) for job in (new, *jobs)]}
+        answers = [(await client.get(path)).text for path in ("/v1/jobs", *(f"/v1/batch/scrape/{job}" for job in jobs))]
+    kept = rows.pop(new)
+    assert (kept["status"], kept["error"], kept["result_json"]) == ("completed", None, '{"results": []}')
+    assert {job: row["status"] for job, row in rows.items()} == jobs
+    for row in rows.values():
+        assert (row["type"], json.loads(row["request_json"])) == ("flock", {"urls": [f"{HOME}list?token=***"]})
+        assert row["result_json"] is None and "An older version" in row["error"] and "Start the job again" in row["error"]
+    everything = f"{answers}{Path(config.db_path).read_bytes().decode('latin-1')}"
+    assert "longpassword" not in everything and "long-secret" not in everything
+
+
+@pytest.mark.parametrize("status", ["pending", "running"])
+async def test_unfinished_old_job_is_ended_and_its_webhook_told(config, site, monkeypatch, status):  # noqa: F811
+    told = asyncio.Queue()
+
+    async def webhook(address, *_, error, **__):
+        told.put_nowait((address, error))
+
+    monkeypatch.setattr(tasks, "fire_webhook_for_job", webhook)
+    job_id = await _old_job(config, PAGE, status, webhook_url=HOOK)
+    async with running(config):  # noqa: F811
+        assert await soon(told.get()) == (HOOK, job_store.INTERRUPTED)
+        job = await get_state().job_store.get_job(job_id)
+    assert (job["status"], job["error"], job["result_json"]) == ("failed", job_store.INTERRUPTED, None)
+    assert secrets_in(Path(config.db_path).read_bytes().decode("latin-1")) == []
 
 
 @pytest.mark.parametrize("request_json", [
@@ -220,12 +261,12 @@ async def _old_job(config, url, size=100):  # noqa: F811
     "X'FF'", "CAST(X'FF' AS TEXT)", "replace(hex(zeroblob(200000)), '0', 'a')",
 ], ids=["list", "cut", "text", "words", "escaped", "deep", "bytes", "no UTF-8", "one long word"])
 async def test_request_that_cannot_be_read_is_not_kept(config, site, request_json):  # noqa: F811
-    """Nobody knows its secrets, so its result goes too. The jobs after it are converted."""
+    """The jobs beside it are converted, and before that nobody reads anything of one."""
     broken, whole = [await _old_job(config, PAGE) for _ in range(2)]
     with sqlite3.connect(config.db_path) as db:
-        db.execute("UPDATE jobs SET masked = 0, error = 'No answer from ' || :url", {"url": PAGE})
+        db.execute("UPDATE jobs SET masked = 0")
         db.execute(f"UPDATE jobs SET request_json = {request_json} WHERE id = :id", {"url": PAGE, "id": broken})
-        db.execute("UPDATE jobs SET result_json = replace(result_json, 'TOKEN-IN-TEXT', 'PAGE-TOKEN')")
+        db.execute("UPDATE jobs SET request_json = json_object('url', ?), error = ?, result_json = ? WHERE id = ?", (PAGE, PAGE, PAGE, whole))
     store = JobStore(config.db_path)
     await store.init()
     try:
@@ -233,9 +274,9 @@ async def test_request_that_cannot_be_read_is_not_kept(config, site, request_jso
     finally:
         await store.close()
     async with running(config) as client:  # noqa: F811
-        answers = [(await client.get(path)).text for path in ("/v1/jobs", f"/v1/batch/scrape/{broken}", f"/v1/batch/scrape/{whole}")]
-    assert "could not be read" in answers[0] and "could hold secrets" in answers[1] and "Bread ***" in answers[2]
-    assert secrets_in(f"{before}{answers}") == []
+        shown = {job["id"]: job["request_json"] for job in (await client.get("/v1/jobs")).json()["jobs"]}
+    assert "could not be read" in shown[broken] and json.loads(shown[whole]) == {"url": SHOWN}
+    assert secrets_in(f"{before}{shown}") == []
     assert secrets_in(Path(config.db_path).read_bytes().decode("latin-1")) == []
 
 
@@ -249,33 +290,34 @@ async def test_text_of_an_older_version_that_is_none_does_not_stop_the_start(con
         assert (await client.get("/v1/jobs")).status_code == 200
 
 
-async def test_full_disk_in_the_middle_costs_no_result(config, site, monkeypatch):  # noqa: F811
-    """Whatever ends a start, a job is as it was, or whole and without its secrets."""
-    jobs = [await _old_job(config, PAGE) for _ in range(3)]
+async def test_full_disk_changes_no_old_job(config, site, monkeypatch):  # noqa: F811
+    """They are all as they were, or all converted."""
+    for _ in range(3):
+        await _old_job(config, PAGE)
     with sqlite3.connect(config.db_path) as db:
-        db.execute("UPDATE jobs SET masked = 0")
+        db.execute("UPDATE jobs SET masked = 0, request_json = json_object('url', ?), result_json = ?", (PAGE, PAGE * 1000))
 
     def rows():
         with sqlite3.connect(config.db_path) as db:
             return db.execute("SELECT * FROM jobs ORDER BY rowid").fetchall()
 
-    before, execute, done = rows(), aiosqlite.Connection.execute, []
+    before, seen = rows(), []
 
-    async def full_at_the_second(self, sql, *given):
-        done.extend([sql] if sql.startswith("UPDATE jobs") else [])
-        if len(done) > 1:
-            raise sqlite3.OperationalError("database or disk is full")
-        return await execute(self, sql, *given)
+    def full_at_the_second(*given):
+        seen.append(given)
+        if len(seen) == 2:
+            raise OSError("No space left on device")
+        return masked_request(*given)
 
+    masked_request = job_store._masked_request
     with monkeypatch.context() as full:
-        full.setattr(aiosqlite.Connection, "execute", full_at_the_second)
+        full.setattr(job_store, "_masked_request", full_at_the_second)
         with pytest.raises(HuginnRuntimeError, match="cannot be used"):
             async with running(config):  # noqa: F811
                 pytest.fail("The server started")
-    assert rows()[1:] == before[1:] and secrets_in(str(rows()[0])) == []
-    async with running(config) as client:  # noqa: F811
-        answers = [(await client.get(f"/v1/batch/scrape/{job_id}")).json() for job_id in jobs]
-    assert all(answer["status"] == "completed" and answer["data"] for answer in answers) and secrets_in(str(answers)) == []
+    assert rows() == before
+    async with running(config):  # noqa: F811
+        assert secrets_in(str(rows())) == [] and len(rows()) == 3
 
 
 def _left_behind(config):  # noqa: F811
@@ -316,7 +358,7 @@ async def test_file_is_written_anew_once_and_again_after_an_older_version(config
     for times in (1, 2):
         await _old_job(config, PAGE)
         with sqlite3.connect(config.db_path) as db:
-            db.execute("UPDATE jobs SET masked = 1, request_json = '{}', result_json = NULL")
+            db.execute("UPDATE jobs SET masked = 1, request_json = '{}', result_json = NULL, error = NULL")
             db.execute(old)
         _left_behind(config)
         assert _in_the_file(config)
@@ -351,17 +393,6 @@ async def test_file_that_could_not_be_written_anew_is_so_at_the_next_start(confi
         assert _in_the_file(config) == []
 
 
-async def test_large_result_of_an_older_version_goes_only_when_it_holds_a_secret(config, site, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(job_store, "_LONGEST_TO_CONVERT", 1_000)
-    jobs = [await _old_job(config, url, 2_000) for url in (f"{HOME}?token=TOKEN-IN-TEXT", f"{HOME}list")]
-    with sqlite3.connect(config.db_path) as db:
-        db.execute("UPDATE jobs SET masked = 0, request_json = ? WHERE id = ?", (json.dumps({"urls": [f"{HOME}?token=TOKEN-IN-TEXT"]}), jobs[0]))
-    async with running(config) as client:  # noqa: F811
-        dropped, kept = [(await client.get(f"/v1/batch/scrape/{job}")).json() for job in jobs]
-    assert (dropped["status"], dropped["data"], kept["status"]) == ("failed", None, "completed")
-    assert "could hold secrets of the address" in dropped["error"] and kept["data"][0]["data"]["markdown"] == "Bread TOKEN-IN-TEXT"
-
-
 async def test_command_line_shows_nothing_of_an_old_job_and_converts_none(config, site):  # noqa: F811
     job_id = await _old_job(config, f"{HOME}?token=TOKEN-IN-TEXT")
     store = JobStore(config.db_path)
@@ -369,17 +400,6 @@ async def test_command_line_shows_nothing_of_an_old_job_and_converts_none(config
     seen = [*await store.list_jobs(), await store.get_job(job_id)]
     await store.close()
     assert [job["error"] for job in seen] == [job_store._NOT_CONVERTED] * 2 and "TOKEN-IN-TEXT" not in str(seen)
-
-
-async def test_login_of_an_older_version_goes_from_a_result_whose_request_has_it_no_more(config, site):  # noqa: F811
-    job_id = await _old_job(config, f"{HOME}list")
-    page = f"{HOME[:8]}ann:pw@{HOME[8:]}list"
-    result = {"results": [{"url": page, "success": True, "data": {"markdown": f"Bread at {page} by ann@site.example"}}]}
-    with sqlite3.connect(config.db_path) as db:
-        db.execute("UPDATE jobs SET result_json = ?", (json.dumps(result),))
-    async with running(config) as client:  # noqa: F811
-        [answer] = (await client.get(f"/v1/batch/scrape/{job_id}")).json()["data"]
-    assert (answer["url"], answer["data"]["markdown"]) == (f"{HOME}list", f"Bread at {HOME}list by ann@site.example")
 
 
 def test_secrets_in_names_go_and_no_name_is_lost():
@@ -395,27 +415,12 @@ def test_picture_stays_whole_and_a_field_of_that_name_does_not():
 
 
 async def test_expired_job_is_deleted_at_the_start_and_not_looked_at(config, site, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(JobStore, "_converted", None)
+    monkeypatch.setattr(job_store, "_masked_request", None)
     await _old_job(config, f"{HOME}?token=TOKEN-IN-TEXT")
     with sqlite3.connect(config.db_path) as db:
         db.execute("UPDATE jobs SET expires_at = '2020-01-01T00:00:00+00:00'")
     async with running(config) as client:  # noqa: F811
         assert (await client.get("/v1/jobs")).json()["jobs"] == []
-
-
-async def test_result_of_an_older_version_is_masked_at_the_start(config, site):  # noqa: F811
-    async with running(config):
-        job_id = await get_state().job_store.create_job("flock", {"urls": [PAGE]})
-    result = {"results": [{"url": PAGE, "success": True, "data": {"markdown": f"Bread at {PAGE}"}}]}
-    with sqlite3.connect(config.db_path) as db:
-        db.execute(
-            "UPDATE jobs SET masked = 0, status = 'completed', request_json = ?, result_json = ?, error = ?",
-            (json.dumps({"urls": [PAGE]}), json.dumps(result), f"No answer from {PAGE}"),
-        )
-    async with running(config) as again:
-        answer = (await again.get(f"/v1/batch/scrape/{job_id}")).text
-    assert "Bread at" in answer and SHOWN in answer and not secrets_in(answer)
-    assert secrets_in(Path(config.db_path).read_bytes().decode("latin-1")) == []
 
 
 @pytest.mark.parametrize(("given", "shown"), [
@@ -465,13 +470,6 @@ async def test_secret_goes_from_the_whole_request_and_only_the_webhook_waits(con
         "url": HOME, "urls": [f"{HOME}?token=***", f"{HOME}items/***"], "exclude_paths": ["/***/"], "webhook_url": asked["webhook_url"],
     }
     assert "long-secret" not in shown and "long-secret" not in _request_of(config, job_id)
-
-
-async def test_word_of_huginn_that_is_a_secret_spoils_no_old_job(config, site):  # noqa: F811
-    job_id = await _old_job(config, f"{HOME}?token=markdown")
-    async with running(config) as client:  # noqa: F811
-        [page] = (await client.get(f"/v1/batch/scrape/{job_id}")).json()["data"]
-    assert (page["url"], page["data"]["markdown"]) == (f"{HOME}?token=***", "Bread TOKEN-IN-TEXT")
 
 
 def test_webhook_of_a_request_that_is_nested_too_deep_is_kept():

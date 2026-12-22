@@ -306,7 +306,7 @@ async def test_error_and_summary_hold_no_secret_of_the_address(temp_db):
     said = {"error": f"No answer from {url}, and long-secret is wrong", "summary": {"url": url, "title": "A lamp", "seen": "long-secret"}}
     log = ReplayLog(temp_db)
     await log.init()
-    await log.log_scrape(url, error=said["error"], response_summary=said["summary"])
+    new = await log.log_scrape(url, error=said["error"], response_summary=said["summary"])
     await log.close()
     with sqlite3.connect(temp_db) as old:
         old.executemany(
@@ -314,12 +314,56 @@ async def test_error_and_summary_hold_no_secret_of_the_address(temp_db):
             [(f"{masked}", url, json.dumps({"url": url}), said["error"], json.dumps(said["summary"]), masked) for masked in (0, 1)],
         )
     await log.init()
-    entries = await log.list_replay_logs()
+    entries = {entry["id"]: entry for entry in await log.list_replay_logs()}
     await log.close()
     assert len(entries) == 3 and b"long-secret" not in Path(temp_db).read_bytes()
-    for entry in entries:
-        assert entry["error"] == f"No answer from {shown}, and *** is wrong"
-        assert json.loads(entry["response_summary"]) == {"url": shown, "title": "A lamp", "seen": "***"}
+    assert entries[new]["error"] == f"No answer from {shown}, and *** is wrong"
+    assert json.loads(entries[new]["response_summary"]) == {"url": shown, "title": "A lamp", "seen": "***"}
+
+
+@pytest.mark.parametrize("masked", [0, 1])
+@pytest.mark.parametrize("request_json", ['{"url": "https://site.example/a", "headers": {"Authorization": "***"}}', "no JSON"])
+async def test_error_and_summary_of_an_older_version_go(temp_db, masked, request_json):
+    """It took the header out of the request and left it in the error, so nobody can say that it is a secret."""
+    await (await opened(temp_db)).close()
+    with sqlite3.connect(temp_db) as old:
+        old.executemany(
+            "INSERT INTO scrape_replay_log (id, url, method, status, request_json, error, response_summary, http_status, created_at, masked) "
+            "VALUES (?, 'https://site.example/a', 'scrape', ?, ?, ?, ?, 401, '9999', ?)",
+            [("bad", "error", request_json, "The key header-secret is wrong", '{"title": "header-secret"}', masked),
+             ("good", "success", request_json, None, '{"title": "header-secret"}', masked)],
+        )
+    log = await opened(temp_db)
+    entries = {entry["id"]: entry for entry in await log.list_replay_logs()}
+    await log.close()
+    assert b"header-secret" not in Path(temp_db).read_bytes()
+    assert entries["bad"]["error"] == replay_log_module._DROPPED and entries["good"]["error"] is None
+    for name, status in (("bad", "error"), ("good", "success")):
+        entry = entries[name]
+        assert (entry["url"], entry["method"], entry["status"], entry["http_status"], entry["created_at"], entry["response_summary"]) == (
+            "https://site.example/a", "scrape", status, 401, "9999", None)
+
+
+@pytest.mark.parametrize(("logged", "asked", "found"), [
+    ("https://site.example/items/long-secret", "https://site.example/items/long-secret", True),
+    ("https://site.example/items/long-secret", "https://site.example/items/***", True),
+    ("https://site.example/items/long-secret", "https://site.example/other/long-secret", False),
+    ("https://site.example/items/long-secret", "https://site.example/items", False),
+    ("https://site.example/long-secret/a/long-secret/b", "https://site.example/long-secret/a/long-secret/b", True),
+    ("https://site.example/long-secret/a/long-secret/b", "https://site.example/long-secret/c/long-secret/b", False),
+    ("https://ann:pw@site.example/a?page=2", "https://ann:pw@site.example/a?page=2", True),
+    ("https://site.example/a?page=2", "https://site.example/a?size=2", False),
+    ("https://site.example/a.b", "https://site.example/a.b", True),
+    ("https://site.example/a.b", "https://site.example/a-b", False),
+    ("https://site.example/a", "https://site.example/a/b", False),
+])
+async def test_entry_is_found_by_its_address_whatever_was_masked_in_it(temp_db, logged, asked, found):
+    log = await opened(temp_db)
+    try:
+        await log.log_scrape(logged, request={"url": "https://site.example/?token=long-secret"})
+        assert len(await log.list_replay_logs(url=asked)) == found
+    finally:
+        await log.close()
 
 
 async def test_old_entries_are_masked_a_few_at_a_time_and_a_cut_off_start_goes_on(temp_db, monkeypatch):
