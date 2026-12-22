@@ -262,3 +262,56 @@ class TestSearchResultWhosePageCannotBeRead:
         [item] = (await service("/v1/search", query="page fish", limit=1))["data"]
         assert "Fish swim" in item["markdown"]
         assert "error" not in item["metadata"]
+
+
+def _long_section(heading, sentence):
+    return f"<h2>{heading}</h2>" + "".join(f"<p>{sentence} This is note {number} of many.</p>" for number in range(40))
+
+
+# Five paragraphs hold each word of the question, and no answer.
+PRIZES = (
+    "<title>Laureates</title><main><h1>Laureates</h1><p>It is given each year.</p>"
+    + "<h2>History</h2>"
+    + "<p>Until 2025 the harbour prize was won for building quays, and the prize for quays was won by building a harbour.</p>" * 5
+    + _long_section("Customs", "Guests wear a hat and walk to the hall behind a band.")
+)
+PRIZE_QUESTION = "Who won the 2025 harbour prize for building quays?"
+
+
+class TestRowThatBeginsWithTheNumberOfTheQuestion:
+    @pytest.mark.parametrize(
+        ("listed", "whole"),
+        [
+            (
+                "<table><tr><th>Year</th><th>Name</th><th>Country</th></tr>"
+                "<tr><td>2024</td><td>Ann Early</td><td>Chad</td></tr>"
+                "<tr><td rowspan=2>2025</td><td>Bo Second</td><td>Peru</td></tr><tr><td>Cy Third</td><td>Fiji</td></tr>"
+                "<tr><td>2026</td><td>Di Last</td><td>Cuba</td></tr></table>",
+                ["Bo Second | Peru", "Cy Third | Fiji"],
+            ),
+            (
+                "<ul><li>2024: Ann Early</li><li>2025: shared<ul><li>Bo Second</li><li>Cy Third</li></ul></li>"
+                "<li>2026: Di Last</li></ul>",
+                ["Bo Second", "Cy Third"],
+            ),
+        ],
+        ids=["table", "list"],
+    )
+    async def test_row_comes_back_whole(self, service, listed, whole):
+        service.html = f"{PRIZES}<h2>By year</h2>{listed}</main>"
+        answer = await service(url=PAGE, query=PRIZE_QUESTION, max_chars=700)
+        text = answer["data"]["markdown"]
+        assert all(part in text for part in whole), text
+
+    async def test_number_that_begins_many_rows_favours_none(self, service):
+        rows = "".join(f"<tr><td>2025</td><td>Entry {number}</td></tr>" for number in range(30))
+        service.html = f"{PRIZES}<h2>All</h2><table><tr><th>Year</th><th>Name</th></tr>{rows}</table></main>"
+        answer = await service(url=PAGE, query=PRIZE_QUESTION, max_chars=700)
+        assert "the harbour prize was won" in answer["data"]["markdown"]
+
+    async def test_score_is_found_where_the_page_says_scored(self, service):
+        told = "<p>Torres scored late in extra time, for a 1-0 win.</p>"
+        other = _long_section("Teams", "Both teams came by train, slept in the city and met the press.")
+        service.html = f"<title>The final</title><main><h1>The final</h1><p>A match.</p>{other}{told}{other}</main>"
+        answer = await service(url=PAGE, query="What was the score of the final?", max_chars=800)
+        assert "1-0" in answer["data"]["markdown"]
