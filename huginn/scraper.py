@@ -8,13 +8,13 @@ execute optional actions, then extract content in requested formats.
 import asyncio
 import logging
 import re
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from enum import Enum
 from typing import Any, Dict, List, Optional, Union
 from urllib.parse import urlparse
 
 import httpx
-import markdownify
-from bs4 import BeautifulSoup
 
 from . import official
 from .browser import BrowserManager, parse_wait_for
@@ -34,7 +34,13 @@ from .errors import HuginnRuntimeError, text_of
 from .models import OutputFormat, ScrapeData
 from .pdf import extract_pdf_text
 from .selector_memory import SelectorMemory, get_selector_memory
-from .starsearch_scrape import FileDownloadError, StarSearchEmptyPageError, is_noise_class
+from .starsearch_scrape import (
+    FileDownloadError,
+    StarSearchEmptyPageError,
+    _gives_nothing,
+    _html_to_scrapedata,
+    _needs_another_look,
+)
 from .utils import scrape_failure
 from .web_address import own_words, shown, web_parts, without_credentials
 
@@ -398,6 +404,22 @@ class Scraper:
             )
         return self._http_client
 
+    @asynccontextmanager
+    async def _client_through(self, proxy: Optional[Dict[str, str]]) -> AsyncIterator[httpx.AsyncClient]:
+        """A client that sends everything through *proxy*, or the shared one when none is set."""
+        if not proxy:
+            yield self._get_http_client()
+            return
+        login = (proxy["username"], proxy.get("password") or "") if proxy.get("username") else None
+        try:
+            client = httpx.AsyncClient(proxy=httpx.Proxy(proxy["server"], auth=login), follow_redirects=True)
+        except ImportError as exc:  # httpx needs one more package for SOCKS.
+            raise UnsupportedRenderModeError(
+                "A page cannot be fetched without a browser through a SOCKS proxy. Use another render_mode"
+            ) from exc
+        async with client:
+            yield client
+
     async def close(self) -> None:
         """Close persistent HTTP client. Safe to call multiple times."""
         if self._http_client is not None:
@@ -627,9 +649,27 @@ class Scraper:
                 return await self._postprocess_result(
                     url, pdf, remove_base64_images, change_tracking, backend="document"
                 )
+        if mode == RenderMode.LIGHT:
+            # No browser stands in for a fetch that was asked for by name.
+            needs_browser = {
+                "actions": actions,
+                "cookies": cookies,
+                "mobile": mobile,
+                "block_ads": block_ads,
+                "wait_for": wait_for,
+                "scroll": scroll,
+                "screenshot": OutputFormat.SCREENSHOT in (formats or []),
+            }
+            refused = [name for name, wanted in needs_browser.items() if wanted]
+            if refused:
+                raise UnsupportedRenderModeError("render_mode light uses no browser, so it has no " + ", ".join(refused))
+            page = await self.lightweight_scrape(
+                url, formats, only_main_content, timeout, headers, include_tags, exclude_tags, proxy
+            )
+            return await self._postprocess_result(url, page, remove_base64_images, change_tracking, backend="light")
         empty_status: Optional[int] = None
         ss: Optional[ScrapeData] = None
-        if mode != RenderMode.LIGHT and not starsearch_unsupported:
+        if not starsearch_unsupported:
             try:
                 from . import starsearch_scrape
                 if not starsearch_scrape.tcp_addr():
@@ -719,48 +759,8 @@ class Scraper:
                 else:
                     logger.warning(f"StarSearch scrape failed for {shown(url)}: {own_words(e)}, falling back to Playwright")
 
-        if mode != RenderMode.LIGHT and starsearch_enforced:
+        if starsearch_enforced:
             raise HuginnRuntimeError("StarSearch production path could not serve the request")
-
-        # ── Lightweight rendering path ────────────────────────────────────
-        # If render_mode is "light" or "auto", try lightweight HTTP fetch first.
-        # Fall back to full browser if content is too thin or if mode is "auto"
-        # and detection suggests JS is needed.
-        requires_browser = bool(actions or cookies or mobile or block_ads or wait_for or scroll)
-        if mode != RenderMode.FULL and not requires_browser:
-            try:
-                # Quick HEAD request to detect JS requirements
-                client = self._get_http_client()
-                head_resp = await client.head(
-                    url,
-                    headers={"User-Agent": "Huginn/Bot (+https://huginn.dev/bot)"},
-                )
-                head_headers = dict(head_resp.headers)
-
-                detected = detect_render_mode(url, head_headers, force=mode)
-
-                if detected == RenderMode.LIGHT:
-                    result = await self.lightweight_scrape(
-                        url=url,
-                        formats=formats,
-                        only_main_content=only_main_content,
-                        timeout=timeout,
-                        headers=headers,
-                    )
-                    # Check if content is thin — might need JS after all
-                    if result.markdown and len(result.markdown) > 200:
-                        return await self._postprocess_result(
-                            url, result, remove_base64_images, change_tracking, backend="light"
-                        )
-                    elif not result.markdown:
-                        # Empty result — fall through to full browser
-                        logger.info(f"Lightweight scrape returned empty for {shown(url)}, falling back to full browser")
-                    else:
-                        logger.info(f"Lightweight scrape returned thin content ({len(result.markdown)} chars), falling back to full browser")
-            except Exception as e:
-                logger.warning(f"Lightweight scrape failed for {shown(url)}: {own_words(e)}, falling back to full browser")
-        # Fall through to full browser rendering for unsupported StarSearch
-        # options, explicit full mode without StarSearch, or failed light mode.
 
         last_error = None
         pdf_text: Optional[str] = None  # extracted if page is PDF
@@ -846,9 +846,8 @@ class Scraper:
 
                     if url.lower().endswith(".pdf") or "application/pdf" in content_type:
                         logger.info(f"PDF detected for {shown(url)}, using PDF extractor")
-                        # Download PDF bytes via persistent client
-                        pdf_client = self._get_http_client()
-                        pdf_resp = await pdf_client.get(url)
+                        async with self._client_through(proxy) as pdf_client:
+                            pdf_resp = await pdf_client.get(url)
                         if pdf_resp.status_code == 200:
                             pdf_text = await extract_pdf_text(pdf_resp.content)
                             return ScrapeData(
@@ -1180,77 +1179,41 @@ class Scraper:
         only_main_content: bool = True,
         timeout: int = 15000,
         headers: Optional[Dict[str, str]] = None,
+        include_tags: Optional[List[str]] = None,
+        exclude_tags: Optional[List[str]] = None,
+        proxy: Optional[Dict[str, str]] = None,
     ) -> ScrapeData:
-        """Lightweight page extraction using httpx + markdownify.
+        """Read a page with one HTTP request and no browser. Much faster for a static page.
 
-        Skips full browser rendering. Much faster for static pages.
-        Falls back gracefully if content is thin.
+        An HTTP error is in ``metadata.status_code``. Raises StarSearchEmptyPageError
+        for a page that holds nothing of what was asked for, and TimeoutError.
         """
-        if formats is None:
-            formats = [OutputFormat.MARKDOWN]
-
+        formats = formats or [OutputFormat.MARKDOWN]
         request_headers = {
             "User-Agent": "Huginn/Bot (+https://huginn.dev/bot)",
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             "Accept-Language": "en-US,en;q=0.9",
+            **(headers or {}),
         }
-        if headers:
-            request_headers.update(headers)
-
-        client = self._get_http_client()
-        resp = await client.get(url, headers=request_headers)
-        resp.raise_for_status()
-        html_content = resp.text
-
-        # Parse with BeautifulSoup
-        soup = BeautifulSoup(html_content, "html.parser")
-
-        # Extract metadata
-        title = soup.title.string.strip() if soup.title and soup.title.string else ""
-        description_tag = soup.find("meta", attrs={"name": "description"})
-        description = description_tag.get("content", "") if description_tag else ""
-        lang_tag = soup.find("html")
-        language = lang_tag.get("lang", "en") if lang_tag else "en"
-
-        result = ScrapeData(metadata={
-            "url": str(resp.url),
-            "title": title,
-            "description": description,
-            "language": language,
-            "status_code": resp.status_code,
-            "render_mode": "light",
-        })
-
-        # Extract main content
-        main = soup.find("main") or soup.find("article") or soup.find(attrs={"role": "main"})
-        if main and only_main_content:
-            content_el = main
-        else:
-            content_el = soup.body or soup
-
-        # Remove noise elements
-        for tag in content_el.find_all(["script", "style", "nav", "footer", "header", "aside"]):
-            tag.decompose()
-        for tag in content_el.find_all(class_=is_noise_class):
-            tag.decompose()
-
-        # Format outputs
-        for fmt in formats:
-            if fmt == OutputFormat.MARKDOWN:
-                html_str = str(content_el)
-                md = markdownify.markdownify(html_str, heading_style="ATX", bullets="-")
-                # Clean up excessive blank lines
-                import re
-                md = re.sub(r"\n{3,}", "\n\n", md).strip()
-                if len(md) > 500_000:
-                    logger.warning(f"Truncating large markdown content ({len(md)} chars)")
-                    md = md[:500_000]
-                result.markdown = md
-            elif fmt == OutputFormat.HTML:
-                result.html = str(content_el)
-            elif fmt == OutputFormat.RAW_HTML:
-                result.raw_html = html_content
-            elif fmt == OutputFormat.LINKS:
-                result.links = [a.get("href") for a in content_el.find_all("a", href=True)]
-
+        try:
+            async with self._client_through(proxy) as client:
+                resp = await client.get(url, headers=request_headers, timeout=max(1.0, timeout / 1000))
+        except httpx.TimeoutException as exc:
+            raise asyncio.TimeoutError(f"No answer within {timeout} ms") from exc
+        landed = without_credentials(str(resp.url))
+        result = await asyncio.to_thread(
+            _html_to_scrapedata,
+            resp.text,
+            url,
+            formats,
+            only_main_content,
+            include_tags=include_tags,
+            exclude_tags=exclude_tags,
+            final_url=landed,
+            status_code=resp.status_code,
+            render_mode="light",
+        )
+        is_blank = await asyncio.to_thread(_needs_another_look, resp.text)
+        if _gives_nothing(result, formats, is_blank=is_blank, picked=include_tags or exclude_tags):
+            raise StarSearchEmptyPageError(url, landed, resp.status_code, reader="The fetch without a browser")
         return result

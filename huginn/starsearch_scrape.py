@@ -213,7 +213,7 @@ class StarSearchEmptyPageError(RuntimeError):
     to a category page doesn't surface as a bare "no usable content".
     """
 
-    def __init__(self, url: str, final_url: Optional[str], status: Optional[int]):
+    def __init__(self, url: str, final_url: Optional[str], status: Optional[int], *, reader: str = "StarSearch"):
         self.url = url
         self.final_url = final_url or url
         self.status = status
@@ -222,7 +222,7 @@ class StarSearchEmptyPageError(RuntimeError):
             where += f" (redirected from {shown(url)})"
         if status is not None:
             where += f", HTTP {status}"
-        super().__init__(f"StarSearch {where}, but the page had no content to read")
+        super().__init__(f"{reader} {where}, but the page had no content to read")
 
 
 # What the daemon answers when a visit became a download and not a page.
@@ -732,8 +732,9 @@ def _html_to_scrapedata(
     egress: Optional[dict[str, Any]] = None,
     final_url: Optional[str] = None,
     status_code: Optional[int] = None,
+    render_mode: str = "starsearch",
 ) -> ScrapeData:
-    """Mirror Scraper.lightweight_scrape's HTML -> ScrapeData conversion.
+    """Make the formats asked for from a page's HTML, however it was fetched.
 
     ``metadata.url`` is where the browser ended up; ``source_url`` is what was
     asked for. ``status_code`` is the daemon-reported document status, or 200
@@ -758,7 +759,7 @@ def _html_to_scrapedata(
         "language": language,
         "status_code": 200 if status_code is None else status_code,
         "status_code_reported": status_code is not None,
-        "render_mode": "starsearch",
+        "render_mode": render_mode,
     }
     if egress is not None:
         metadata["egress"] = egress
@@ -823,9 +824,16 @@ def _html_to_scrapedata(
     return result
 
 
-def _supplies_any(result: ScrapeData, formats: List[OutputFormat]) -> bool:
-    """Does a page with nothing to see still hold something that was asked for?"""
-    return any((
+def _gives_nothing(result: ScrapeData, formats: List[OutputFormat], *, is_blank: bool, picked: Any) -> bool:
+    """True when a page holds nothing of what was asked for.
+
+    A page without text is no such page when the site refused, or when the caller
+    *picked* elements: that part may be empty. A splash page has a picture and no text.
+    """
+    metadata = result.metadata or {}
+    refusal = metadata.get("blocked_by") or metadata["status_code"] >= 400
+    no_text = OutputFormat.MARKDOWN in formats and not result.markdown and not (refusal or picked)
+    return (is_blank or no_text) and not any((
         OutputFormat.LINKS in formats and result.links,
         OutputFormat.SCREENSHOT in formats and result.screenshot,
         OutputFormat.RAW_HTML in formats and has_elements(result.raw_html or ""),
@@ -906,12 +914,8 @@ async def scrape(
                 final_url=navigation.get("final_url"),
                 status_code=navigation.get("status"),
             )
-            # A splash page has a picture and no text. Without this it was a success
-            # that gave nothing.
-            refusal = result.metadata.get("blocked_by") or (navigation.get("status") or 200) >= 400
-            chosen = include_tags or exclude_tags  # The caller may have picked an empty part.
-            no_text = OutputFormat.MARKDOWN in formats and not result.markdown and not (refusal or chosen)
-            if (navigation.get("blank") or no_text) and not _supplies_any(result, formats):
+            picked = include_tags or exclude_tags
+            if _gives_nothing(result, formats, is_blank=bool(navigation.get("blank")), picked=picked):
                 raise empty
             return result
         except BrowserBusyError:

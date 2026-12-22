@@ -223,7 +223,9 @@ is nested separately and never presented as proof of network enforcement.
 
 `render_mode` accepts `auto`, `full`, `starsearch`, and `light`. Use
 `starsearch` when the request must use the shared daemon and fail closed; use
-`light` only for an explicit direct HTTP scrape.
+`light` for a plain HTTP request with no browser. It goes through a proxy that
+is set, and refuses what needs a browser: actions, cookies, `wait_for`,
+`scroll`, `mobile`, `block_ads` and screenshots.
 
 ---
 

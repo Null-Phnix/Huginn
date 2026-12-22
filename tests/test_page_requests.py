@@ -1,13 +1,18 @@
 """What a caller of the HTTP API gets for pages of many shapes. Only the browser is replaced."""
 
+import asyncio
+import base64
+import sys
 from types import SimpleNamespace
 
 import pytest
+from aiohttp import web
 from httpx import ASGITransport, AsyncClient
 
 from huginn import cache, circuit_breaker, starsearch_scrape
 from huginn.api import create_app
 from huginn.config import HuginnConfig
+from huginn.proxy import ProxyEndpoint, StaticProxyProvider
 from huginn.state import get_state, reset_state
 
 PAGE = "https://pages.example/a"
@@ -126,3 +131,99 @@ class TestHeadersAndSideBoxes:
     async def test_picked_element_is_given(self, service, picked, text):
         service.html = f"<body>{SITE_HEADER}{RELATED}<div>Body.</div></body>"
         assert text in (await service(url=PAGE, include_tags=[picked]))["data"]["markdown"]
+
+
+@pytest.fixture
+async def site():
+    """A small site on this machine: its address, and the paths it was asked for."""
+    asked, end = [], asyncio.Event()
+
+    async def answer(request):
+        asked.append(f"{request.method} {request.path}")
+        if request.path == "/slow":
+            await end.wait()
+        pages = {
+            "/": "<title>Small</title><main><h1>Hello</h1><p>Read <a href='next?a=1#top'>on</a>.</p></main>",
+            "/blank": "<body><div id=root></div></body>",
+        }
+        text = pages.get(request.path, "<p>Nothing here</p>")
+        return web.Response(text=text, status=200 if request.path in pages else 404, content_type="text/html")
+
+    app = web.Application()
+    app.router.add_route("*", "/{path:.*}", answer)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    tcp = web.TCPSite(runner, "127.0.0.1", 0)
+    await tcp.start()
+    yield SimpleNamespace(url=f"http://127.0.0.1:{runner.addresses[0][1]}", asked=asked)
+    end.set()
+    await runner.cleanup()
+
+
+@pytest.fixture
+async def proxy():
+    """A proxy on this machine that answers each request itself, and keeps what it was sent."""
+    requests = []
+
+    async def serve(reader, writer):
+        requests.append((await reader.readuntil(b"\r\n\r\n")).decode())
+        body = b"<main>Through the proxy</main>"
+        head = f"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n"
+        writer.write(head.encode() + body)
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(serve, "127.0.0.1", 0)
+    yield SimpleNamespace(port=server.sockets[0].getsockname()[1], requests=requests)
+    server.close()
+
+
+class TestLightMode:
+    async def test_short_page_is_read_without_the_browser(self, service, site):
+        answer = await service(url=f"{site.url}/", render_mode="light", formats=["markdown", "links"])
+        assert answer["success"], answer
+        assert answer["data"]["markdown"] == f"# Hello\n\nRead [on]({site.url}/next?a=1#top)."
+        assert answer["data"]["links"] == [f"{site.url}/next?a=1#top"]
+        assert site.asked == ["GET /"]
+        assert service.visits == []
+
+    async def test_only_the_picked_elements_are_given(self, service, site):
+        picked = await service(url=f"{site.url}/", render_mode="light", include_tags=["h1"])
+        left_out = await service(url=f"{site.url}/", render_mode="light", exclude_tags=["h1"])
+        assert picked["data"]["markdown"] == "# Hello"
+        assert "Hello" not in left_out["data"]["markdown"]
+
+    @pytest.mark.parametrize(
+        ("path", "code"), [("/blank", "empty_content"), ("/missing", "not_found"), ("/slow", "timeout")]
+    )
+    async def test_page_that_gives_nothing_says_why(self, service, site, path, code):
+        answer = await service(url=site.url + path, render_mode="light", timeout=1000)
+        assert (answer["success"], answer["error_code"]) == (False, code)
+        assert service.visits == []
+
+    @pytest.mark.parametrize(
+        "option", [{"cookies": {"a": "b"}}, {"wait_for": "h1"}, {"actions": [{"type": "scroll"}]}, {"formats": ["screenshot"]}]
+    )
+    async def test_what_needs_a_browser_is_refused_before_the_request(self, service, site, option):
+        answer = await service(url=f"{site.url}/", render_mode="light", **option)
+        assert answer["error_code"] == "unsupported_option"
+        assert next(iter(option)).replace("formats", "screenshot") in answer["error"]
+        assert site.asked == []
+
+    async def test_proxy_that_is_set_is_used(self, service, proxy):
+        endpoint = ProxyEndpoint.parse(f"http://ann:word@127.0.0.1:{proxy.port}")
+        get_state().proxy_provider = StaticProxyProvider([endpoint])
+        # No name server knows this host, so only the proxy can answer.
+        answer = await service(url="http://site.invalid/page", render_mode="light")
+        assert answer["data"]["markdown"] == "Through the proxy"
+        assert answer["data"]["metadata"]["egress"]["provider"]["proxied"] is True
+        [sent] = proxy.requests
+        assert sent.startswith("GET http://site.invalid/page ")
+        assert base64.b64encode(b"ann:word").decode() in sent
+
+    async def test_proxy_that_cannot_be_used_is_not_passed_by(self, service, site, monkeypatch):
+        monkeypatch.setitem(sys.modules, "socksio", None)
+        get_state().proxy_provider = StaticProxyProvider([ProxyEndpoint.parse("socks5://127.0.0.1:9")])
+        answer = await service(url=f"{site.url}/", render_mode="light")
+        assert answer["error_code"] == "unsupported_option"
+        assert site.asked == []
