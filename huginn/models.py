@@ -14,6 +14,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    PrivateAttr,
     StringConstraints,
     field_validator,
     model_validator,
@@ -371,6 +372,8 @@ class ScrapeResponse(BaseModel):
     warnings: Optional[List[str]] = Field(default_factory=list)
     # Firecrawl parity: LLM-generated 1-2 sentence summary of the page
     summary: Optional[str] = Field(None, description="Auto-generated 1-2 sentence summary")
+    # For Huginn alone. False when a timeout was spent in Huginn's own line for the site.
+    _site_was_asked: bool = PrivateAttr(default=True)
 
 
 # ─── Crawl Endpoint ───────────────────────────────────────────────────────────

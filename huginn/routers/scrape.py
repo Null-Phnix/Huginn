@@ -14,7 +14,7 @@ from ..link_text import link_text
 from ..models import ErrorCode, OutputFormat, ScrapeData, ScrapeRequest, ScrapeResponse
 from ..proxy import ProxyUnavailable
 from ..reading import page_version, read_part, read_relevant
-from ..scraper import Scraper
+from ..scraper import Scraper, TurnTimeoutError
 from ..state import get_state, limiter
 from ..utils import (
     EGRESS_CACHE_CONTRACT,
@@ -295,7 +295,9 @@ async def _do_scrape(request: Request, req: ScrapeRequest, config: HuginnConfig)
         error_code = _map_exception_to_error_code(e)
         _replay_status = "error"
         _replay_error = own_words(e, req.url)
-        return ScrapeResponse(success=False, error=own_words(e, req.url), error_code=error_code)
+        response = ScrapeResponse(success=False, error=own_words(e, req.url), error_code=error_code)
+        response._site_was_asked = not isinstance(e, TurnTimeoutError)
+        return response
     finally:
         if state.replay_log:
             duration_ms = int((time.perf_counter() - _t0) * 1000)

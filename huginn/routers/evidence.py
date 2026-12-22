@@ -208,7 +208,7 @@ def create_evidence_router(config: HuginnConfig, verify_api_key) -> APIRouter:
                 max_retries=0,
             )
             answer = await _do_scrape(request, page, config)
-            if answer.error_code == ErrorCode.TIMEOUT:
+            if answer.error_code == ErrorCode.TIMEOUT and answer._site_was_asked:
                 note_timeout(url, req.timeout_per_page)
             return answer
 

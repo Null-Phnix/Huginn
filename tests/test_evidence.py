@@ -10,7 +10,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from huginn import evidence as evidence_module
-from huginn import official
+from huginn import official, scraper
 from huginn.api import create_app
 from huginn.evidence import Candidate, gather, spread_over_sites
 from huginn.models import (
@@ -22,9 +22,11 @@ from huginn.models import (
 )
 from huginn.official import Found, Hit, NothingToSearchError, OfficialSourceError
 from huginn.routers import evidence as evidence_router
-from huginn.routers.scrape import _page_response
+from huginn.routers.scrape import _do_scrape, _page_response
 from huginn.starsearch_scrape import StarSearchTimeoutError
+from huginn.state import get_state
 from huginn.utils import UnreadablePageError
+from tests.stand_in_site import browser
 
 
 def page(url, text="Cats purr."):
@@ -318,6 +320,23 @@ class TestRoute:
         monkeypatch.setattr(evidence_module, "SLOW_PAGE_REST", 0.0)
         assert (await opened(timeout_per_page=90_000))[0] is True
         assert (await opened())[0] is True  # The rest is over.
+
+    async def test_page_that_got_no_turn_is_not_slow(self, ask, monkeypatch):
+        """Huginn's own polite wait took all the time, so nothing is known about the page."""
+        monkeypatch.setattr(evidence_module, "_too_slow", {})
+        monkeypatch.setattr(get_state(), "browser", browser())
+        limits = MagicMock(acquire_or_wait=lambda domain: asyncio.Event().wait())
+        monkeypatch.setattr(scraper, "get_domain_rate_limiter", lambda: limits)
+        read_page, waits = evidence_router._do_scrape, "https://a.example/a"
+
+        async def scrape(request, req, config):
+            return await (_do_scrape if req.url == waits else read_page)(request, req, config)
+
+        monkeypatch.setattr(evidence_router, "_do_scrape", scrape)
+        for _ in range(2):
+            [left_out] = (await ask(timeout_per_page=1_000))["skipped"]
+            assert left_out["url"] == waits
+            assert "had no turn" in left_out["reason"]
 
     async def test_question_is_used_to_search_and_to_read(self, ask):
         answer = await ask(max_sources=2, chars_per_source=900)

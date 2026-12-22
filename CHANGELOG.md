@@ -15,7 +15,7 @@
 - A caller that has no turn within 30 seconds gets `search_busy` with `retry_after_seconds`. `circuit_open` names a time too.
 - Settings: `HUGINN_SEARCH_GAP_SECONDS`, `HUGINN_SEARCH_WAIT_SECONDS`, `HUGINN_SEARCH_CACHE_SECONDS`, `HUGINN_SEARCH_BLOCK_PAUSE_SECONDS`.
 - The official APIs are told the exact version of Huginn in the `User-Agent` header. `HUGINN_API_CONTACT` adds a contact, and is empty unless you set it.
-- A page that timed out is left out of the next answers of `/v1/evidence` for three minutes, so not every caller waits for it. `skipped` says so. A page named in `urls` is always read, and so is one that now gets more time.
+- A page that timed out is left out of the next answers of `/v1/evidence` for three minutes, so not every caller waits for it. `skipped` says so. A page named in `urls` is always read, and so is one that now gets more time. A page that only waited in Huginn's own line for its site does not count as slow.
 - `HUGINN_CONTACT` adds a contact of your own to the `User-Agent` header of direct requests. It is empty unless you set it.
 - `DELETE /v1/memory/reports/{id}`, which the README named and which did not exist.
 - `/v1/map` has `warnings`: the sitemaps that could not be read.
