@@ -325,6 +325,13 @@ async def test_redirect_opens_no_way_past_robots_txt(client, site, monkeypatch, 
     assert site.read == [*kept, f"{HOME}go"]
 
 
+async def test_own_site_goes_before_other_sites(client, site):
+    own, other = f"{HOME}a-longer-address-than-the-other", "https://o.example/"
+    site.links = {HOME: [other, own], other: [], own: []}
+    await ended(client, await start(client, "/v1/crawl", url=HOME, limit=2, allow_external_links=True))
+    assert site.read == [HOME, own]
+
+
 async def test_crawl_passes_the_scrape_options_on(client, site):
     options = {"timeout": 1234, "include_tags": ["main"], "only_main_content": False}
     await ended(client, await start(client, "/v1/crawl", url=HOME, scrape_options=options))
