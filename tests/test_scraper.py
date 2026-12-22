@@ -7,8 +7,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from huginn.models import ScrapeData
-from huginn.scraper import RenderMode, detect_render_mode
+from huginn import starsearch_scrape
+from huginn.circuit_breaker import CircuitBreaker
+from huginn.models import OutputFormat, ScrapeData
+from huginn.scraper import RenderMode, Scraper, detect_render_mode
 
 
 class TestClassifyError:
@@ -503,3 +505,19 @@ async def test_navigation_without_an_answer_does_not_show_that_of_another():
     gate.set()
     assert await slow is False
     assert (browser.last_status_code, browser.last_url) == (0, "https://a.example/")
+
+
+@pytest.mark.parametrize("formats", [["markdown"], ["metadata"]])
+async def test_no_other_browser_asks_a_site_that_wants_fewer_requests(monkeypatch, formats):
+    async def refused(addr, url, *, navigation, **_):
+        navigation.update(asked=True, final_url=url, status=429, blank=False)
+        return "<main><p>Too many requests. Slow down.</p></main>", None, {}
+
+    monkeypatch.setenv("HUGINN_STARSEARCH_TCP", "127.0.0.1:1")
+    monkeypatch.setattr(starsearch_scrape, "_fetch_page", refused)
+    monkeypatch.setattr(Scraper, "_postprocess_result", AsyncMock(side_effect=RuntimeError("broken")))
+    browser = MagicMock(backend="starsearch", allow_playwright_fallback=True, allow_private_network=False)
+    browser.new_context = AsyncMock()
+    with pytest.raises(RuntimeError):
+        await Scraper(browser, CircuitBreaker()).scrape("https://busy.example/", [OutputFormat(f) for f in formats])
+    browser.new_context.assert_not_called()
