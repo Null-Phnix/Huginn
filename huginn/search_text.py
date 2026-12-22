@@ -21,6 +21,8 @@ _ENGLISH = frozenset("a an and are can could did do does had has have is many mu
 _JOINING = frozenset("a and for in of on the to".split())
 _LEFT_AT_THE_END = frozenset("and by for from or to with".split())
 _SHORT = 4
+# With a smaller share of telling words than this, the small words were the question: "What is it like to be a bat?"
+_LEAST_TELLING = 0.4
 
 
 def _plain(token: str) -> str:
@@ -60,7 +62,8 @@ def without_asking(question: str) -> str:
     """The words that carry an English question, as they were written and in their order.
 
     Names, numbers, quoted words and operators such as ``site:`` are kept. A short
-    query comes back as it is, and so does one that may be of another language.
+    query comes back as it is, and so does one that may be of another language or
+    that would lose most of what it says.
     """
     tokens = _TOKEN.findall(question)
     if len(tokens) <= _SHORT:
@@ -81,6 +84,8 @@ def without_asking(question: str) -> str:
             kept.append(place)
     while kept and words[kept[-1]] in _LEFT_AT_THE_END:
         kept.pop()
-    if len(kept) < 2:
+    telling = [place for place in kept if place in names or words[place].lower() not in _ARTICLES | _JOINING | _BEFORE_ASKING]
+    said = [word for word in words if word.lower() not in _ARTICLES]
+    if len(telling) < max(2, _LEAST_TELLING * len(said)):
         return question
     return " ".join(tokens[place] for place in kept).rstrip("?!., ")
