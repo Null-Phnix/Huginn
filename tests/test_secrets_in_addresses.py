@@ -15,9 +15,11 @@ from urllib.parse import quote
 import pytest
 
 from huginn import job_store, memory, watcher
+from huginn.errors import HuginnValueError
 from huginn.job_store import JobStore
 from huginn.masking import GivenAddresses, without_values
 from huginn.researcher import Citation, ResearchReport
+from huginn.scheduler import _HANDLERS
 from huginn.state import get_state
 from tests.test_jobs import (  # noqa: F401 - three are fixtures
     HOME,
@@ -414,12 +416,13 @@ async def test_schedule_shows_no_secret_of_its_own_webhook_and_sends_none(client
     sent = AsyncMock(return_value=True)
     monkeypatch.setattr("huginn.webhook.send_webhook", sent)
     request = {"url": f"{HOME}items/long-secret", "scrapeOptions": {"headers": {"X-Key": "HEADER-VALUE"}}}
+    schedules = get_state().scheduler
+    await schedules.stop()  # Or its own first tick can take the turn.
     body = {"name": "long-secret", "job_type": "crawl", "interval_seconds": 86400, "webhook_url": HOOK_WITH_SECRET, "request": request}
     made = await client.post("/v1/schedule", json=body)
     path = f"/v1/schedule/{made.json()['id']}"
-    schedules = get_state().scheduler
     await get_state().job_store.update_schedule(made.json()["id"], next_run=datetime(2020, 1, 1, tzinfo=timezone.utc))
-    await schedules.tick()
+    assert await schedules.tick() == [made.json()["id"]]
     await soon(schedules._webhooks.end())
     await ended(client, f"/v1/crawl/{(await client.get(path)).json()['last_job_id']}")
     assert sent.await_args.args[0] == HOOK_WITH_SECRET
@@ -447,3 +450,21 @@ async def test_watch_shows_no_secret_of_its_webhook_or_in_its_selectors(client, 
         assert f"{HOME}items/***?key=***" in answer.text
         assert "long-secret" not in answer.text and "other-secret" not in answer.text
     assert (await watcher.get_watch_store().get(page)).selectors == [selector]
+
+
+async def test_schedule_that_cannot_start_tells_its_webhook_no_secret(client, monkeypatch):  # noqa: F811
+    sent = AsyncMock(return_value=True)
+    monkeypatch.setattr("huginn.webhook.send_webhook", sent)
+
+    async def refuses(job_type, request):
+        raise HuginnValueError("The page /items/long-secret cannot be read")
+
+    monkeypatch.setitem(_HANDLERS, "crawl", refuses)
+    schedules = get_state().scheduler
+    await schedules.stop()
+    body = {"name": "daily", "job_type": "crawl", "interval_seconds": 86400, "webhook_url": HOOK_WITH_SECRET, "request": {"url": HOME}}
+    made = (await client.post("/v1/schedule", json=body)).json()
+    await get_state().job_store.update_schedule(made["id"], next_run=datetime(2020, 1, 1, tzinfo=timezone.utc))
+    assert await schedules.tick() == []
+    await soon(schedules._webhooks.end())
+    assert sent.await_args.args[1]["error"] == "The page /items/*** cannot be read"
