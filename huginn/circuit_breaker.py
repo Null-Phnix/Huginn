@@ -104,6 +104,9 @@ class CircuitBreaker:
         # Allow the call
         try:
             result = await fn(*args, **kwargs)
+        except asyncio.CancelledError:
+            await self._release(domain, window)  # The caller left, which says nothing about the host.
+            raise
         except Exception as exc:
             if not_asked_if is not None and not_asked_if(exc):
                 await self._release(domain, window)

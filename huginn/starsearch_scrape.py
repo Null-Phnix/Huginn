@@ -495,6 +495,10 @@ def validate_egress_descriptor(
 _LOAD_STATES = frozenset({"load", "domcontentloaded", "networkidle", "network-idle", "network_idle"})
 
 
+_LEAST_IDLE_S = 120
+_LEAST_TRY_S = 1.0  # Another try with less time than this only bothers the site.
+
+
 async def _fetch_page(
     addr: str,
     url: str,
@@ -509,17 +513,27 @@ async def _fetch_page(
     locale: str = "en-US",
     allow_private_network: bool = False,
     navigation: Optional[dict[str, Any]] = None,
+    queue_until: float = 0.0,
 ) -> tuple[str, Optional[str], dict[str, Any]]:
     """Execute a complete scrape session over StarSearch's JSON-lines protocol.
 
     Every command response is checked.  The former bridge ignored navigation
     errors and then returned an empty/old document as a successful scrape.
 
+    While the browser is full, the daemon keeps a place in its line until
+    *queue_until* (time.monotonic).
+
     When *navigation* is a dict it is filled with what is known about the
     document that was read: ``final_url`` (after redirects), ``status`` (its
     own HTTP status), ``is_pdf``, and ``blank`` (a visitor sees nothing).
     ``asked`` is set just before the site is contacted. The first two are None when neither the daemon nor the page reports them.
     """
+    until = time.monotonic() + timeout
+
+    def seconds_left(at_most: float = timeout) -> int:
+        """Whole seconds, so that the daemon gives up first and says why."""
+        return max(1, int(min(at_most, until - time.monotonic())))
+
     host, _, port = addr.partition(":")
     # limit= raises asyncio's 64 KB readline cap so large SERPs/pages don't throw
     # "Separator is not found, and chunk exceed the limit".
@@ -528,10 +542,15 @@ async def _fetch_page(
         timeout=10.0,
     )
 
+    answers_due = 0
+
     async def send(obj: dict, *, expect_ok: bool = False) -> dict:
+        nonlocal answers_due
+        answers_due += 1
         writer.write((json.dumps(obj) + "\n").encode())
         await writer.drain()
         line = await asyncio.wait_for(reader.readline(), timeout=timeout + 15)
+        answers_due -= 1
         if not line:
             raise HuginnRuntimeError("StarSearch daemon closed the connection")
         response = json.loads(line.decode())
@@ -595,7 +614,7 @@ async def _fetch_page(
             await command("hover", selector=selector)
         elif action_type == "wait_for_selector" and selector:
             timeout_ms = int(action.get("timeout") or 10_000)
-            await command("wait_for", selector=selector, timeout_s=max(1, timeout_ms // 1000))
+            await command("wait_for", selector=selector, timeout_s=seconds_left(timeout_ms / 1000))
         elif action_type == "wait":
             await asyncio.sleep(max(0, int(action.get("amount") or 1000)) / 1000)
         elif action_type == "press":
@@ -631,6 +650,7 @@ async def _fetch_page(
                 "v": 1,
                 "cmd": "new_session",
                 "sid": None,
+                "wait_s": max(0, int(queue_until - time.monotonic())),
                 "opts": {
                     "proxy": proxy_options,
                     "locale": locale,
@@ -640,6 +660,9 @@ async def _fetch_page(
                         "form_submit": True,
                         "block_internal_network": True,
                         "allow_internal_network": allow_private_network,
+                        # A Huginn that dies holds the session this long. A wait
+                        # among the actions is idle time too.
+                        "max_idle_s": max(_LEAST_IDLE_S, int(timeout) + 30),
                     },
                 },
             },
@@ -673,7 +696,7 @@ async def _fetch_page(
 
         if navigation is not None:
             navigation.update(asked=True)
-        nav = await command("navigate", url=url, timeout_s=max(1, int(timeout)))
+        nav = await command("navigate", url=url, timeout_s=seconds_left())
         nav_result = _result_object(nav, "navigate")
         # The refusal first: a fault in the rest of the reply must not hide it.
         navigated_status = _http_status(nav_result.get("status"))
@@ -688,7 +711,7 @@ async def _fetch_page(
                 await asyncio.sleep(max(0, float(wait_for)) / 1000)
             elif str(wait_for) not in _LOAD_STATES:
                 await check_selector("wait_for", str(wait_for))
-                await command("wait_for", selector=str(wait_for), timeout_s=max(1, int(timeout)))
+                await command("wait_for", selector=str(wait_for), timeout_s=seconds_left())
 
         captured: Optional[str] = None
         for action in actions or []:
@@ -783,16 +806,38 @@ async def _fetch_page(
             )
         return html, captured, egress
     finally:
-        try:
-            if sid:
-                await send({"v": 1, "cmd": "close_session", "sid": sid}, expect_ok=True)
-        except Exception:
-            pass
-        writer.close()
-        try:
-            await writer.wait_closed()
-        except Exception:
-            pass
+        leaving = asyncio.create_task(_leave(reader, writer, sid, answers_due, timeout + 15))
+        _LEAVING.add(leaving)
+        leaving.add_done_callback(_LEAVING.discard)
+        if not asyncio.current_task().cancelling():
+            await asyncio.shield(leaving)
+
+
+_LEAVING: set[asyncio.Task] = set()  # The event loop alone would forget a running task.
+
+
+async def _leave(
+    reader: asyncio.StreamReader, writer: asyncio.StreamWriter, sid: Optional[str], answers_due: int, timeout: float
+) -> None:
+    """Close the session and the connection.
+
+    The daemon finishes the command it is at before it reads this one, which can
+    take a while. A caller whose time is up does not wait for it.
+    """
+    try:
+        if sid:
+            writer.write((json.dumps({"v": 1, "cmd": "close_session", "sid": sid}) + "\n").encode())
+            async with asyncio.timeout(timeout):
+                for _ in range(answers_due + 1):
+                    if not await reader.readline():
+                        break
+    except Exception:
+        pass
+    writer.close()
+    try:
+        await writer.wait_closed()
+    except Exception:
+        pass
 
 
 _HEADINGS = ["h1", "h2", "h3", "h4", "h5", "h6"]
@@ -964,8 +1009,9 @@ async def scrape(
     """Scrape via StarSearch. Returns ScrapeData, or None if unavailable/blocked.
 
     Retries transient failures (a crashed session, a dropped connection) with
-    backoff. While the browser is full it waits up to *timeout* for a session,
-    whatever *retries* says, and then raises BrowserBusyError. A page that holds
+    backoff while there is time: *timeout* is for all tries together. While the
+    browser is full it waits for a session, whatever *retries* says, and raises
+    BrowserBusyError when none came free in time. A page that holds
     nothing of what was asked for (e.g. an SSRF-blocked or genuinely blank page,
     or a PDF in the viewer) is treated as permanent: no retry, raises
     StarSearchEmptyPageError saying where the browser ended up.
@@ -974,7 +1020,8 @@ async def scrape(
     if not addr:
         return None
     formats = formats or [OutputFormat.MARKDOWN]
-    session_until = time.monotonic() + timeout
+    until = time.monotonic() + timeout
+    session_until = until - min(1.0, timeout / 10)  # One that opens at the very end reads nothing.
     for attempt in range(retries):
         navigation: dict[str, Any] = {}
         try:
@@ -986,7 +1033,6 @@ async def scrape(
                 _fetch_page,
                 addr,
                 url,
-                timeout=timeout,
                 actions=actions,
                 wait_for=wait_for,
                 scroll=scroll,
@@ -996,9 +1042,12 @@ async def scrape(
                 locale=locale,
                 allow_private_network=allow_private_network,
                 navigation=navigation,
+                queue_until=session_until,
             )
             async with browser_places.PAGE_PLACES.page(session_until):
-                html, screenshot_data, egress = await when_free(visit, session_until)
+                html, screenshot_data, egress = await when_free(
+                    lambda: visit(timeout=max(1.0, until - time.monotonic())), session_until
+                )
             empty = StarSearchEmptyPageError(url, navigation.get("final_url"), navigation.get("status"))
             has_picture = OutputFormat.SCREENSHOT in formats and screenshot_data
             if navigation.get("is_pdf") or not (html or has_picture):
@@ -1038,9 +1087,10 @@ async def scrape(
             if daemon_category(exc) in _DOWNLOAD_CATEGORIES:
                 # Permanent: the address is a file. A new session is offered the same one.
                 raise FileDownloadError(url) from exc
-            if attempt == retries - 1:
+            pause = 0.4 * (attempt + 1)
+            if attempt == retries - 1 or time.monotonic() + pause + _LEAST_TRY_S > until:
                 raise
-            await asyncio.sleep(0.4 * (attempt + 1))
+            await asyncio.sleep(pause)
 
 
 def _decode_bing_url(href: str) -> str:
@@ -1270,6 +1320,7 @@ async def search_web(
     *,
     proxy: Optional[Dict[str, str]] = None,
     params: Optional[Dict[str, str]] = None,
+    queue_until: float = 0.0,
 ) -> List[Dict[str, Any]]:
     """Run one keyless, browser-rendered search engine through StarSearch.
 
@@ -1278,7 +1329,7 @@ async def search_web(
     request belongs to another turn in the search queue. An HTTP error and a
     blank page are failures too, and so is a page with no results that does not
     say so. An empty list means that the engine said it has none. A bot check or a 429 is a SearchBlockedError. *params* are more
-    options for the engine's address, such as its time range.
+    options for the engine's address, such as its time range. *queue_until* is as in _fetch_page().
     """
     config = STARSEARCH_SEARCH_ENGINES.get(engine)
     if config is None:
@@ -1293,7 +1344,9 @@ async def search_web(
     for attempt in range(retries):
         navigation: dict[str, Any] = {}
         try:
-            html, _, egress = await _fetch_page(addr, url, proxy=proxy, navigation=navigation)
+            html, _, egress = await _fetch_page(
+                addr, url, proxy=proxy, navigation=navigation, queue_until=queue_until
+            )
             navigation["asked"] = True
             if navigation.get("refused"):
                 raise too_many

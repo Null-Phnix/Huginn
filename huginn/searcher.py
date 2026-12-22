@@ -535,7 +535,12 @@ class Searcher:
         try:
             results = await when_free(
                 lambda: starsearch_scrape.search_web(
-                    engine, asked, request.limit, proxy=self.proxy, params=request.filters[engine].params
+                    engine,
+                    asked,
+                    request.limit,
+                    proxy=self.proxy,
+                    params=request.filters[engine].params,
+                    queue_until=request.wait_until,
                 ),
                 request.wait_until,
             )

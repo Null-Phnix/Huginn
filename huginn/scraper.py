@@ -8,6 +8,7 @@ execute optional actions, then extract content in requested formats.
 import asyncio
 import logging
 import re
+import time
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Dict, List, Optional, Union
@@ -51,6 +52,15 @@ logger = logging.getLogger(__name__)
 
 class UnsupportedStarSearchOptionError(ValueError):
     """A request asked production StarSearch mode for an unimplemented control."""
+
+
+class TurnTimeoutError(HuginnRuntimeError):
+    """The page was not asked for: its site was asked too often already."""
+
+    def __init__(self, domain: str, timeout: int) -> None:
+        super().__init__(
+            f"Huginn asks {domain} no more often than is polite, and this page had no turn within {timeout} ms"
+        )
 
 
 class UnsupportedRenderModeError(ValueError):
@@ -471,13 +481,19 @@ class Scraper:
         change_tracking: bool = False,
         cookies: Optional[Dict[str, str]] = None,
         location: Optional[Dict[str, Any]] = None,
+        timeout_covers_turn: bool = False,
     ) -> ScrapeData:
         """Scrape a single page with automatic retry on transient errors.
 
         Retries up to max_retries times with exponential backoff on timeout,
         connection, and server errors. Client errors (4xx) are not retried.
+        *timeout* (milliseconds) is for all tries together, with the waits
+        between them. TimeoutError when it is over.
 
-        Per-domain rate limiting waits politely before requesting.
+        Per-domain rate limiting waits politely before requesting. A crawl has
+        more pages than a site is asked for in a minute, so that wait is not part
+        of *timeout*, unless *timeout_covers_turn* says that somebody waits for
+        this one page. TurnTimeoutError when the turn does not come in time.
         The circuit breaker (if configured) prevents hammering domains that are
         returning persistent errors, protecting both the target and our resources.
 
@@ -507,7 +523,14 @@ class Scraper:
         rl = self._rl or get_domain_rate_limiter()
 
         # 1. Rate limit: acquire token (waits if bucket empty)
-        wait_time = await rl.acquire_or_wait(domain)
+        budget = max(1.0, timeout / 1000)
+        try:
+            async with asyncio.timeout(budget if timeout_covers_turn else None):
+                wait_time = await rl.acquire_or_wait(domain)
+        except TimeoutError as exc:
+            raise TurnTimeoutError(domain, timeout) from exc
+        if timeout_covers_turn:
+            budget = max(1.0, budget - wait_time)
         if wait_time > 1.0:
             logger.info(f"Rate-limited on {domain}, waited {wait_time:.1f}s before scraping {shown(url)}")
 
@@ -523,18 +546,28 @@ class Scraper:
                 }
             )
 
+        async def scrape_in_time() -> ScrapeData:
+            try:
+                async with asyncio.timeout(budget) as clock:
+                    return await self._scrape_impl(
+                        url, formats, headers,
+                        wait_for, actions, include_tags, exclude_tags,
+                        only_main_content, int(budget * 1000), proxy, max_retries, scroll,
+                        render_mode, skip_tls_verification, summary, mobile,
+                        block_ads, remove_base64_images, change_tracking,
+                        cookies, location,
+                    )
+            except TimeoutError as exc:
+                if clock.expired():
+                    raise asyncio.TimeoutError(f"No answer within {timeout} ms") from exc
+                raise
+
         # 3. Wrap the actual scrape in the circuit breaker. A host that redirected
         # did answer, so a refusal after that belongs to the host it led to.
         try:
             result = await cb.call(
                 domain,
-                self._scrape_impl,
-                url, formats, headers,
-                wait_for, actions, include_tags, exclude_tags,
-                only_main_content, timeout, proxy, max_retries, scroll,
-                render_mode, skip_tls_verification, summary, mobile,
-                block_ads, remove_base64_images, change_tracking,
-                cookies, location,
+                scrape_in_time,
                 failure_if=lambda found: _counts_against_domain(found) and not _led_to(url, found),
                 host_ok_if=lambda exc: _host_answered(exc) or bool(_led_to(url, exc)),
                 not_asked_if=_host_not_asked,
@@ -618,6 +651,7 @@ class Scraper:
         location: Optional[Dict[str, Any]] = None,
     ) -> ScrapeData:
         """Internal implementation — wrapped by circuit breaker."""
+        until = time.monotonic() + timeout / 1000
         request = _Request(
             url=url,
             formats=formats,
@@ -728,7 +762,7 @@ class Scraper:
                     url,
                     formats=formats,
                     only_main_content=only_main_content,
-                    timeout=max(1.0, timeout / 1000),
+                    timeout=max(1.0, until - time.monotonic()),
                     retries=max_retries + 1,
                     actions=actions,
                     wait_for=wait_for,

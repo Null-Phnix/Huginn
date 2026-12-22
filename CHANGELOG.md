@@ -72,6 +72,8 @@
 - **A timeout of the browser is a `timeout`.** It was reported as `navigation_failed`.
 - **`wait_for: "load"` works.** It waited for an element with the name `load` and failed.
 - **A command comes with the text that introduces it.** With `query` and in `/v1/evidence`, a code block right after a chosen passage was often left out, because it holds hardly a word of the question.
+- `timeout` is for the whole scrape: every try, the waits between them and the wait for a free browser. It counted for each try, so 4 seconds could become 13. `/v1/scrape` and `/v1/evidence` also count the polite wait for the site, and stop when the caller hangs up.
+- A Huginn that stops in the middle of a page no longer holds a browser session for an hour. While every session is taken, a scrape or a search now waits in StarSearch's own line.
 
 ### Removed
 - **`failure_rate_5m` in the circuit breaker's numbers.** It was always 0, because nothing was ever counted for it.
