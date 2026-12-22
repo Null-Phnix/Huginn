@@ -11,6 +11,7 @@ from huginn.cache import (
 from huginn.models import ScrapeRequest
 from huginn.routers.scrape import _cache_context
 from huginn.utils import EGRESS_CACHE_CONTRACT
+from tests.test_search_queue import clock  # noqa: F401 - a fixture
 
 
 class TestAsyncTTLCache:
@@ -20,12 +21,42 @@ class TestAsyncTTLCache:
         result = await cache.get("key1")
         assert result == "value1"
 
-    async def test_expiry(self):
-        cache = AsyncTTLCache(default_ttl=0.05)
-        await cache.set("key1", "value1")
-        assert await cache.get("key1") == "value1"
-        await asyncio.sleep(0.1)
-        assert await cache.get("key1") is None
+    def test_entry_goes_when_its_time_is_over_and_nobody_asks(self, clock):  # noqa: F811
+        cache = AsyncTTLCache(default_ttl=60.0)
+
+        async def fill():
+            await cache.set("short", "value")
+            await cache.set("long", "value", ttl=120)
+            await cache.set("replaced", "old")
+            await cache.set("replaced", "new", ttl=120)
+            await asyncio.sleep(59)
+            assert (await cache.stats())["entries"] == 3
+            await asyncio.sleep(2)
+            stats = await cache.stats()
+            assert (stats["entries"], stats["expired"]) == (2, 0)
+            assert (await cache.get("short"), await cache.get("replaced")) == (None, "new")
+            await asyncio.sleep(60)
+            return await cache.stats()
+
+        stats = clock.run(fill())
+        assert (stats["entries"], stats["bytes"]) == (0, 0)
+
+    async def test_bytes_are_limited_and_the_oldest_goes_first(self):
+        page = "x" * 1000
+        cache = AsyncTTLCache(max_bytes=3500)
+        for name in "abcd":
+            await cache.set(name, page)
+        assert [await cache.get(name) is None for name in "abcd"] == [True, False, False, False]
+        await cache.set("huge", "x" * 4000)
+        stats = await cache.stats()
+        assert (stats["entries"], await cache.get("huge")) == (3, None)
+        assert 3000 < stats["bytes"] <= stats["max_bytes"] == 3500
+
+    async def test_storing_a_key_again_evicts_no_other(self):
+        cache = AsyncTTLCache(max_size=2)
+        for name in ("a", "b", "b"):
+            await cache.set(name, "x")
+        assert await cache.get("a") == "x"
 
     async def test_delete(self):
         cache = AsyncTTLCache(default_ttl=60.0)
@@ -47,12 +78,9 @@ class TestAsyncTTLCache:
             await cache.set(f"key{i}", f"value{i}")
         assert await cache.get("key0") == "value0"
 
-        # Adding 4th should evict oldest
         await cache.set("key3", "value3")
-        # key0 may or may not be evicted depending on dict iteration order,
-        # but the cache size should be bounded
-        stats = await cache.stats()
-        assert stats["entries"] <= 3
+        assert (await cache.stats())["entries"] == 3
+        assert await cache.get("key0") is None
 
     async def test_stats(self):
         cache = AsyncTTLCache(max_size=100, default_ttl=30.0)

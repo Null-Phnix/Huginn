@@ -244,7 +244,7 @@ is nested separately and never presented as proof of network enforcement.
 ```
 Agents ──▶ blackreach-mcp ──┬──▶ Huginn ──▶ StarSearch browser pool
                             │      │
-                            │      ├──▶ SQLite jobs/cache/replay
+                            │      ├──▶ SQLite jobs/replay, cache in memory
                             │      ├──▶ proxy provider/leases
                             │      └──▶ optional extraction LLM
                             └──▶ Blackreach goal orchestrator

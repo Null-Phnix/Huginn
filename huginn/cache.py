@@ -7,9 +7,9 @@ Avoids re-scraping the same URL within a configurable time window.
 Key design:
 - Cache key is a hash of (url, formats, params) so different
   scrape options for the same URL are cached separately.
-- Entries expire after TTL seconds.
-- Thread-safe for asyncio usage.
-- Optional size limit to prevent unbounded memory growth.
+- Entries expire after TTL seconds, and are then let go, also when nobody asks.
+- Limits on the number of entries and on their bytes keep the memory bounded.
+- For use on one event loop.
 """
 
 from __future__ import annotations
@@ -19,88 +19,110 @@ import hashlib
 import json
 import logging
 import re
+import sys
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Optional
 
 from .models import ScrapeData
+from .web_address import shown
 
 logger = logging.getLogger(__name__)
 
 
-class CacheEntry:
-    __slots__ = ("value", "expires_at")
+# A page with its source and a picture can be several MB. This leaves most of a
+# container of 2 GB to the browser and the pages that are being read.
+_MAX_BYTES = 100 * 1024 * 1024
 
-    def __init__(self, value: Any, ttl: float):
+
+class CacheEntry:
+    __slots__ = ("value", "expires_at", "size", "url", "timer")
+
+    def __init__(self, value: Any, ttl: float, url: Optional[str], timer: asyncio.TimerHandle):
         self.value = value
         self.expires_at = time.monotonic() + ttl
+        self.size = sys.getsizeof(value)
+        self.url = url
+        self.timer = timer
 
 
 class AsyncTTLCache:
     """
-    Async-safe TTL cache with configurable size limit.
+    TTL cache for texts, with a limit on their number and on their bytes.
 
-    Automatically evicts expired entries on access and enforces
-    a max_size limit using simple FIFO eviction when full.
+    When either is reached, the oldest entries go first.
     """
 
-    def __init__(self, max_size: int = 10_000, default_ttl: float = 300.0):
+    def __init__(self, max_size: int = 10_000, default_ttl: float = 300.0, max_bytes: int = _MAX_BYTES):
         """
         Args:
-            max_size: Maximum number of entries. When exceeded, oldest entries
-                      are evicted before new ones are added.
+            max_size: Maximum number of entries.
             default_ttl: Default time-to-live in seconds for each entry.
+            max_bytes: Maximum memory of all values together. A larger value is not kept.
         """
         self._store: dict[str, CacheEntry] = {}
+        self._bytes = 0
         self._max_size = max_size
+        self._max_bytes = max_bytes
         self._default_ttl = default_ttl
-        self._lock = asyncio.Lock()
+
+    def _drop(self, key: str) -> None:
+        entry = self._store.pop(key, None)
+        if entry:
+            entry.timer.cancel()
+            self._bytes -= entry.size
 
     # ── public API ─────────────────────────────────────────────────────────────
 
     async def get(self, key: str) -> Optional[Any]:
         """Return cached value if present and not expired, else None."""
-        async with self._lock:
-            entry = self._store.get(key)
-            if entry is None:
-                return None
-            if time.monotonic() > entry.expires_at:
-                del self._store[key]
-                return None
-            return entry.value
+        entry = self._store.get(key)
+        if entry is None:
+            return None
+        if time.monotonic() > entry.expires_at:
+            self._drop(key)
+            return None
+        return entry.value
 
-    async def set(self, key: str, value: Any, ttl: Optional[float] = None):
-        """Store value under key with optional custom TTL."""
-        async with self._lock:
-            # Evict oldest entries if at capacity
-            while len(self._store) >= self._max_size:
-                oldest_key = next(iter(self._store), None)
-                if oldest_key is not None:
-                    del self._store[oldest_key]
-
-            ttl_seconds = ttl if ttl is not None else self._default_ttl
-            self._store[key] = CacheEntry(value, ttl_seconds)
+    async def set(self, key: str, value: Any, ttl: Optional[float] = None, url: Optional[str] = None):
+        """Store value under key. *url* is the page it came from, for delete_url()."""
+        self._drop(key)
+        size = sys.getsizeof(value)
+        if size > self._max_bytes:
+            return
+        while self._store and (len(self._store) >= self._max_size or self._bytes + size > self._max_bytes):
+            self._drop(next(iter(self._store)))
+        ttl_seconds = ttl if ttl is not None else self._default_ttl
+        timer = asyncio.get_running_loop().call_later(ttl_seconds, self._drop, key)
+        self._store[key] = CacheEntry(value, ttl_seconds, url, timer)
+        self._bytes += size
 
     async def delete(self, key: str):
         """Remove a specific entry."""
-        async with self._lock:
-            self._store.pop(key, None)
+        self._drop(key)
+
+    async def delete_url(self, url: str) -> int:
+        """Remove every entry of a page. Returns how many there were."""
+        keys = [key for key, entry in self._store.items() if entry.url == url]
+        for key in keys:
+            self._drop(key)
+        return len(keys)
 
     async def clear(self):
         """Remove all entries."""
-        async with self._lock:
-            self._store.clear()
+        for key in list(self._store):
+            self._drop(key)
 
     async def stats(self) -> dict[str, Any]:
         """Return cache statistics."""
-        async with self._lock:
-            now = time.monotonic()
-            expired = sum(1 for e in self._store.values() if now > e.expires_at)
-            return {
-                "entries": len(self._store),
-                "max_size": self._max_size,
-                "expired": expired,
-                "ttl_seconds": self._default_ttl,
-            }
+        now = time.monotonic()
+        return {
+            "entries": len(self._store),
+            "max_size": self._max_size,
+            "bytes": self._bytes,
+            "max_bytes": self._max_bytes,
+            "expired": sum(1 for e in self._store.values() if now > e.expires_at),
+            "ttl_seconds": self._default_ttl,
+        }
 
     def get_sync(self, key: str) -> Optional[Any]:
         """Synchronous get — for use in non-async contexts."""
@@ -115,21 +137,12 @@ class AsyncTTLCache:
 # ── Global cache instance ───────────────────────────────────────────────────────
 
 _response_cache: Optional[AsyncTTLCache] = None
-_cache_lock = asyncio.Lock()
-
-# Reverse index: URL → set of cache keys for that URL.
-# Used by invalidate_cache(url=X) to delete only X's entries
-# without nuking the whole cache. Populated on cache_scrape_result,
-# cleaned on invalidate_cache.
-_url_to_keys: Dict[str, set] = {}
 
 
 async def get_response_cache() -> AsyncTTLCache:
     global _response_cache
     if _response_cache is None:
-        async with _cache_lock:
-            if _response_cache is None:
-                _response_cache = AsyncTTLCache(max_size=10_000, default_ttl=300.0)
+        _response_cache = AsyncTTLCache()
     return _response_cache
 
 
@@ -178,9 +191,7 @@ async def cache_scrape_result(
     """Cache a successful ScrapeData result."""
     cache = await get_response_cache()
     key = make_cache_key(url, tuple(formats), extra)
-    await cache.set(key, result.model_dump_json(), ttl=ttl)
-    # Track URL → key for efficient per-URL invalidation
-    _url_to_keys.setdefault(url, set()).add(key)
+    await cache.set(key, result.model_dump_json(), ttl=ttl, url=_cache_url(url))
 
 
 async def get_cached_scrape_result(
@@ -201,22 +212,10 @@ async def get_cached_scrape_result(
 
 
 async def invalidate_cache(url: Optional[str] = None):
-    """Invalidate cache for url (or all if url is None).
-
-    When url is None, the entire cache is cleared. When url is given,
-    only that URL's entries are removed (via the _url_to_keys reverse
-    index populated by cache_scrape_result). The previous version of
-    this function nuked the whole cache even when a URL was given,
-    which is a real bug — it meant invalidating one stale entry wiped
-    every cached page.
-    """
+    """Forget the entries of one page, or all of them when *url* is None."""
+    cache = await get_response_cache()
     if url is None:
-        cache = await get_response_cache()
         await cache.clear()
-        _url_to_keys.clear()
     else:
-        cache = await get_response_cache()
-        keys_to_delete = _url_to_keys.pop(url, set())
-        for key in keys_to_delete:
-            await cache.delete(key)
-        logger.debug(f"Cache invalidated for URL: {url} ({len(keys_to_delete)} entries)")
+        count = await cache.delete_url(_cache_url(url))
+        logger.debug(f"Cache invalidated for {shown(url)} ({count} entries)")
