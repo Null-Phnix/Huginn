@@ -10,12 +10,16 @@ import hashlib
 import json
 import logging
 import os
+import threading
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from .errors import HuginnRuntimeError
 
 logger = logging.getLogger(__name__)
+
+# Chroma shares one store for each folder in a process, and breaks it when two threads open it at once.
+_opening = threading.Lock()
 
 
 def _embedding_function():
@@ -38,23 +42,24 @@ class ResearchMemory:
     """
 
     def __init__(self, data_dir: Optional[str] = None, collection_name: str = "huginn_research"):
-        self.data_dir = data_dir or os.path.expanduser("~/.huginn")
+        self.data_dir = data_dir or os.path.expanduser("~/.huginn/vector_db")
         self.collection_name = collection_name
         self._collection: Optional[Any] = None
 
     def _open(self) -> Any:
-        if self._collection is None:
-            # Imported late, because it starts a thread and takes a second.
-            try:
-                import chromadb
-            except ImportError as exc:
-                raise HuginnRuntimeError("Research memory needs the package chromadb") from exc
-            self._collection = chromadb.PersistentClient(path=self.data_dir).get_or_create_collection(
-                name=self.collection_name,
-                embedding_function=_embedding_function(),
-                metadata={"hnsw:space": "cosine"},
-            )
-        return self._collection
+        with _opening:
+            if self._collection is None:
+                # Imported late, because it starts a thread and takes a second.
+                try:
+                    import chromadb
+                except ImportError as exc:
+                    raise HuginnRuntimeError("Research memory needs the package chromadb") from exc
+                self._collection = chromadb.PersistentClient(path=self.data_dir).get_or_create_collection(
+                    name=self.collection_name,
+                    embedding_function=_embedding_function(),
+                    metadata={"hnsw:space": "cosine"},
+                )
+            return self._collection
 
     async def store_research(self, report: Any) -> str:
         """Keep a ResearchReport with its findings and citations. Returns its id."""

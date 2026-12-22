@@ -6,6 +6,7 @@ statuses, the circuit breaker and the Markdown.
 """
 
 from unittest.mock import MagicMock
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -52,13 +53,21 @@ class Site:
         return html, None, EGRESS
 
     async def download(self, url, allow_private, max_bytes):
+        await self._refuse_private(url, allow_private)
         self.downloads.append(url)
         url = self.moved.get(url, url)
+        await self._refuse_private(url, allow_private)
         answer = self.files.get(url) or self.pages.get(url) or (404, b"")
         if isinstance(answer, Exception):
             raise answer
         status, body = answer if isinstance(answer, tuple) else (200, answer)
         return FetchedFile(url, status, body.encode() if isinstance(body, str) else body)
+
+    @staticmethod
+    async def _refuse_private(url, allow_private):
+        """The real check, for an address that needs no name server."""
+        if urlsplit(url).hostname.replace(".", "").isdigit():
+            await documents.resolve_public_url_target(url, allow_private=allow_private)
 
 
 @pytest.fixture
@@ -77,6 +86,6 @@ def links(*addresses: str, title: str = "Page") -> str:
     return f"<html><head><title>{title}</title></head><body><nav>{''.join(f'<a href={a!r}>x</a>' for a in addresses)}</nav><p>Text</p></body></html>"
 
 
-def browser() -> MagicMock:
+def browser(allow_private_network: bool = True) -> MagicMock:
     """A browser manager that sends every page to the daemon."""
-    return MagicMock(backend="starsearch", allow_playwright_fallback=False, allow_private_network=True)
+    return MagicMock(backend="starsearch", allow_playwright_fallback=False, allow_private_network=allow_private_network)

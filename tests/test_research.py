@@ -1,5 +1,6 @@
 """/v1/research and /v1/memory, with a stand-in for the web, the search engines and the model."""
 
+import asyncio
 import re
 
 import pytest
@@ -9,6 +10,7 @@ from httpx import ASGITransport, AsyncClient
 from huginn import memory, search_queue, searcher, starsearch_scrape
 from huginn.api import create_app
 from huginn.config import HuginnConfig, SearchConfig
+from huginn.researcher import ResearchReport
 from huginn.search_queue import SearchQueue
 from huginn.state import get_state, reset_state
 from tests.stand_in_model import model  # noqa: F401 - a fixture
@@ -178,6 +180,37 @@ async def test_memory_finds_lists_and_forgets_what_research_found(client):
     assert (await client.delete(gone)).status_code == 404
     left = (await client.get("/v1/memory/query", params={"q": "purr", "n": 50})).json()["results"]
     assert {r["metadata"]["report_id"] for r in left} == {reports[0]["id"]}
+
+
+async def test_first_uses_of_the_memory_at_once_all_work(client, tmp_path):
+    first = await asyncio.gather(*(client.get("/v1/memory/reports") for _ in range(6)))
+    assert [answer.status_code for answer in first] == [200] * 6
+
+    other = str(tmp_path / "other")
+    done = [ResearchReport(f"Question {n}", "", "", [], [], 0.0, 0, 0.0, 1, []) for n in range(6)]
+    await asyncio.gather(*(memory.ResearchMemory(other).store_research(report) for report in done))
+    assert len(await memory.ResearchMemory(other).get_all_reports()) == 6
+
+
+async def test_memory_without_a_folder_stays_where_it_was(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(memory, "_embedding_function", WordsAsMeaning)
+    await memory.ResearchMemory().get_all_reports()
+    assert (tmp_path / ".huginn" / "vector_db" / "chroma.sqlite3").exists()
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [{"error": "context length exceeded"}, {"follow_up_questions": ["What is a cat?"]}, {"claims": "none"}, {"claims": ["Cats"]}],
+)
+async def test_answer_without_claims_is_a_fault_of_the_model(client, model, answer):  # noqa: F811
+    model.answer = lambda prompt, usual=model.answer: answer if prompt.startswith("List") else usual(prompt)
+    done = await _research(client, depth=1)
+    assert done["success"] is False and "The model could not read any page" in done["error"]
+
+    model.answer = lambda prompt, usual=model.answer: {"claims": []} if prompt.startswith("List") else usual(prompt)
+    done = await _research(client, depth=1)
+    assert done["success"] and "say nothing about this question" in done["summary"]
 
 
 async def test_research_says_when_it_was_not_kept(client, monkeypatch):

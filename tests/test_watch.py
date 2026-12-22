@@ -133,6 +133,20 @@ async def test_watching_again_keeps_the_selectors_unless_they_are_given(client, 
     assert (await _check(client))["message"] == "No changes detected"
 
 
+async def test_change_between_two_requests_to_watch_is_reported(client, site, sent):  # noqa: F811
+    site.pages[PAGE] = TEN
+    await _watch(client)
+    site.pages[PAGE] = TWELVE
+    again = await _watch(client, check_interval_seconds=600)
+    assert again["changes"] == ["+ Added: Price: 12.50 euros", "- Removed: Price: 10.50 euros"]
+    assert (again["change_count"], [body["changes"] for body in sent]) == (1, [again["changes"]])
+    assert (await _check(client))["message"] == "No changes detected"
+
+    site.pages[PAGE] = BOT_CHECK
+    failed = await _watch(client)
+    assert (failed["success"], failed["change_count"], failed["content_hash"]) == (False, 1, again["content_hash"])
+
+
 async def test_change_is_seen_with_playwright_too(monkeypatch):
     """That path gives only the formats it was asked for."""
     pages = MagicMock(backend="playwright", allow_private_network=True, last_status_code=200)

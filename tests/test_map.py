@@ -7,7 +7,7 @@ from httpx import ASGITransport, AsyncClient
 
 from huginn import mapper
 from huginn.api import create_app
-from huginn.errors import HuginnValueError
+from huginn.documents import DocumentFetchError
 from huginn.state import get_state, reset_state
 from tests.stand_in_site import BOT_CHECK, browser, links, site  # noqa: F401 - site is a fixture
 
@@ -144,11 +144,48 @@ async def test_page_without_links_is_an_empty_list(client, site):  # noqa: F811
 
 async def test_refused_address_in_robots_does_not_end_the_map(client, site):  # noqa: F811
     site.pages[HOME] = links("/a")
-    site.files["https://shop.example/robots.txt"] = b"Sitemap: http://user:pw@10.0.0.1/s.xml"
-    site.files["http://user:pw@10.0.0.1/s.xml"] = HuginnValueError("Address is not public")
+    site.files["https://shop.example/robots.txt"] = b"Sitemap: http://10.0.0.1/s.xml"
+    site.files["http://10.0.0.1/s.xml"] = _sitemap(f"{HOME}secret")
+    get_state().browser = browser(allow_private_network=False)
     answer = await _map(client)
     assert answer["links"] == [f"{HOME}a"]
-    assert answer["warnings"] == ["The sitemap http://10.0.0.1/s.xml could not be read: Address is not public"]
+    assert answer["warnings"] == [
+        "The sitemap http://10.0.0.1/s.xml could not be read: SSRF blocked non-public address: 10.0.0.1"
+    ]
+    get_state().browser = browser(allow_private_network=True)
+    assert (await _map(client))["links"] == [f"{HOME}a", f"{HOME}secret"]
+
+
+@pytest.mark.parametrize(
+    ("robots", "guess", "said"),
+    [
+        ((404, b""), (500, b""), "HTTP 500"),
+        (DocumentFetchError("Could not download"), DocumentFetchError("Could not download"), "Could not download"),
+        (b"Sitemap: https://shop.example/gone.xml", (404, b""), "HTTP 404"),
+        ((503, b""), (404, b""), "HTTP 503"),
+    ],
+)
+async def test_sitemaps_alone_that_cannot_be_read_are_an_error(client, site, robots, guess, said):  # noqa: F811
+    site.files["https://shop.example/robots.txt"] = robots
+    site.files["https://shop.example/sitemap.xml"] = guess
+    answer = await _map(client, sitemap="only")
+    assert (answer["success"], answer["error"]) == (False, f"No sitemap could be read: {said}")
+
+    site.pages[HOME] = links("/a")
+    answer = await _map(client)
+    assert (answer["success"], answer["links"]) == (True, [f"{HOME}a"])
+    assert any(said in warning for warning in answer["warnings"])
+
+
+async def test_private_site_is_an_error_for_its_sitemaps_too(client):
+    get_state().browser = browser(allow_private_network=False)
+    answer = (await client.post("/v1/map", json={"url": "http://10.0.0.1/", "sitemap": "only"})).json()
+    assert answer["success"] is False and "SSRF" in answer["error"]
+
+
+async def test_site_without_a_sitemap_is_no_error(client):
+    answer = await _map(client, sitemap="only")
+    assert (answer["success"], answer["links"], answer["warnings"] or []) == (True, [], [])
 
 
 async def _graph(client, **more):

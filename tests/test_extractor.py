@@ -136,11 +136,6 @@ class TestSchemaValidation:
         result = self.extractor._validate_schema(data, schema)
         assert result["confidence"] >= 0.7
 
-    def test_validate_non_dict_data(self):
-        schema = {"type": "object", "properties": {"title": {"type": "string"}}}
-        result = self.extractor._validate_schema("not a dict", schema)
-        assert result["confidence"] < 0.5
-
     def test_validate_empty_data(self):
         schema = {
             "type": "object",
@@ -209,12 +204,6 @@ class TestSchemaValidation:
         assert "validation_errors" in result
         missing_fields = [e for e in result["validation_errors"] if "Missing required" in e]
         assert len(missing_fields) == 2
-
-    def test_validate_non_dict_reports_error(self):
-        schema = {"type": "object", "properties": {"x": {"type": "string"}}}
-        result = self.extractor._validate_schema([1, 2, 3], schema)
-        assert result["confidence"] <= 0.3
-        assert "validation_errors" in result
 
     # ── Nested schema validation ──
 

@@ -112,7 +112,9 @@ async def ask_model(
     elif provider == "google":
         path, headers, body = f"/models/{model}:generateContent", *_for_google(system, prompt, key, as_json)
     else:
-        path, headers, body = "/chat/completions", *_for_openai(model, system, prompt, key, as_json)
+        # Ollama's cloud does not support structured outputs. A local server does.
+        json_mode = as_json and not _is_ollama_cloud_url(base)
+        path, headers, body = "/chat/completions", *_for_openai(model, system, prompt, key, json_mode)
 
     if client is None:
         async with httpx.AsyncClient() as own_client:

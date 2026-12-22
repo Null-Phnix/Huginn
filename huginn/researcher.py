@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Optional
 
 from .browser import BrowserManager
 from .errors import HuginnRuntimeError, text_of
-from .extractor import Extractor
+from .extractor import Extractor, fits_type
 from .models import OutputFormat
 from .scraper import Scraper
 from .searcher import Searcher
@@ -219,18 +219,21 @@ class DeepResearcher:
         return report
 
     async def _ask(self, prompt: str, schema: Dict[str, Any]) -> Dict[str, Any]:
-        """The model's JSON answer. Raises HuginnRuntimeError when it gave none that fits at all."""
+        """The model's JSON answer. Raises HuginnRuntimeError when it lacks what the schema requires."""
         answer = await self.extractor.extract_from_prompt(prompt, schema, _PAGE_SYSTEM)
         if answer.error:
             raise HuginnRuntimeError(answer.error)
-        return answer.data if isinstance(answer.data, dict) else {}
+        for name in schema["required"]:
+            if not fits_type(answer.data.get(name), schema["properties"][name]):
+                raise HuginnRuntimeError(f"The model's answer has no usable '{name}'")
+        return answer.data
 
     async def _split(self, query: str) -> List[str]:
         prompt = (
             f"Split this research question into at most {_QUESTIONS_A_ROUND - 1} specific questions, "
             f"each worded as a web search. Return JSON with questions[].\n\nQuestion: {query}"
         )
-        return _texts((await self._ask(prompt, _PLAN_SCHEMA)).get("questions"))[: _QUESTIONS_A_ROUND - 1]
+        return _texts((await self._ask(prompt, _PLAN_SCHEMA))["questions"])[: _QUESTIONS_A_ROUND - 1]
 
     async def _judge(self, query: str, findings: List[Finding], warnings: List[str]) -> str:
         """The summary. Marks the findings that contradict each other."""
@@ -253,7 +256,7 @@ class DeepResearcher:
             if one is not other:
                 one.contradicts, other.contradicts = other.claim, one.claim
                 warnings.append(f"Contradiction: '{one.claim}' and '{other.claim}'")
-        return str(verdict.get("summary") or "")
+        return verdict["summary"]
 
     async def _write(
         self, query: str, findings: List[Finding], citations: List[Citation], target_length: str, warnings: List[str]
@@ -351,16 +354,14 @@ class _Run:
         )
         try:
             answer = await self.researcher._ask(prompt, _CLAIMS_SCHEMA)
+            claims = [claim for claim in answer["claims"] if isinstance(claim, dict) and claim.get("claim")]
+            if answer["claims"] and not claims:
+                raise HuginnRuntimeError("The model's answer has no usable 'claims'")
         except HuginnRuntimeError as exc:
             self.unread_by_model.append(own_words(exc))
             self.warnings.append(f"The model could not read {shown(url)}: {own_words(exc)}")
             return
-        claims = answer.get("claims")
-        self.findings += [
-            _finding(claim, source, content)
-            for claim in (claims if isinstance(claims, list) else [])
-            if isinstance(claim, dict) and claim.get("claim")
-        ]
+        self.findings += [_finding(claim, source, content) for claim in claims]
         self._open += _texts(answer.get("follow_up_questions"))[:3]
 
 

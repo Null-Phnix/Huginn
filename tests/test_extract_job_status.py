@@ -69,7 +69,8 @@ class TestExtractorSurfacesErrors:
     async def test_llm_answer_with_low_confidence_is_not_an_error(self):
         extractor = _extractor_with_page()
         extractor._call_llm = AsyncMock(return_value=({"title": "Widget"}, '{"title": "Widget"}'))
-        schema = {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}
+        texts = {name: {"type": "string"} for name in ("name", "title")}
+        schema = {"type": "object", "properties": texts, "required": ["name"]}
 
         result = await extractor.extract(urls=["https://shop.example/w"], schema=schema)
 

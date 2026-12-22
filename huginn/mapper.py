@@ -21,7 +21,7 @@ from .documents import DocumentFetchError, fetch_file
 from .errors import text_of
 from .models import CrawlGraph, OutputFormat, PageEdge, PageNode
 from .scraper import Scraper
-from .utils import UnreadablePageError, require_page
+from .utils import UnreadablePageError, _map_exception_to_error_code, require_page
 from .web_address import has_default_port, own_words, shown, web_parts
 
 logger = logging.getLogger(__name__)
@@ -103,6 +103,11 @@ def _parse_sitemap(body: bytes) -> _Sitemap:
     return _Sitemap(found["url"], found["sitemap"])
 
 
+def _is_missing(error: Exception) -> bool:
+    """The site answered that it has no such file."""
+    return isinstance(error, DocumentFetchError) and error.status == 404
+
+
 class Mapper:
     """Fast URL mapper: discovers all URLs on a site without full content extraction.
 
@@ -138,7 +143,8 @@ class Mapper:
                 "only" for the sitemaps alone
 
         Raises UnreadablePageError when the page cannot be read and no sitemap
-        gave an address either. When one of the two failed, ``warnings`` says so.
+        gave an address either, and for "only" when no sitemap could be read.
+        When a part failed, ``warnings`` says so. A site without a sitemap is no failure.
         """
         self.warnings = []
         page: Optional[_Page] = None
@@ -158,16 +164,24 @@ class Mapper:
 
         found = {link for link in page.links if wanted(link)} if page else set()
         if sitemap != "skip":
-            await self._add_from_sitemaps(start, found, wanted, limit)
+            failure = await self._add_from_sitemaps(start, found, wanted, limit)
+            if failure and sitemap == "only":
+                raise UnreadablePageError(
+                    f"No sitemap could be read: {own_words(failure, url)}", _map_exception_to_error_code(failure)
+                )
         if problem:
             if not found:
                 raise problem
             self.warnings.insert(0, f"The page itself could not be read, so these come from the sitemap: {problem}")
         return sorted(found)[:limit]
 
-    async def _add_from_sitemaps(self, start: str, found: Set[str], wanted, limit: int) -> None:
-        """Add the wanted pages of the site's sitemaps to *found*, until there are *limit*."""
-        named = await self._sitemaps_in_robots(start)
+    async def _add_from_sitemaps(self, start: str, found: Set[str], wanted, limit: int) -> Optional[Exception]:
+        """Add the wanted pages of the site's sitemaps to *found*, until there are *limit*.
+
+        Returns the first failure when no sitemap could be read at all.
+        """
+        named, failure = await self._sitemaps_in_robots(start)
+        any_read = False
         guess = urljoin(start, "/sitemap.xml")
         queue = list(dict.fromkeys([*named, guess]))
         seen, read, until = set(queue), 0, time.monotonic() + _SITEMAPS_SECONDS
@@ -176,16 +190,19 @@ class Mapper:
             batch, queue = queue[:size], queue[size:]
             read += len(batch)
             for address, answer in zip(batch, await asyncio.gather(*map(self._read_sitemap, batch))):
-                if isinstance(answer, str):
-                    if address != guess or address in named:
-                        self._warn(f"The sitemap {shown(address)} could not be read: {answer}")
+                if isinstance(answer, Exception):
+                    if address in named or address != guess or not _is_missing(answer):
+                        failure = failure or answer
+                        self._warn(f"The sitemap {shown(address)} could not be read: {own_words(answer)}")
                     continue
+                any_read = True
                 found.update(page for page in (urldefrag(p).url for p in answer.pages) if wanted(page))
                 fresh = sorted(answer.sitemaps - seen)
                 seen.update(fresh)
                 queue += fresh
         if queue and len(found) < limit:
             self._warn(f"Only {read} sitemaps were read. {len(queue)} more are named")
+        return None if any_read else failure
 
     def _warn(self, text: str) -> None:
         if len(self.warnings) < _MAX_WARNINGS:
@@ -203,24 +220,26 @@ class Mapper:
             raise DocumentFetchError(f"HTTP {fetched.status}", fetched.status, fetched.url)
         return fetched.body
 
-    async def _sitemaps_in_robots(self, start: str) -> List[str]:
-        """The sitemaps that robots.txt names. None when there is no such file."""
+    async def _sitemaps_in_robots(self, start: str) -> Tuple[List[str], Optional[Exception]]:
+        """The sitemaps that robots.txt names, and why it could not be read when it is there."""
         robots = urljoin(start, "/robots.txt")
         try:
             text = (await self._fetch(robots)).decode("utf-8", "replace")
         except (DocumentFetchError, ValueError) as exc:
-            logger.info(f"No robots.txt for the map of {shown(start)}: {own_words(exc)}")
-            return []
+            if _is_missing(exc):
+                return [], None
+            self._warn(f"{shown(robots)} could not be read: {own_words(exc)}")
+            return [], exc
         lines = (line.partition(":") for line in text.splitlines())
-        return [urljoin(robots, value.strip()) for name, _, value in lines if name.strip().lower() == "sitemap"]
+        return [urljoin(robots, value.strip()) for name, _, value in lines if name.strip().lower() == "sitemap"], None
 
-    async def _read_sitemap(self, address: str) -> "_Sitemap | str":
+    async def _read_sitemap(self, address: str) -> "_Sitemap | Exception":
         """What a sitemap names, or why it could not be read."""
         try:
             # A large file takes a second to parse, and other requests wait for the loop.
             return await asyncio.to_thread(_parse_sitemap, await self._fetch(address))
         except (DocumentFetchError, ValueError) as exc:
-            return own_words(exc)
+            return exc
 
     async def _read_page(self, url: str) -> _Page:
         """The links of the whole page, menus too. Raises UnreadablePageError."""

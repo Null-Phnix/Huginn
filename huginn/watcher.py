@@ -302,7 +302,11 @@ class PageWatcher:
             await self.store.note_unreadable(url, own_words(e, url))
             raise
 
-        latest = entry.latest_snapshot()
+        return await self.compare(entry, snapshot)
+
+    async def compare(self, entry: WatchEntry, snapshot: PageSnapshot) -> PageSnapshot:
+        """Keep a new version, and send the webhook when its text is another than the last one's."""
+        url, latest = entry.url, entry.latest_snapshot()
         if not latest or snapshot.content_hash == latest.content_hash:
             await self.store.add_snapshot(url, snapshot)
             return snapshot

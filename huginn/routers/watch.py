@@ -39,6 +39,8 @@ def create_watch_router(config: HuginnConfig, verify_api_key) -> APIRouter:
 
         Reads the page once and returns the content hash. A page that cannot be
         read is not watched. `selectors` limits the watch to the parts they match.
+        For a page that is watched already, the new version is compared with the
+        last one, unless the selectors are new.
         Use GET /v1/watch/{url} to check status,
         and DELETE /v1/watch/{url} to stop watching.
         """
@@ -53,10 +55,15 @@ def create_watch_router(config: HuginnConfig, verify_api_key) -> APIRouter:
         try:
             snapshot = await state.watcher.check(req.url, selectors)
         except Exception as e:
-            return _unreadable(req.url, e)
+            await store.note_unreadable(req.url, own_words(e, req.url))
+            return _unreadable(req.url, e, known)
 
+        same_parts = known is not None and known.selectors == (selectors or [])
         entry = await store.watch(url=req.url, selectors=selectors, webhook_url=req.webhook_url)
-        await store.add_snapshot(req.url, snapshot)
+        if same_parts:
+            snapshot = await state.watcher.compare(entry, snapshot)
+        else:
+            await store.add_snapshot(req.url, snapshot)
         await state.watcher.start_monitoring(req.url, req.check_interval_seconds)
 
         return WatchResponse(
@@ -66,6 +73,8 @@ def create_watch_router(config: HuginnConfig, verify_api_key) -> APIRouter:
             content_hash=snapshot.content_hash,
             change_count=entry.change_count,
             last_check=snapshot.created_at,
+            last_change=entry.last_change,
+            changes=snapshot.detected_changes,
             message="Now watching for changes. Webhook will fire on content changes.",
         )
 

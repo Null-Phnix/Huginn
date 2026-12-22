@@ -128,8 +128,55 @@ async def test_answer_without_any_field_is_no_success(client, model, answer):  #
     model.answer = lambda prompt: answer
     optional = {"type": "object", "properties": SCHEMA["properties"]}
     done = await _distill(client, schema=optional)
-    assert (done["data"]["success"], done["data"]["data"]) == (False, answer)
-    assert done["data"]["validation_errors"] == ["No field of the schema was found"]
+    assert done["status"] == "failed" and "found nothing of what was asked for" in done["error"]
+
+
+@pytest.mark.parametrize(
+    ("schema", "answer", "said"),
+    [
+        ({"type": "array", "items": {"type": "object"}}, {"error": "I found nothing"}, "an object and not what"),
+        ({"type": ["array", "null"]}, {"error": "I found nothing"}, "an object and not what"),
+        (SCHEMA, [{"name": "Lamp"}], "a list and not what"),
+        (SCHEMA, {"error": "I found nothing"}, "found nothing"),
+        ({"type": "array", "items": SCHEMA}, [], "found nothing"),
+        ({"type": "array", "items": SCHEMA}, [{"name": None}], "found nothing"),
+        (None, {}, "found nothing"),
+    ],
+)
+async def test_answer_of_another_kind_is_a_failed_job(client, model, schema, answer, said):  # noqa: F811
+    model.answer = lambda prompt: answer
+    done = await _distill(client, schema=schema, max_retries=2)
+    assert done["status"] == "failed" and said in done["error"]
+    assert said in model.prompts[1]
+
+
+async def test_required_list_can_be_empty_and_a_field_can_be_anything(client, model):  # noqa: F811
+    model.answer = lambda prompt: {"items": [], "more": 1}
+    schema = {"type": "object", "properties": {"items": {"type": "array"}, "more": True}, "required": ["items"]}
+    done = await _distill(client, schema=schema)
+    assert (done["status"], done["data"]["success"]) == ("completed", True)
+
+
+@pytest.mark.parametrize(
+    ("schema", "text", "data"),
+    [
+        (SCHEMA, 'By [1] {as asked}:\n```json\n{"name": "Lamp"}\n```\nMore in [2].', {"name": "Lamp"}),
+        ({"type": "array", "items": SCHEMA}, 'By [1], all {two}: [{"name": "Lamp"}, {"name": "Vase"}].', [{"name": "Lamp"}, {"name": "Vase"}]),
+    ],
+)
+async def test_cloud_of_ollama_is_not_asked_for_json_mode(client, model, monkeypatch, schema, text, data):  # noqa: F811
+    monkeypatch.setenv("OLLAMA_API_KEY", "ollama-key")
+    get_state().config.extract.llm_provider = "ollama"
+    model.answer = lambda prompt: text
+    done = await _distill(client, schema=schema)
+    assert done["data"]["data"] == data
+    assert "response_format" not in json.loads(model.asked[0].content)
+
+
+async def test_part_of_a_list_that_was_cut_off_is_no_answer(client, model):  # noqa: F811
+    model.answer = lambda prompt: 'By [1]: [{"name": "Lamp"}, {"name": "Va'
+    done = await _distill(client, schema=None, max_retries=1)
+    assert done["status"] == "failed" and "no complete JSON" in done["error"]
 
 
 async def test_schema_of_a_list_gives_a_list(client, model):  # noqa: F811
