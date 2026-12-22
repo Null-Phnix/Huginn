@@ -14,6 +14,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from .errors import HuginnValueError
+from .page_structure import Part, Row, Structure, read_structure, without_addresses
 
 # The start of a line that opens or closes a code block, or is a heading.
 _MARKED_LINE = re.compile(r"^ {0,3}(`{3,}|~{3,}|#{1,6}(?=[ \t]))(.*)", re.MULTILINE)
@@ -26,7 +27,7 @@ _WORD_END = re.compile(r"\W")
 _BREAKS = (
     re.compile(r"\n\n"),
     re.compile(r"\n(?=[ \t]*(?:[-*+|>]|\d+[.)][ \t]))"),
-    re.compile(r"[.!?][)\"'\u201d\u2019]*\s"),
+    re.compile(r"[.!?][)\"'\u201d\u2019]*(?:\[[^\[\]\s]{1,8}\])*\s"),  # "[5]" may stand after it.
     re.compile(r"\n"),
     re.compile(r"\s"),
     _WORD_END,  # A cut inside a word would hide it from a question.
@@ -35,6 +36,15 @@ _OUTLINE_MAX = 60
 _PASSAGE_CHARS = 900
 _CUT_SMALLER = 8  # How many passages are cut again for a budget below that.
 _GAP = "\n\n[...]\n\n"
+# The part of the size that the introduction and the info table may fill together.
+# Short facts stand there, but a question about a detail needs its own passage, so
+# half is kept for that. At the default of 2,500 a whole passage fits in that half.
+_LEAD_SHARE = 0.5
+# A page without headings would be one long introduction.
+_INTRO_CHARS = 4_000
+# A question with one of these asks for the lists that are left out otherwise.
+_SOURCE_WORDS = frozenset("source reference citation bibliography footnote".split())
+_SOURCE_PHRASES = re.compile(r"\b(?:further reading|external links?|see also)\b", re.IGNORECASE)
 # Okapi BM25 with its usual constants.
 _K1, _B = 1.5, 0.75
 # Too common to say which passage answers a question.
@@ -52,6 +62,8 @@ class _Passage:
     end: int
     heading: str
     section: int  # Where its section starts. Two sections can share a heading.
+    part: Part = Part.BODY
+    in_table: bool = False  # In the info table, whose rows are never cut.
 
 
 def page_version(markdown: str) -> str:
@@ -123,27 +135,64 @@ def read_part(markdown: str, start: int, max_chars: int) -> tuple[str, dict[str,
     return markdown[start:end], info
 
 
-def _passages(markdown: str, size: int) -> list[_Passage]:
-    """Split at headings, then into runs of whole paragraphs of at most *size*."""
-    headings = _headings(markdown)
-    bounds = [0, *(offset for offset, _, _ in headings), len(markdown)]
-    titles = ["", *(text for _, _, text in headings)]
+def _passages(page: str, headings: list[tuple[int, int, str]], structure: Structure) -> list[_Passage]:
+    """The page cut at each heading and at the borders of its parts. Some can be long."""
+    sections = {0: "", **{offset: text for offset, _, text in headings}}
+    parts = {start: part for start, _, part in structure.parts}
+    table = {structure.info_rows[0].start: True, structure.info_rows[-1].end: False} if structure.info_rows else {}
+    bounds = sorted({*sections, *parts, *table, len(page)})
     passages = []
-    for title, section_start, section_end in zip(titles, bounds, bounds[1:]):
-        passages += _cut(markdown, _Passage(section_start, section_end, title, section_start), size)
+    section, part, in_table = 0, Part.BODY, False
+    for start, end in zip(bounds, bounds[1:]):
+        section = start if start in sections else section
+        part = parts.get(start, part)
+        in_table = table.get(start, in_table)
+        passages.append(_Passage(start, end, sections[section], section, part, in_table))
     return passages
 
 
-def _cut(markdown: str, passage: _Passage, size: int) -> list[_Passage]:
-    """The passage in pieces of at most *size*, without the blank ones."""
+def _without(passages: list[_Passage], taken: list[_Passage]) -> list[_Passage]:
+    """What is left of the passages. Each taken one lies inside one of them, in page order."""
+    left = []
+    waiting = iter(taken)
+    hole = next(waiting, None)
+    for passage in passages:
+        start = passage.start
+        while hole and hole.start < passage.end:
+            left.append(replace(passage, start=start, end=hole.start))
+            start = hole.end
+            hole = next(waiting, None)
+        left.append(replace(passage, start=start))
+    return [passage for passage in left if passage.start < passage.end]
+
+
+def _cut(page: str, passage: _Passage, size: int) -> list[_Passage]:
+    """The passage in pieces of at most *size*, without the blank ones.
+
+    A row of the info table is never cut, so a piece of that table can be longer.
+    """
     pieces = []
     start = passage.start
     while start < passage.end:
-        end = min(_part_end(markdown, start, size), passage.end)
-        if markdown[start:end].strip():
+        end = min(_part_end(page, start, size), passage.end)
+        if end < passage.end:
+            end = _row_edge(page, start, end, passage)
+        if page[start:end].strip("\0 \t\r\n"):
             pieces.append(replace(passage, start=start, end=end))
         start = end
     return pieces
+
+
+def _row_edge(page: str, start: int, end: int, passage: _Passage) -> int:
+    """The start of the table row that a cut at *end* would split, or *end*."""
+    line = page.rfind("\n", start, end) + 1
+    if line == end or not page[line or start : end].lstrip(" \t").startswith("|"):
+        return end
+    if line > start:
+        return line
+    if passage.in_table:
+        return min(page.find("\n", end) + 1 or len(page), passage.end)
+    return end
 
 
 def _stem(word: str) -> str:
@@ -203,57 +252,144 @@ def _scores(passages: list[_Passage], markdown: str, query: str) -> list[float]:
     ]
 
 
-def _choose(passages: list[_Passage], scores: list[float], max_chars: int) -> list[_Passage]:
-    """The best passages whose text, with a gap mark between pieces, fits *max_chars*."""
-    starts: set[int] = set()
-    ends: set[int] = set()
-    chosen = []
-    room = max_chars + len(_GAP)  # The first piece needs no gap before it.
-    for index in sorted(range(len(passages)), key=lambda index: -scores[index]):
-        if scores[index] <= 0:
-            break
-        passage = passages[index]
-        joins = (passage.start in ends) + (passage.end in starts)
+class _Selection:
+    """Passages whose text, with a gap mark between pieces, fits *max_chars*."""
+
+    def __init__(self, max_chars: int) -> None:
+        self.passages: list[_Passage] = []
+        self.room = max_chars + len(_GAP)  # The first piece needs no gap before it.
+        self._starts: set[int] = set()
+        self._ends: set[int] = set()
+
+    def add(self, passage: _Passage, keep: int = 0) -> bool:
+        """Take the passage when it leaves at least *keep* characters of room."""
+        joins = (passage.start in self._ends) + (passage.end in self._starts)
         cost = passage.end - passage.start + len(_GAP) * (1 - joins)
-        if cost <= room:
-            room -= cost
-            starts.add(passage.start)
-            ends.add(passage.end)
-            chosen.append(passage)
-    return sorted(chosen, key=lambda passage: passage.start)
+        if cost > self.room - keep:
+            return False
+        self.room -= cost
+        self._starts.add(passage.start)
+        self._ends.add(passage.end)
+        self.passages.append(passage)
+        return True
 
 
-def read_relevant(markdown: str, query: str, max_chars: int) -> tuple[str, dict[str, Any]]:
-    """The passages that fit *query* best, in page order, within *max_chars*.
+def _best_first(passages: list[_Passage], scores: list[float]) -> list[_Passage]:
+    """The passages that hold a word of the question."""
+    ranked = sorted(range(len(passages)), key=lambda index: -scores[index])
+    return [passages[index] for index in ranked if scores[index] > 0]
 
-    Words are matched, not meaning. When no word matches, the text is empty and
-    the outline is given, so the caller can pick a part or ask in other words.
-    Each range in ``passages`` is the exact place of its text on the page.
+
+def _first_sentences(page: str, start: int, end: int, size: int) -> int | None:
+    """Where the whole paragraphs or sentences end that fit *size*, or None."""
+    if end - start <= size:
+        return end
+    for kind in (_BREAKS[0], _BREAKS[2]):
+        ends = [match.end() for match in kind.finditer(page, start, start + size)]
+        if ends:
+            return ends[-1]
+    return None
+
+
+def _add_lead(selection: _Selection, page: str, passages: list[_Passage], structure: Structure, wanted: set[str]) -> None:
+    """Take the start of the introduction, and the rows of the info table, up to their share."""
+    keep = int((selection.room - len(_GAP)) * (1 - _LEAD_SHARE))
+    share = selection.room - keep - len(_GAP)
+    owners = {passage.start: passage for passage in passages}
+    if structure.intro:
+        start, end = structure.intro
+        end = min(end, start + _INTRO_CHARS)
+        # The table needs its half of the share only when it has rows that fit.
+        small = sum(row.end - row.start for row in structure.info_rows if row.end - row.start <= share // 2)
+        until = (
+            _first_sentences(page, start, end, share - min(small, share // 2))
+            or _first_sentences(page, start, end, share)
+            or _part_end(page, start, share)
+        )
+        owner = _owner(passages, start)
+        selection.add(replace(owner, start=start, end=until), keep)
+    if structure.info_rows:
+        owner = owners[structure.info_rows[0].start]
+        for row in _rows_that_tell(page, structure.info_rows, wanted):
+            selection.add(replace(owner, start=row.start, end=row.end), keep)
+
+
+def _owner(passages: list[_Passage], place: int) -> _Passage:
+    return next(passage for passage in passages if passage.start <= place < passage.end)
+
+
+def _rows_that_tell(page: str, rows: list[Row], wanted: set[str]) -> list[Row]:
+    """The rows with a word of the question first, then those with a value, from the top."""
+
+    def order(row: Row) -> tuple[int, bool]:
+        return -len(wanted.intersection(_words(page[row.start : row.end]))), row.cells < 2
+
+    return sorted(rows, key=order)
+
+
+def _asks_for_sources(query: str) -> bool:
+    return bool(_SOURCE_PHRASES.search(query) or _SOURCE_WORDS & content_words(query))
+
+
+def _candidates(passages: list[_Passage], scores: list[float], query: str) -> list[_Passage]:
+    """The passages that may answer, best first. Lists of links and of sources only when needed."""
+    ranked = _best_first(passages, scores)
+    body = [passage for passage in ranked if passage.part is Part.BODY]
+    return ranked if _asks_for_sources(query) or not body else body
+
+
+def _select(markdown: str, query: str, max_chars: int, title: str) -> list[_Passage]:
+    """The passages to hand over, in page order. None when no word of the question is found."""
+    page = without_addresses(markdown)
+    headings = _headings(page)
+    subject = _WORD.findall(f"{title} {query}".lower())
+    structure = read_structure(page, headings, {word for word in subject if word not in _STOP_WORDS})
+    parts = _passages(page, headings, structure)
+    selection = _Selection(max_chars)
+    _add_lead(selection, page, parts, structure, content_words(query) - content_words(title))
+    lead = sorted(selection.passages, key=lambda passage: passage.start)
+    rest = _without(parts, lead)
+    pieces = [piece for passage in rest for piece in _cut(page, passage, _PASSAGE_CHARS)]
+    if not lead + pieces:
+        return []
+    scores = _scores(lead + pieces, page, query)
+    found = _candidates(lead + pieces, scores, query)
+    if not found:
+        return []
+    found = [passage for passage in found if passage not in lead]
+    if selection.room < _PASSAGE_CHARS + len(_GAP) and found:
+        # Only the best passages are cut to the room left. Cutting the whole page into
+        # pieces of a few characters would need far more memory than the page.
+        size = max(1, selection.room - len(_GAP))
+        smaller = [piece for passage in found[:_CUT_SMALLER] for piece in _cut(page, passage, size)]
+        found = _best_first(smaller, _scores(smaller, page, query)) if smaller else []
+    for passage in found:
+        selection.add(passage)
+    return sorted(selection.passages, key=lambda passage: passage.start)
+
+
+def read_relevant(markdown: str, query: str, max_chars: int, title: str = "") -> tuple[str, dict[str, Any]]:
+    """The introduction, the info table and the passages that fit *query* best, in page order.
+
+    They fit in *max_chars* together. Words are matched, not meaning. When no word
+    matches, the text is empty and the outline is given, so the caller can pick a
+    part or ask in other words. Each range in ``passages`` is the exact place of its
+    text on the page. *title* is the heading of the text before the first section.
     """
     if max_chars < 1:
         raise HuginnValueError("max_chars must be at least 1")
-    passages = _passages(markdown, _PASSAGE_CHARS)
-    scores = _scores(passages, markdown, query) if passages else []
-    if max_chars < _PASSAGE_CHARS:
-        # Only the best passages are cut to the budget. Cutting the whole page into
-        # pieces of a few characters would need far more memory than the page.
-        ranked = sorted(range(len(passages)), key=lambda index: -scores[index])
-        best = [passages[index] for index in ranked[:_CUT_SMALLER] if scores[index] > 0]
-        passages = [piece for passage in best for piece in _cut(markdown, passage, max_chars)]
-        scores = _scores(passages, markdown, query) if passages else []
     pieces: list[str] = []
     ranges: list[dict[str, Any]] = []
     last = None
-    for passage in _choose(passages, scores, max_chars):
+    for passage in _select(markdown, query, max_chars, title):
         if last and passage.start != last.end:
             pieces.append(_GAP)
         pieces.append(markdown[passage.start : passage.end])
         if last and passage.start == last.end and passage.section == last.section:
             ranges[-1]["end_char"] = passage.end
         else:
-            ranges.append(
-                {"start_char": passage.start, "end_char": passage.end, "heading": passage.heading}
-            )
+            heading = passage.heading or title.strip()[:_HEADING_CHARS]
+            ranges.append({"start_char": passage.start, "end_char": passage.end, "heading": heading})
         last = passage
     info: dict[str, Any] = {"total_chars": len(markdown), "query": query, "passages": ranges}
     if not ranges:

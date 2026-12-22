@@ -59,7 +59,13 @@ def _read_as_asked(req: ScrapeRequest, data: ScrapeData) -> ScrapeData:
             "Read it again from the start."
         )
     if req.query:
-        text, info = read_relevant(page, req.query, req.max_chars or DEFAULT_QUERY_CHARS)
+        title = (data.metadata or {}).get("title")
+        text, info = read_relevant(
+            page,
+            req.query,
+            req.max_chars or DEFAULT_QUERY_CHARS,
+            title if isinstance(title, str) else "",
+        )
     else:
         text, info = read_part(page, req.start_char, req.max_chars or len(page))
     info["page_version"] = version
