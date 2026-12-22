@@ -154,7 +154,7 @@ class JobStore:
         return await cursor.fetchone() is not None
 
     async def fail_interrupted_jobs(self) -> List[dict]:
-        """End the jobs that ran when the service stopped, and return the `id` and `request_json` of each.
+        """End the jobs that ran when the service stopped, and return `id`, `request_json` and `created_at` of each.
 
         Only the service may call this, before it starts a job. Another process,
         such as the command line, opens the same database while those jobs run.
@@ -162,7 +162,7 @@ class JobStore:
         now = datetime.now(timezone.utc).isoformat()
         cursor = await self._db.execute(
             f"UPDATE jobs SET status = 'failed', error = ?, updated_at = ?, {_KEEP_FROM} "
-            f"WHERE {_UNFINISHED} RETURNING id, request_json",
+            f"WHERE {_UNFINISHED} RETURNING id, request_json, created_at",
             (INTERRUPTED, now, now),
         )
         interrupted = [dict(row) for row in await cursor.fetchall()]

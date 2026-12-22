@@ -181,7 +181,7 @@ def private_webhooks(monkeypatch):
 
 @pytest.fixture
 def clock(monkeypatch):
-    """The clock of the scheduler and the job store. It goes on, and a test can set it ahead."""
+    """The clock of the scheduler, the job store and the jobs. It goes on, and a test can set it ahead."""
 
     class Clock(real_time.datetime):
         ahead = real_time.timedelta(0)
@@ -192,6 +192,7 @@ def clock(monkeypatch):
 
     monkeypatch.setattr("huginn.scheduler.datetime", Clock)
     monkeypatch.setattr("huginn.job_store.datetime", Clock)
+    monkeypatch.setattr("huginn.tasks.datetime", Clock)
     return Clock
 
 
@@ -845,6 +846,23 @@ async def test_job_that_a_stop_or_a_crash_cut_off_has_failed(config, site, tmp_p
     for told in (told_at_the_stop, told_at_the_start):
         assert (told["event"], told["job_id"]) == ("job.failed", job.rsplit("/", 1)[-1])
         assert (told["status"], told["error"]) == ("failed", crawl["error"])
+
+
+async def test_start_tells_no_webhook_of_a_job_from_long_ago(config, site, tmp_path, clock, receiver, private_webhooks):
+    site.gate.clear()
+    async with running(config) as client:
+        old = await start(client, "/v1/crawl", url=HOME, webhook_url=receiver.hook)
+        clock.ahead = real_time.timedelta(hours=25)
+        new = await start(client, "/v1/crawl", url=HOME, webhook_url=receiver.hook)
+        shutil.copy(config.db_path, tmp_path / "at-the-crash.db")
+    while not receiver.got.empty():
+        receiver.got.get_nowait()  # Told at the stop.
+
+    config.db_path = str(tmp_path / "at-the-crash.db")
+    async with running(config) as client:
+        assert [(await client.get(job)).json()["status"] for job in (old, new)] == ["failed", "failed"]
+    assert receiver.got.get_nowait()["job_id"] == new.rsplit("/", 1)[-1]
+    assert receiver.got.empty()
 
 
 async def test_schedule_outlives_a_restart(config, site, clock, receiver, private_webhooks, quick_scheduler):

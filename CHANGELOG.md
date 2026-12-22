@@ -54,7 +54,7 @@
 
 ### Fixed
 - **Schedules fire.** None ever did, and `GET /v1/schedule` failed as soon as one existed. A schedule made with `enabled: false` is stored, `sweep` works as a `job_type`, and a long job no longer holds up the other schedules. Pause and resume a schedule from an older version once, to give it a next run. Resume answers 400 when the schedule can never run.
-- **Webhooks arrive** when a crawl, an extraction or a batch job ends. The first two never sent one, and a batch with one ended as `failed`. They also arrive for a job that a stop or a crash of the service cut off: at the stop, or at the next start.
+- **Webhooks arrive** when a crawl, an extraction or a batch job ends. The first two never sent one, and a batch with one ended as `failed`. They also arrive for a job that did not end by itself. A stop of the service waits up to 5 seconds for them, and one that its receiver does not take in that time is not sent again. For a job that a crash cut off they are sent at the next start, when the job is less than 24 hours old.
 - **A crawl keeps to its `limit`.** It could read twice as many pages. `max_depth: 0` reads only the start page.
 - A cancelled crawl, and a stream whose client left, stop reading at once.
 - A crawl goes on when its start address redirects, for example to `www`. It stopped after one page.
