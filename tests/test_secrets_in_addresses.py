@@ -541,6 +541,7 @@ async def test_schedule_shows_no_secret_of_its_own_webhook_and_sends_none(client
     await get_state().job_store.update_schedule(made.json()["id"], next_run=datetime(2020, 1, 1, tzinfo=timezone.utc))
     await schedules.tick()
     await soon(schedules._webhooks.end())
+    await ended(client, f"/v1/crawl/{(await client.get(path)).json()['last_job_id']}")
     assert sent.await_args.args[0] == HOOK_WITH_SECRET
     for told in (made.text, (await client.get(path)).text, (await client.get("/v1/schedule")).text, str(sent.await_args.args[1])):
         assert f"{HOME}items/***" in told and "long-secret" not in told and "HEADER-VALUE" not in told
@@ -552,13 +553,16 @@ async def test_watch_shows_no_secret_of_its_webhook_or_in_its_selectors(client, 
     page, selector = f"{HOME}items/long-secret?key=other-secret", 'a[href*="other-secret"]'
     get_state().watcher.store = watcher.get_watch_store()
     body = {"url": page, "webhook_url": HOOK_WITH_SECRET, "selectors": [selector]}
-    answers = [await client.post("/v1/watch", json=body)]
+    site.answers[page] = {"status_code": 500}
+    answers = [await client.post("/v1/watch", json=body)]  # Nothing knows this page yet.
+    del site.answers[page]
+    answers += [await client.post("/v1/watch", json=body)]
     [entry] = (await client.get("/v1/watches")).json()["watches"]
     at = f"/v1/watch/{quote(entry['url'], safe='')}"
     answers += [await client.get(at)]
     site.answers[page] = {"status_code": 500}
     answers += [await client.post(f"{at}/check"), await client.get(at), await client.get("/v1/watches"), await client.post("/v1/watch", json=body)]
-    assert [answer.json()["success"] for answer in answers] == [True, True, False, True, True, False]
+    assert [answer.json()["success"] for answer in answers] == [False, True, True, False, True, True, False]
     for answer in answers:
         assert f"{HOME}items/***?key=***" in answer.text
         assert "long-secret" not in answer.text and "other-secret" not in answer.text

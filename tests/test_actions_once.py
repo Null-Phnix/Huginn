@@ -128,6 +128,7 @@ async def ask(shop, browser, monkeypatch, tmp_path):
             return (await client.post(path, json=body, timeout=60)).json()
 
         yield ask
+    await get_state().job_store.close()  # Or its thread keeps the test run from ending.
     reset_state()
 
 
