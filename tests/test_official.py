@@ -276,21 +276,21 @@ class TestSearch:
             {"key": "Night", "title": "Night", "excerpt": "dark", "description": None},
             {"key": "Dog", "title": "Dog", "excerpt": "Dogs bark at night, and cats do not", "description": None},
         ]}
-        hits = await official.search("Why do cats purr at night?")
+        hits = (await official.search("Why do cats purr at night?")).hits
         assert [hit.title for hit in hits] == ["Cat", "Purr", "Night"]
 
     async def test_every_source_failing_is_an_error_and_finding_nothing_is_not(self, api):
         with pytest.raises(official.OfficialSourceError, match="Every official source failed"):
             await official.search("cats purr")
         api.update(NOTHING_FOUND)
-        assert await official.search("cats purr") == []
+        assert (await official.search("cats purr")).hits == []
 
     async def test_first_fitting_excerpt_of_a_question_counts(self, api):
         api.update(NOTHING_FOUND)
         api["search/excerpts"] = {"items": [
             {"question_id": 1, "title": "Noise", "body": body} for body in ("x", "bash cats purr", "cats purr in bash")
         ]}
-        assert [hit.snippet for hit in await official.search("bash cats purr")] == ["bash cats purr"] * 2
+        assert [hit.snippet for hit in (await official.search("bash cats purr")).hits] == ["bash cats purr"] * 2
 
     @pytest.mark.parametrize("empty", [{}, "", None, False])
     @pytest.mark.parametrize("source", list(NOTHING_FOUND))
@@ -316,7 +316,7 @@ class TestSearch:
         api.update(NOTHING_FOUND)
         api["wikipedia"] = {"pages": [{"key": "Cat", "title": ["Cat"], "excerpt": "cats purr"}]}
         api["search/excerpts"] = {"items": [{"question_id": 1, "title": "bash purr", "body": ""}]}
-        assert len(await official.search("bash purr")) == 2
+        assert len((await official.search("bash purr")).hits) == 2
 
     @pytest.mark.parametrize(
         ("key", "path"), [("Why?_(band)", "Why%3F_(band)"), ("100%_cat", "100%25_cat"), ("AC/DC", "AC/DC")]
@@ -324,13 +324,13 @@ class TestSearch:
     async def test_title_marks_stay_in_the_address(self, api, key, path):
         api.update(NOTHING_FOUND)
         api["wikipedia"] = {"pages": [{"key": key, "title": "cats purr", "excerpt": "", "description": None}]}
-        assert [hit.url for hit in await official.search("cats purr")] == [f"https://en.wikipedia.org/wiki/{path}"]
+        assert [hit.url for hit in (await official.search("cats purr")).hits] == [f"https://en.wikipedia.org/wiki/{path}"]
 
     async def test_failed_sources_do_not_lose_the_others(self, api):
         api["search/excerpts"] = {"items": [
             {"question_id": 1, "title": "bash purr", "body": "x"}, {"question_id": 1, "title": "bash purr", "body": "y"},
         ]}
-        hits = await official.search("bash purr")
+        hits = (await official.search("bash purr")).hits
         assert sorted(hit.url for hit in hits) == ["https://stackoverflow.com/q/1", "https://unix.stackexchange.com/q/1"]
 
     async def test_small_words_are_not_sent(self, api):
@@ -517,3 +517,78 @@ async def test_api_that_cannot_be_reached_is_a_failed_source(monkeypatch):
     monkeypatch.setattr(official.httpx, "AsyncClient", lambda **options: real(**{**options, "transport": transport}))
     with pytest.raises(official.OfficialSourceError, match="could not be reached: ConnectError"):
         await official._get("https://api.example/")
+
+
+def refused(status, **headers):
+    return httpx.Response(status, headers=headers, request=httpx.Request("GET", "https://api.example"))
+
+
+class Refusing:
+    """Wikipedia, which refuses with these answers before it gives a page."""
+
+    def __init__(self, monkeypatch, *refusals):
+        self.refusals, self.asked_at, self.now = list(refusals), [], 1000.0
+        monkeypatch.setattr(official, "_get", self._get)
+        monkeypatch.setattr(official, "_quiet_until", {})
+        monkeypatch.setattr(official.asyncio, "sleep", self._sleep)
+        monkeypatch.setattr(official.time, "monotonic", lambda: self.now)
+
+    async def _sleep(self, seconds):
+        self.now += seconds
+
+    async def _get(self, url, params=None):
+        self.asked_at.append(self.now)
+        if self.refusals:
+            raise official._RefusedError(self.refusals.pop(0))
+        page = {"key": "Cat", "title": "Cats purr", "excerpt": "", "description": None}
+        return httpx.Response(200, json={"pages": [page]}, request=httpx.Request("GET", url))
+
+
+class TestFailures:
+    @pytest.mark.parametrize(
+        ("refusal", "wait"), [(refused(500), 1), (refused(503), 1), (refused(429), 1), (refused(429, **{"Retry-After": "3"}), 3)]
+    )
+    async def test_refusal_that_can_pass_is_tried_once_more(self, monkeypatch, refusal, wait):
+        api = Refusing(monkeypatch, refusal)
+        assert len((await official.search("cats purr")).hits) == 1
+        assert [at - 1000 for at in api.asked_at] == [0, wait]
+
+    @pytest.mark.parametrize(("refusals", "asked"), [([refused(500)] * 3, 2), ([refused(404)], 1)])
+    async def test_it_is_not_tried_for_ever(self, monkeypatch, refusals, asked):
+        api = Refusing(monkeypatch, *refusals)
+        with pytest.raises(official.OfficialSourceError):
+            await official.search("cats purr")
+        assert len(api.asked_at) == asked
+
+    @pytest.mark.parametrize(
+        ("refusals", "asked", "pause"),
+        [([refused(429, **{"Retry-After": "90"})], 1, 90), ([refused(429)] * 2, 2, 60)],
+    )
+    async def test_host_gets_the_pause_it_wants(self, monkeypatch, refusals, asked, pause):
+        api = Refusing(monkeypatch, *refusals)
+        for reason in ("HTTP 429", f"pause of {pause} more seconds"):
+            with pytest.raises(official.OfficialSourceError, match=reason):
+                await official.search("cats purr")
+        assert len(api.asked_at) == asked
+        api.now += pause
+        assert len((await official.search("cats purr")).hits) == 1
+
+    async def test_failed_source_is_named_and_not_called_empty(self, api):
+        api["esearch"] = NOTHING_FOUND["esearch"]
+        api["wikipedia"] = official._RefusedError(refused(500))
+        with pytest.raises(official.OfficialSourceError, match=r"these failed \(Wikipedia: The API answered HTTP 500"):
+            await official.search("do vaccines purr")
+
+    async def test_failed_source_is_named_beside_the_hits_of_others(self, api):
+        api["esearch"] = official._RefusedError(refused(500))
+        api["wikipedia"] = {"pages": [{"key": "V", "title": "Vaccines", "excerpt": "", "description": None}]}
+        found = await official.search("do vaccines purr")
+        assert len(found.hits) == 1
+        assert [failed[:30] for failed in found.failed] == ["PubMed: The API answered HTTP "]
+
+    async def test_pubmed_keeps_its_spacing_when_it_is_tried_again(self, monkeypatch):
+        api = Refusing(monkeypatch, refused(500))
+        monkeypatch.setattr(official, "_ncbi_next_start", 0.0)
+        monkeypatch.setattr(official, "_RETRY_PAUSE", 0.0)
+        await official._get_ncbi("https://eutils.example/")
+        assert api.asked_at[1] - api.asked_at[0] >= official._NCBI_PAUSE

@@ -186,7 +186,6 @@ _MAY_QUOTE = {
     "config.py": "the start of the server, with the name of a file or a setting",
     "proxy.py": "the same",
     "pdf_reader.py": "only its own UnreadablePdfError",
-    "routers/evidence.py": "only OfficialSourceError and NothingToSearchError, which Huginn writes",
     "routers/browser_sessions.py": "only errors of session_downloads.py, which Huginn writes",
 }
 
@@ -203,7 +202,6 @@ def test_no_other_place_passes_the_text_of_an_error_on():
         if "tests" not in path.relative_to(root).parts and (found := set(_quoted_errors(ast.parse(path.read_text(encoding="utf-8")))) - _DECIDES)
     }
     assert {name: where for name, where in quoting.items() if name not in _MAY_QUOTE} == {}
-    assert set(quoting["routers/evidence.py"]) == {"evidence"}
     # run_command quotes one error: checked_began's, about a list of begun downloads.
     assert set(quoting["routers/browser_sessions.py"]) == {
         "read_piece",

@@ -3468,6 +3468,13 @@ components:
           title: Search Cached
           description: The same search was just made, so its results were used again.
           default: false
+        warnings:
+          items:
+            type: string
+          type: array
+          title: Warnings
+          description: What is missing although the call succeeded, such as an official
+            source that failed.
         error:
           anyOf:
           - type: string

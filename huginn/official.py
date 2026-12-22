@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import re
 import time
 from collections.abc import Awaitable, Callable
@@ -28,7 +29,7 @@ from bs4 import BeautifulSoup
 
 from .page_content import make_links_absolute
 from .question import Kind, is_about, kind_of, names_in, search_words
-from .web_address import has_default_port
+from .web_address import has_default_port, own_words
 
 logger = logging.getLogger(__name__)
 
@@ -41,15 +42,17 @@ _WIKIPEDIA_API = "https://en.wikipedia.org/w/rest.php/v1/search/page"
 _LIST_OF_MEANINGS = "Topics referred to by the same term"  # Such a page holds links and no facts.
 _PATH_MARKS = "/:,;@!$&()*+='"  # These may stand in a path as they are.
 _MAX_ANSWERS = 5
+# One more try after a refusal that can pass. A host that asks for a longer wait
+# than this gets it, and the caller is told at once.
+_RETRY_PAUSE, _LONGEST_RETRY_PAUSE = 1.0, 5.0
+_TOO_MANY_PAUSE = 60.0  # After a second 429 that names no time.
+_quiet_until: dict[str, float] = {}
 _NCBI_PAUSE = 0.35
 _ncbi_next_start = 0.0
 # How long to leave Stack Exchange alone after it refuses a request. It says the
 # time itself when it only wants a pause.
 _STACK_REFUSED_PAUSE = 600.0
 _stack_quiet_until = 0.0
-# An address without a key may ask Stack Exchange 300 times a day, so a search
-# asks only the sites that hold most answers.
-_STACK_SEARCH_SITES = {"stackoverflow": "stackoverflow.com", "unix": "unix.stackexchange.com"}
 _STACK_SITES = {
     "stackoverflow.com": "stackoverflow",
     "serverfault.com": "serverfault",
@@ -70,6 +73,7 @@ class _RefusedError(OfficialSourceError):
         # The status alone: the address of a redirect can hold a token.
         super().__init__(f"The API answered HTTP {response.status_code}, not with a whole answer")
         self.response = response
+        self.can_pass = response.status_code == 429 or response.status_code >= 500
 
 
 class NothingToSearchError(OfficialSourceError):
@@ -107,6 +111,35 @@ async def _get(url: str, params: Optional[dict[str, Any]] = None) -> httpx.Respo
     if response.status_code != 200:
         raise _RefusedError(response)
     return response
+
+
+async def _get_with_retry(get: Callable[[], Awaitable[httpx.Response]], host: str) -> httpx.Response:
+    """What *get* gives, tried once more after a 429 or a 5xx. Keeps the pause a host asks for."""
+    left = _quiet_until.get(host, 0.0) - time.monotonic()
+    if left > 0:
+        raise OfficialSourceError(f"The API asked for a pause of {math.ceil(left)} more seconds")
+    try:
+        return await get()
+    except _RefusedError as refused:
+        if not refused.can_pass:
+            raise
+        wait = _seconds(refused.response.headers.get("Retry-After", ""))
+        if wait > _LONGEST_RETRY_PAUSE:
+            _leave_alone(host, wait)
+            raise
+    await asyncio.sleep(max(wait, _RETRY_PAUSE))
+    try:
+        return await get()
+    except _RefusedError as refused:
+        wait = _seconds(refused.response.headers.get("Retry-After", ""))
+        if refused.response.status_code == 429 and wait <= 0:
+            wait = _TOO_MANY_PAUSE
+        _leave_alone(host, wait)
+        raise
+
+
+def _leave_alone(host: str, seconds: float) -> None:
+    _quiet_until[host] = max(_quiet_until.get(host, 0.0), time.monotonic() + seconds)
 
 
 _REQUIRED: Any = object()
@@ -203,13 +236,19 @@ async def _get_stack(path: str, params: dict[str, Any]) -> list[dict[str, Any]]:
     """
     if time.monotonic() < _stack_quiet_until:
         raise OfficialSourceError("Stack Exchange asked for a pause")
-    try:
-        answer = (await _get(f"{_STACK_API}/{path}", params)).json()
-    except _RefusedError as exc:
-        if _refused_for_too_many(exc.response):
-            asked = _seconds(exc.response.headers.get("Retry-After", ""))
-            _leave_stack_alone(max(_STACK_REFUSED_PAUSE, asked))
-        raise
+
+
+    async def get() -> httpx.Response:
+        try:
+            return await _get(f"{_STACK_API}/{path}", params)
+        except _RefusedError as exc:
+            if _refused_for_too_many(exc.response):
+                asked = _seconds(exc.response.headers.get("Retry-After", ""))
+                _leave_stack_alone(max(_STACK_REFUSED_PAUSE, asked))
+                exc.can_pass = False  # It blocks an address that goes on asking.
+            raise
+
+    answer = (await _get_with_retry(get, "stackexchange")).json()
     _leave_stack_alone(_field(answer, "backoff", int, 0))
     if answer.get("quota_remaining") == 0:
         _leave_stack_alone(_STACK_REFUSED_PAUSE)
@@ -289,12 +328,17 @@ def _pmc_id(url: str) -> Optional[str]:
 
 async def _get_ncbi(url: str, params: Optional[dict[str, Any]] = None) -> httpx.Response:
     """Spaced out, because NCBI allows three requests a second without a key."""
-    global _ncbi_next_start
-    # Looked at again after each sleep, because several callers can wake together.
-    while (wait := _ncbi_next_start - time.monotonic()) > 0:
-        await asyncio.sleep(wait)
-    _ncbi_next_start = time.monotonic() + _NCBI_PAUSE
-    return await _get(url, params)
+
+
+    async def get() -> httpx.Response:
+        global _ncbi_next_start
+        # Looked at again after each sleep, because several callers can wake together.
+        while (wait := _ncbi_next_start - time.monotonic()) > 0:
+            await asyncio.sleep(wait)
+        _ncbi_next_start = time.monotonic() + _NCBI_PAUSE
+        return await _get(url, params)
+
+    return await _get_with_retry(get, "ncbi")
 
 
 async def _read_pubmed(pubmed_id: str) -> OfficialPage:
@@ -383,7 +427,7 @@ async def _search_pubmed(query: str, limit: int) -> list[Hit]:
 
 
 async def _search_wikipedia(query: str, limit: int) -> list[Hit]:
-    found = await _get(_WIKIPEDIA_API, {"q": query, "limit": limit})
+    found = await _get_with_retry(lambda: _get(_WIKIPEDIA_API, {"q": query, "limit": limit}), "wikipedia")
     hits = [
         Hit(
             # A title may hold a question mark or a percent sign.
@@ -434,7 +478,28 @@ def reader_for(url: str) -> Optional[Callable[[], Awaitable[OfficialPage]]]:
     return None
 
 
-_Search = Callable[[str, int], Awaitable[list[Hit]]]
+@dataclass(frozen=True)
+class Found:
+    """What the official sources have, and which of them could not say."""
+
+    hits: list[Hit]
+    failed: tuple[str, ...] = ()  # The name of each source that failed, with the reason.
+
+
+@dataclass(frozen=True)
+class _Source:
+    name: str
+    search: Callable[[str, int], Awaitable[list[Hit]]]
+
+
+_WIKIPEDIA = _Source("Wikipedia", _search_wikipedia)
+_PUBMED = _Source("PubMed", _search_pubmed)
+# An address without a key may ask Stack Exchange 300 times a day, so a search
+# asks only the sites that hold most answers.
+_STACK_SOURCES = [
+    _Source("Stack Overflow", partial(_search_stack, "stackoverflow", "stackoverflow.com")),
+    _Source("Unix & Linux Stack Exchange", partial(_search_stack, "unix", "unix.stackexchange.com")),
+]
 
 # Questions that a study answers better than an encyclopedia.
 _ASKS_FOR_A_STUDY = re.compile(r"\W*(do|does|can|could|is|are|will|should)\b|.*\b(effects?|risks?|trials?|versus|vs)\b", re.I)
@@ -444,7 +509,7 @@ _ABOUT_A_UNIX_SYSTEM = re.compile(
 )
 
 
-def _sources_for(question: str) -> list[_Search]:
+def _sources_for(question: str) -> list[_Source]:
     """The sources whose field the question is in, the best one first.
 
     Each source answers anything with something: Stack Overflow has a post that
@@ -452,54 +517,54 @@ def _sources_for(question: str) -> list[_Search]:
     """
     kind = kind_of(question)
     if kind is Kind.PROGRAMMING:
-        sites = [partial(_search_stack, site, host) for site, host in _STACK_SEARCH_SITES.items()]
-        if _ABOUT_A_UNIX_SYSTEM.search(question):
-            sites.reverse()
-        return [*sites, _search_wikipedia]
+        sites = _STACK_SOURCES[::-1] if _ABOUT_A_UNIX_SYSTEM.search(question) else _STACK_SOURCES
+        return [*sites, _WIKIPEDIA]
     if kind is Kind.MEDICAL:
-        both = [_search_wikipedia, _search_pubmed]
+        both = [_WIKIPEDIA, _PUBMED]
         return both[::-1] if _ASKS_FOR_A_STUDY.match(question) else both
-    return [_search_wikipedia]
+    return [_WIKIPEDIA]
 
 
-async def _fitting(search_source: _Search, words: list[str], limit: int) -> list[Hit]:
+async def _fitting(source: _Source, words: list[str], limit: int) -> list[Hit]:
     """What one source has about these words, in its own order."""
-    hits = await search_source(" ".join(words), limit)
+    hits = await source.search(" ".join(words), limit)
     return [hit for hit in hits if is_about(words, hit.title, hit.snippet, hit.description)]
 
 
-async def _ask(search_source: _Search, question: str, limit: int) -> list[Hit]:
+async def _ask(source: _Source, question: str, limit: int) -> list[Hit]:
     words, names = search_words(question), names_in(question)
-    hits = await _fitting(search_source, words, limit)
+    hits = await _fitting(source, words, limit)
     # "Go" and "Python" name too much to say which page a programmer needs.
-    another_try = search_source is _search_wikipedia and kind_of(question) is not Kind.PROGRAMMING
+    another_try = source is _WIKIPEDIA and kind_of(question) is not Kind.PROGRAMMING
     if hits or not another_try or names in ([], words):
         return hits
     # Wikipedia wants a page to hold every word. The names say which page it is.
-    return await _fitting(search_source, names, limit)
+    return await _fitting(source, names, limit)
 
 
-async def search(query: str, limit: int = 5) -> list[Hit]:
+async def search(query: str, limit: int = 5) -> Found:
     """Search the official sources that know the field of the question.
 
     The results of each source stay in its own order, and the sources take turns,
-    the best one first. Results that do not fit the question are left out. A
-    source that fails is left out, and when all of them fail this raises
-    OfficialSourceError. A question of small words raises NothingToSearchError.
+    the best one first. Results that do not fit the question are left out.
+
+    No hits means that every source answered and has nothing. When a source
+    failed and the others have nothing, this raises OfficialSourceError with its
+    name. A question of small words raises NothingToSearchError.
     """
     if not search_words(query):
         raise NothingToSearchError("The question has no word to search the official sources for")
     sources = _sources_for(query)
     answers = await asyncio.gather(*(_ask(source, query, limit) for source in sources), return_exceptions=True)
-    if all(isinstance(answer, BaseException) for answer in answers):
-        reasons = ", ".join(type(answer).__name__ for answer in answers)
-        raise OfficialSourceError(f"Every official source failed ({reasons})")
-    given = []
-    for answer in answers:
-        if isinstance(answer, BaseException):
-            logger.warning("An official source failed: %s", type(answer).__name__)
-        else:
-            given.append(answer)
+    given = [answer for answer in answers if not isinstance(answer, BaseException)]
+    failed = tuple(
+        f"{source.name}: {own_words(answer)}" for source, answer in zip(sources, answers) if isinstance(answer, BaseException)
+    )
+    if failed:
+        logger.warning("Official sources failed: %s", "; ".join(failed))
+    if failed and not any(given):
+        who = "The other official sources have nothing that fits, and these failed" if given else "Every official source failed"
+        raise OfficialSourceError(f"{who} ({'; '.join(failed)})")
     turns = [hit for turn in zip_longest(*given) for hit in turn if hit]
     # A question and its answers are separate results with one address.
-    return list({hit.url: hit for hit in reversed(turns)}.values())[::-1][:limit]
+    return Found(list({hit.url: hit for hit in reversed(turns)}.values())[::-1][:limit], failed)

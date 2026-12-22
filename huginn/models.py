@@ -851,6 +851,9 @@ class EvidenceResponse(BaseModel):
         None, description="Where was searched last. Empty when the caller named the pages."
     )
     search_cached: bool = Field(False, description="The same search was just made, so its results were used again.")
+    warnings: List[str] = Field(
+        default_factory=list, description="What is missing although the call succeeded, such as an official source that failed."
+    )
     error: Optional[str] = None
     error_code: Optional[str] = None
     retry_after_seconds: Optional[int] = Field(None, description="When to try again, if that is known.")

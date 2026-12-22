@@ -128,5 +128,7 @@ def api(monkeypatch):
     monkeypatch.setattr(official, "_get", get)
     monkeypatch.setattr(official, "_NCBI_PAUSE", 0)
     monkeypatch.setattr(official, "_stack_quiet_until", 0.0)
+    monkeypatch.setattr(official, "_quiet_until", {})
+    monkeypatch.setattr(official, "_RETRY_PAUSE", 0)
     answers["asked"] = asked
     return answers

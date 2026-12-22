@@ -50,7 +50,7 @@ async def test_right_page_is_among_the_first_two(api, question):
     api.update(NOTHING_FOUND)
     found = REPLIES[" ".join(search_words(question))]
     api["wikipedia"] = {"pages": [{**page, "key": page["title"].replace(" ", "_")} for page in found]}
-    first_two = [hit.title for hit in (await official.search(question))[:2]]
+    first_two = [hit.title for hit in (await official.search(question)).hits[:2]]
     assert set(first_two) & set(RIGHT_PAGES[question])
 
 
@@ -170,7 +170,7 @@ class TestSources:
         api["wikipedia"] = {"pages": [
             {"key": f"Aspirin_{n}", "title": f"Aspirin and cancer {n}", "excerpt": "", "description": None} for n in "12"
         ]}
-        hits = await official.search("Does aspirin prevent cancer?")
+        hits = (await official.search("Does aspirin prevent cancer?")).hits
         assert [hit.url.split("/")[2][:2] for hit in hits] == ["pu", "en", "pu", "en"]
 
     async def test_names_alone_are_tried_when_no_page_holds_every_word(self, api):
@@ -187,4 +187,4 @@ class TestSources:
         api["wikipedia"] = {"pages": [
             {"key": "Gold_(x)", "title": "Gold", "excerpt": "", "description": "Topics referred to by the same term"}
         ]}
-        assert await official.search("gold") == []
+        assert (await official.search("gold")).hits == []
