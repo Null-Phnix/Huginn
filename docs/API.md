@@ -65,9 +65,8 @@ those clients add. A Firecrawl option that Huginn does not have is refused too.
 
 Schedules are stored with the whole request, because each run needs it: the
 values in its addresses, its cookies, its headers and its webhook. The database
-is the only place that keeps them. Huginn lets only its owner read it, but it
-cannot do that for a file of another user or one behind a link. The log then says
-`Other users of this machine may read <path>`, and you have to close it yourself.
+is the only place that keeps them, and only its owner can read it. On a drive
+without permissions the log says `Other users of this machine may read <path>`.
 An answer shows `***` for the secrets.
 
 Watches are not stored: after a restart of the server they are gone,
