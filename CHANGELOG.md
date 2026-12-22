@@ -12,6 +12,13 @@
 - New error codes: `file_download`, `page_changed`, `downloads_disabled`, `download_incomplete`, `ambiguous_download`, `no_fitting_results`, `no_evidence`.
 
 ### Changed
+- **Passages for a question** (`/v1/evidence`, and `query` of `/v1/scrape`):
+  - The introduction and the info table of a page go in first, up to 40% of the size. The best passages get the rest. A page where no word of the question is found still gives no text.
+  - Lists of sources, "see also" lists and menus are left out, unless the question asks for sources or nothing else on the page fits. They are found by their shape, so this works in other languages too.
+  - Link addresses and link titles no longer count when passages are compared.
+  - Passages are at most 500 characters, down from 900, and room that is left gets a piece of the next one.
+  - Text before the first section has the page title as its heading, where it was empty.
+  - Rows of the info table are never cut.
 - Search results have to share words with the question. An engine whose results do not is marked down and the next one is asked. When none fit, the best ones come back with `low_relevance: true`.
 - A bot check is the error `captcha_detected`, whatever its HTTP status, and the message names the service. Huginn does not try to pass it.
 - A page with no text is the error `empty_content`. It was a success with nothing in it.

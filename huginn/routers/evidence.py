@@ -35,7 +35,7 @@ def create_evidence_router(config: HuginnConfig, verify_api_key) -> APIRouter:
     @router.post("/v1/evidence", response_model=EvidenceResponse, tags=["Research"])
     @limiter.limit("30/minute")
     async def evidence(request: Request, req: EvidenceRequest, auth=Depends(verify_api_key)):
-        """Search, read the best pages, and return only the passages that fit.
+        """Search, read the best pages, and return what stands first and the passages that fit.
 
         With *urls*, each of those pages is read and nothing is searched or
         replaced, so ``max_sources`` applies to a search only.

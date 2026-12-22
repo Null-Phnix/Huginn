@@ -569,8 +569,8 @@ paths:
       tags:
       - Research
       summary: Evidence
-      description: 'Search, read the best pages, and return only the passages that
-        fit.
+      description: 'Search, read the best pages, and return what stands first and
+        the passages that fit.
 
 
         With *urls*, each of those pages is read and nothing is searched or
@@ -4464,8 +4464,9 @@ components:
             minLength: 1
           - type: 'null'
           title: Query
-          description: Return only the passages whose words fit this question. Uses
-            max_chars, or 8000. Not with start_char.
+          description: Return the introduction, the info table and the passages whose
+            words fit this question. Uses max_chars, or 8000. When no word fits, the
+            text is empty. Not with start_char.
       type: object
       required:
       - url

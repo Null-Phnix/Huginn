@@ -912,7 +912,7 @@
           "Research"
         ],
         "summary": "Evidence",
-        "description": "Search, read the best pages, and return only the passages that fit.\n\nWith *urls*, each of those pages is read and nothing is searched or\nreplaced, so ``max_sources`` applies to a search only.\nNo model is used, so the text is always quoted from the page.",
+        "description": "Search, read the best pages, and return what stands first and the passages that fit.\n\nWith *urls*, each of those pages is read and nothing is searched or\nreplaced, so ``max_sources`` applies to a search only.\nNo model is used, so the text is always quoted from the page.",
         "operationId": "evidence_v1_evidence_post",
         "parameters": [
           {
@@ -7063,7 +7063,7 @@
               }
             ],
             "title": "Query",
-            "description": "Return only the passages whose words fit this question. Uses max_chars, or 8000. Not with start_char."
+            "description": "Return the introduction, the info table and the passages whose words fit this question. Uses max_chars, or 8000. When no word fits, the text is empty. Not with start_char."
           }
         },
         "type": "object",

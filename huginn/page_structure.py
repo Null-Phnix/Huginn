@@ -56,7 +56,8 @@ _REFERENCE_HEADINGS = frozenset(
 _PROSE_SIZE = 30  # A shorter paragraph is a caption, a date or a button.
 _LONG_PROSE_SIZE = 160  # Navigation boxes hold short notes, and an article does not end in one.
 _MOSTLY_LINKS = 0.8
-_LINK_LIST_ITEMS = 4
+_LIST_ITEMS = 2  # One link is a pointer in the text.
+_CONTENTS_ITEMS = 4  # Fewer can share the names of headings by chance.
 # Text that starts after more sections than this is no introduction.
 _OPENING_SECTIONS = 6
 _INFO_ROWS = 3
@@ -221,7 +222,7 @@ def _is_citation_list(block: _Block) -> bool:
 
 def _is_link_list(block: _Block) -> bool:
     return (
-        block.kind == "list" and len(block.items) >= _LINK_LIST_ITEMS and block.link_share >= _MOSTLY_LINKS
+        block.kind == "list" and len(block.items) >= _LIST_ITEMS and block.link_share >= _MOSTLY_LINKS
     )
 
 
@@ -284,17 +285,18 @@ def _mark_links(blocks: list[_Block], names: Collection[str]) -> None:
 
 
 def _lists_headings(block: _Block, names: Collection[str]) -> bool:
-    if block.kind != "list" or len(block.items) < _LINK_LIST_ITEMS:
+    if block.kind != "list" or len(block.items) < _CONTENTS_ITEMS:
         return False
     return 2 * sum(_plain_name(item) in names for item in block.items) > len(block.items)
 
 
 def _mark_lone_headings(sections: list[_Section]) -> None:
-    """A heading goes with what is below it when all of that is left out."""
+    """A heading and its "edit" link go with what is below them when all of that is left out."""
     for section in sections:
         content = section.content
         if content and all(block.part is not Part.BODY for block in content):
-            section.blocks[0].part = content[0].part
+            for block in section.blocks:
+                block.part = content[0].part
 
 
 def _parts(blocks: list[_Block], length: int) -> list[tuple[int, int, Part]]:
@@ -333,14 +335,15 @@ def _info_rows(block: _Block) -> list[Row]:
 
 def _opening(sections: list[_Section]) -> list[_Section]:
     """The sections that can hold the introduction: up to the first heading with a sentence below it."""
-    first = sections[:_OPENING_SECTIONS]
+    first = [section for section in sections if any(block.part is Part.BODY for block in section.blocks)]
+    first = first[:_OPENING_SECTIONS]
     for index, section in enumerate(first):
         if section.level and any(block.is_sentence for block in section.blocks):
             return first[: index + 1]
     return first
 
 
-def _intro(opening: list[_Section], subject: set[str], table_start: int) -> tuple[int, int] | None:
+def _intro(opening: list[_Section], subject: set[str], info_rows: list[Row]) -> tuple[int, int] | None:
     """From the first paragraph about the page's subject to the end of its section."""
     prose = [
         (section, index)
@@ -350,10 +353,11 @@ def _intro(opening: list[_Section], subject: set[str], table_start: int) -> tupl
     ]
     if not prose:
         return None
-    # Short lines above an info table are notices when there is text below it.
-    below = [(section, index) for section, index in prose if section.blocks[index].start > table_start]
-    if below and not any(section.blocks[index].is_long_prose for section, index in prose[: -len(below)]):
-        prose = below
+    if info_rows:
+        # Short lines above an info table are notices when there is text below it.
+        above = [place for place in prose if place[0].blocks[place[1]].start < info_rows[0].start]
+        if not any(section.blocks[index].is_long_prose for section, index in above):
+            prose = prose[len(above) :] or prose
     # A short notice may stand above the text that says what the page is about.
     for section, first in prose:
         block = section.blocks[first]
@@ -388,5 +392,5 @@ def read_structure(page: str, headings: list[tuple[int, int, str]], subject: set
         if block.kind == "table" and block.part is Part.BODY
     )
     info_rows = next(filter(None, tables), [])
-    intro = _intro(opening, subject, info_rows[0].start if info_rows else 0)
+    intro = _intro(opening, subject, info_rows)
     return Structure(_parts(blocks, len(page)), intro, info_rows)

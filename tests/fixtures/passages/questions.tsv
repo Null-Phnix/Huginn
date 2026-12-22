@@ -1,0 +1,49 @@
+page	title	question	answer	before_2500	before_8000	after_2500	after_8000
+mount_everest	Mount Everest - Wikipedia	How tall is Mount Everest?	8,84[89]	no	no	yes	yes
+mount_everest	Mount Everest - Wikipedia	Who first reached the summit of Mount Everest in 1953?	Tenzing Norgay|Hillary	yes	yes	yes	yes
+mount_everest	Mount Everest - Wikipedia	How many people died in the 2014 avalanche on Everest?	(16|sixteen) 	yes	yes	yes	yes
+fall_of_the_berlin_wall	Fall of the Berlin Wall - Wikipedia	On what date did the Berlin Wall fall?	9 November 1989|9 November\]?\(?\)? 1989	yes	yes	yes	yes
+fall_of_the_berlin_wall	Fall of the Berlin Wall - Wikipedia	Who held the press conference about the new travel rules?	Schabowski	yes	yes	yes	yes
+titanic	Titanic - Wikipedia	Who built the Titanic?	Harland and Wolff	yes	yes	yes	yes
+titanic	Titanic - Wikipedia	How many funnels did the Titanic have?	four funnels|[Ff]our.{0,30}funnel	yes	yes	yes	yes
+lake_baikal	Lake Baikal - Wikipedia	How deep is Lake Baikal?	1,6\d\d	no	yes	no	yes
+lake_baikal	Lake Baikal - Wikipedia	Which seal lives in Lake Baikal?	[Nn]erpa|Baikal seal	yes	yes	yes	yes
+lake_baikal	Lake Baikal - Wikipedia	When did the pulp and paper mill at Baykalsk close?	2013|2008	yes	yes	yes	yes
+penicillin	Penicillin - Wikipedia	Who discovered penicillin?	Fleming	yes	yes	yes	yes
+penicillin	Penicillin - Wikipedia	In what year was the structure of penicillin confirmed by X-ray crystallography?	1945	yes	yes	yes	yes
+rust	Rust (programming language) - Wikipedia	Who created the Rust programming language?	Graydon Hoare	no	no	yes	yes
+rust	Rust (programming language) - Wikipedia	What is the package manager of Rust called?	Cargo	yes	yes	yes	yes
+rust	Rust (programming language) - Wikipedia	Which file extensions does Rust use?	\.rs	yes	yes	yes	yes
+list_of_largest_cities	List of largest cities - Wikipedia	What is the population of Tokyo?	37,\d\d\d,\d\d\d|37 ?[.,]	yes	yes	yes	yes
+list_of_largest_cities	List of largest cities - Wikipedia	How is a metropolitan area defined?	commut|economic	no	yes	yes	yes
+de_zugspitze	Zugspitze – Wikipedia	Wie hoch ist die Zugspitze?	2962	no	yes	yes	yes
+de_zugspitze	Zugspitze – Wikipedia	Wer bestieg die Zugspitze als Erster?	Naus	yes	yes	yes	yes
+mdn_fetch	Window: fetch() method - Web APIs | MDN	What does fetch() return?	Promise	yes	yes	yes	yes
+mdn_fetch	Window: fetch() method - Web APIs | MDN	When does the fetch promise reject?	network error|reject	yes	yes	yes	yes
+archwiki_ssd	Solid state drive - ArchWiki	How do I enable periodic TRIM?	fstrim\.timer	yes	yes	yes	yes
+archwiki_ssd	Solid state drive - ArchWiki	How do I check that an SSD supports TRIM?	lsblk --discard	yes	yes	yes	yes
+wikinews	Brazil wins Confederations Cup - Wikinews, the free news source	Who won the Confederations Cup final and what was the score?	4:1	yes	yes	yes	yes
+wikinews	Brazil wins Confederations Cup - Wikinews, the free news source	Who scored for Argentina?	Aimar	yes	yes	yes	yes
+govuk_minwage	National Minimum Wage and National Living Wage rates - GOV.UK	What is the minimum wage for an apprentice?	£\d	yes	yes	yes	yes
+irs_p1635	Publication 1635 (Rev. 2-2014)	How long does it take to get an EIN by fax?	four \(4\)|4 business|four business	yes	yes	yes	yes
+irs_p1635	Publication 1635 (Rev. 2-2014)	What is an EIN?	nine-digit|9-digit|Employer Identification Number	yes	yes	yes	yes
+plos	Sharing Detailed Research Data Is Associated with Increased Citation Rate | PLOS One	How much more were trials with public data cited?	69%|70%	yes	yes	yes	yes
+plos	Sharing Detailed Research Data Is Associated with Increased Citation Rate | PLOS One	How many clinical trials were studied?	85	yes	yes	yes	yes
+postgres	PostgreSQL: Documentation: 19: 19.3. Connections and Authentication	What is the default port of the server?	5432	yes	yes	yes	yes
+postgres	PostgreSQL: Documentation: 19: 19.3. Connections and Authentication	What is the default value of max_connections?	100	yes	yes	no	yes
+usgs	How Much Water is There on Earth? | U.S. Geological Survey	How much of Earth's water is in the oceans?	96\.5|97	yes	yes	no	yes
+usgs	How Much Water is There on Earth? | U.S. Geological Survey	How many cubic miles of water are there on Earth?	332	yes	yes	yes	yes
+krakatoa	1883 eruption of Krakatoa - Wikipedia	When did Krakatoa erupt?	August 1883|27 August	no	yes	yes	yes
+krakatoa	1883 eruption of Krakatoa - Wikipedia	How many people died in the eruption of Krakatoa?	36,\d\d\d	no	no	no	yes
+krakatoa	1883 eruption of Krakatoa - Wikipedia	How far away was the explosion heard?	3,000 (miles|mi|kilomet)|4,800|Rodrigues	yes	yes	yes	yes
+krakatoa	1883 eruption of Krakatoa - Wikipedia	How high were the tsunami waves?	(30|41|46|37) (m|metres)	yes	yes	yes	yes
+golden_gate_bridge	Golden Gate Bridge - Wikipedia	How long is the Golden Gate Bridge?	8,981|1\.7.mi|2,7\d\d	no	no	no	yes
+golden_gate_bridge	Golden Gate Bridge - Wikipedia	What is the color of the Golden Gate Bridge called?	[Ii]nternational [Oo]range	yes	yes	yes	yes
+golden_gate_bridge	Golden Gate Bridge - Wikipedia	Who was the chief engineer of the Golden Gate Bridge?	Strauss	yes	yes	yes	yes
+golden_gate_bridge	Golden Gate Bridge - Wikipedia	In what year did the Golden Gate Bridge open?	1937	no	yes	yes	yes
+pep8	PEP 8 – Style Guide for Python Code | peps.python.org	What is the maximum line length?	79	yes	yes	yes	yes
+pep8	PEP 8 – Style Guide for Python Code | peps.python.org	How should constants be named?	capital letters	yes	yes	yes	yes
+pep8	PEP 8 – Style Guide for Python Code | peps.python.org	Should I use tabs or spaces?	Spaces are the preferred	yes	yes	yes	yes
+nasa_mars	Mars: Facts - NASA Science	How long is a day on Mars?	24\.6|24 hours	yes	yes	yes	yes
+nasa_mars	Mars: Facts - NASA Science	How many moons does Mars have?	Phobos	yes	yes	yes	yes
+nasa_mars	Mars: Facts - NASA Science	How far is Mars from the Sun?	142 million|228 million|1\.5	yes	yes	yes	yes

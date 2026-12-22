@@ -282,7 +282,8 @@ class ScrapeRequest(BaseModel):
     query: Optional[Question] = Field(
         None,
         description=(
-            "Return only the passages whose words fit this question. Uses max_chars, or 8000. "
+            "Return the introduction, the info table and the passages whose words fit this question. "
+            "Uses max_chars, or 8000. When no word fits, the text is empty. "
             "Not with start_char."
         ),
     )
