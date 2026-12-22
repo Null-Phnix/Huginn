@@ -15,6 +15,7 @@
 ### Fixed
 - **A full browser is no fault of a site or an engine.** When every StarSearch session is taken, a page read or a search waits and tries again within its own time, also with `max_retries: 0`. It pauses no engine, opens no circuit and slows down no site. If the browser stays full the answer is `browser_busy` with `retry_after_seconds`.
 - Evidence requests together open no more pages at once than StarSearch has free sessions for. The limit was 4 for each request. When a page got no session in time and none gave evidence, the answer is `browser_busy` and not `no_evidence`.
+- **The official sources give pages that fit the question.** "How tall is Mount Everest?" gave Stack Overflow posts before the Wikipedia page. Now the kind of question decides who is asked: Wikipedia for all, Stack Exchange only for programming, PubMed only for medicine and life science. Each source keeps its own order and they take turns. Words that only ask ("on what date did") are not sent, and "sank" and "sinking" count as one word.
 
 ## [1.2.0] - 2026-05-06
 

@@ -4,9 +4,10 @@ import os
 import tempfile
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 
-from huginn import browser_places, search_queue
+from huginn import browser_places, official, search_queue
 from huginn.config import SearchConfig
 from huginn.state import limiter
 
@@ -101,3 +102,31 @@ def own_search_queue(monkeypatch):
 def own_page_places(monkeypatch):
     """A lock of its own, because each test runs in another event loop."""
     monkeypatch.setattr(browser_places, "PAGE_PLACES", browser_places.PagePlaces())
+
+
+def reply(body):
+    request = httpx.Request("GET", "https://api.example")
+    if isinstance(body, str):
+        return httpx.Response(200, text=body, request=request)
+    return httpx.Response(200, json=body, request=request)
+
+
+@pytest.fixture
+def api(monkeypatch):
+    """Answers by the part of the address that is listed first; records each request."""
+    answers, asked = {}, []
+
+    async def get(url, params=None):
+        asked.append((url, params or {}))
+        for part, answer in answers.items():
+            if part in url:
+                if isinstance(answer, Exception):
+                    raise answer
+                return reply(answer)
+        raise official.OfficialSourceError("no answer set")
+
+    monkeypatch.setattr(official, "_get", get)
+    monkeypatch.setattr(official, "_NCBI_PAUSE", 0)
+    monkeypatch.setattr(official, "_stack_quiet_until", 0.0)
+    answers["asked"] = asked
+    return answers

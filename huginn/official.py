@@ -16,7 +16,9 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
+from functools import partial
 from html import unescape
+from itertools import zip_longest
 from typing import Any, Optional
 from urllib.parse import quote, urlsplit
 
@@ -25,7 +27,7 @@ import markdownify
 from bs4 import BeautifulSoup
 
 from .page_content import make_links_absolute
-from .reading import content_words, fair_share
+from .question import Kind, is_about, kind_of, names_in, search_words
 from .web_address import has_default_port
 
 logger = logging.getLogger(__name__)
@@ -36,6 +38,7 @@ _STACK_API = "https://api.stackexchange.com/2.3"
 _NCBI_API = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
 _PMC_API = "https://www.ncbi.nlm.nih.gov/research/bionlp/RESTful/pmcoa.cgi/BioC_json"
 _WIKIPEDIA_API = "https://en.wikipedia.org/w/rest.php/v1/search/page"
+_LIST_OF_MEANINGS = "Topics referred to by the same term"  # Such a page holds links and no facts.
 _PATH_MARKS = "/:,;@!$&()*+='"  # These may stand in a path as they are.
 _MAX_ANSWERS = 5
 _NCBI_PAUSE = 0.35
@@ -92,6 +95,7 @@ class Hit:
     url: str
     title: str
     snippet: str
+    description: str = ""  # What the page is about, in the source's own words.
 
 
 async def _get(url: str, params: Optional[dict[str, Any]] = None) -> httpx.Response:
@@ -131,13 +135,6 @@ def _id(record: Any, name: str) -> int:
     if value < 1:
         raise OfficialSourceError(f"The API gave no usable {name}")
     return value
-
-
-def _search_words(query: str) -> str:
-    """The question without its small words, which these search engines would require."""
-    query = re.sub(r"['’]s\b", "", query)
-    small = {word for word in re.findall(r"\w+", query) if not content_words(word)}
-    return " ".join(word for word in re.findall(r"[\w.+#-]+", query) if word not in small)
 
 
 # Tags that can stand inside a word. Every other tag ends one.
@@ -260,7 +257,7 @@ def _post_markdown(post: dict[str, Any], url: str) -> str:
 async def _search_stack(site: str, host: str, query: str, limit: int) -> list[Hit]:
     found = await _get_stack(
         "search/excerpts",
-        {"site": site, "q": _search_words(query), "sort": "relevance", "order": "desc", "pagesize": limit},
+        {"site": site, "q": query, "sort": "relevance", "order": "desc", "pagesize": limit},
     )
     return [
         Hit(
@@ -349,7 +346,7 @@ async def _read_pmc(pmc_id: str) -> OfficialPage:
 async def _search_pubmed(query: str, limit: int) -> list[Hit]:
     found = await _get_ncbi(
         f"{_NCBI_API}/esearch.fcgi",
-        {"db": "pubmed", "term": _search_words(query), "retmax": limit, "sort": "relevance", "retmode": "json", "tool": "huginn"},
+        {"db": "pubmed", "term": query, "retmax": limit, "sort": "relevance", "retmode": "json", "tool": "huginn"},
     )
     answer = _field(found.json(), "esearchresult", dict)
     if "ERROR" in answer:
@@ -386,16 +383,18 @@ async def _search_pubmed(query: str, limit: int) -> list[Hit]:
 
 
 async def _search_wikipedia(query: str, limit: int) -> list[Hit]:
-    found = await _get(_WIKIPEDIA_API, {"q": _search_words(query), "limit": limit})
-    return [
+    found = await _get(_WIKIPEDIA_API, {"q": query, "limit": limit})
+    hits = [
         Hit(
             # A title may hold a question mark or a percent sign.
             f"https://en.wikipedia.org/wiki/{quote(_page_key(page), safe=_PATH_MARKS)}",
             _field(page, "title", str),
-            f"{_plain(_field(page, 'excerpt', str, ''))} {_field(page, 'description', str, '')}".strip(),
+            _plain(_field(page, "excerpt", str, "")),
+            _field(page, "description", str, ""),
         )
         for page in _field(found.json(), "pages", list)
     ]
+    return [hit for hit in hits if hit.description != _LIST_OF_MEANINGS]
 
 
 def _page_key(page: Any) -> str:
@@ -435,37 +434,72 @@ def reader_for(url: str) -> Optional[Callable[[], Awaitable[OfficialPage]]]:
     return None
 
 
-async def search(query: str, limit: int = 5) -> list[Hit]:
-    """Search the official sources side by side, best fit first.
+_Search = Callable[[str, int], Awaitable[list[Hit]]]
 
-    A source that fails is left out, and when all of them fail this raises
-    OfficialSourceError. A question of small words raises NothingToSearchError.
-    Only results that hold a fair part of the question's words are returned,
-    because each source knows one field and answers any question with something.
+# Questions that a study answers better than an encyclopedia.
+_ASKS_FOR_A_STUDY = re.compile(r"\W*(do|does|can|could|is|are|will|should)\b|.*\b(effects?|risks?|trials?|versus|vs)\b", re.I)
+_ABOUT_A_UNIX_SYSTEM = re.compile(
+    r"\b(linux|unix|bash|zsh|awk|sed|grep|systemd|systemctl|journalctl|cron|sudo|ssh|mount|apt|kernel|tmux|iptables|debian)\b",
+    re.I,
+)
+
+
+def _sources_for(question: str) -> list[_Search]:
+    """The sources whose field the question is in, the best one first.
+
+    Each source answers anything with something: Stack Overflow has a post that
+    holds "tall" and "mount".
     """
-    words = content_words(query)
-    if not words:
+    kind = kind_of(question)
+    if kind is Kind.PROGRAMMING:
+        sites = [partial(_search_stack, site, host) for site, host in _STACK_SEARCH_SITES.items()]
+        if _ABOUT_A_UNIX_SYSTEM.search(question):
+            sites.reverse()
+        return [*sites, _search_wikipedia]
+    if kind is Kind.MEDICAL:
+        both = [_search_wikipedia, _search_pubmed]
+        return both[::-1] if _ASKS_FOR_A_STUDY.match(question) else both
+    return [_search_wikipedia]
+
+
+async def _fitting(search_source: _Search, words: list[str], limit: int) -> list[Hit]:
+    """What one source has about these words, in its own order."""
+    hits = await search_source(" ".join(words), limit)
+    return [hit for hit in hits if is_about(words, hit.title, hit.snippet, hit.description)]
+
+
+async def _ask(search_source: _Search, question: str, limit: int) -> list[Hit]:
+    words, names = search_words(question), names_in(question)
+    hits = await _fitting(search_source, words, limit)
+    # "Go" and "Python" name too much to say which page a programmer needs.
+    another_try = search_source is _search_wikipedia and kind_of(question) is not Kind.PROGRAMMING
+    if hits or not another_try or names in ([], words):
+        return hits
+    # Wikipedia wants a page to hold every word. The names say which page it is.
+    return await _fitting(search_source, names, limit)
+
+
+async def search(query: str, limit: int = 5) -> list[Hit]:
+    """Search the official sources that know the field of the question.
+
+    The results of each source stay in its own order, and the sources take turns,
+    the best one first. Results that do not fit the question are left out. A
+    source that fails is left out, and when all of them fail this raises
+    OfficialSourceError. A question of small words raises NothingToSearchError.
+    """
+    if not search_words(query):
         raise NothingToSearchError("The question has no word to search the official sources for")
-    answers = await asyncio.gather(
-        _search_wikipedia(query, limit),
-        _search_pubmed(query, limit),
-        *(_search_stack(site, host, query, limit) for site, host in _STACK_SEARCH_SITES.items()),
-        return_exceptions=True,
-    )
+    sources = _sources_for(query)
+    answers = await asyncio.gather(*(_ask(source, query, limit) for source in sources), return_exceptions=True)
     if all(isinstance(answer, BaseException) for answer in answers):
         reasons = ", ".join(type(answer).__name__ for answer in answers)
         raise OfficialSourceError(f"Every official source failed ({reasons})")
-    hits = []
+    given = []
     for answer in answers:
         if isinstance(answer, BaseException):
             logger.warning("An official source failed: %s", type(answer).__name__)
         else:
-            hits.extend(answer)
-    needed = fair_share(words)
-    shared = {hit: len(words & content_words(f"{hit.title} {hit.snippet}")) for hit in hits}
-    fitting = sorted((hit for hit in hits if shared[hit] >= needed), key=lambda hit: -shared[hit])
-    # A question and its answers are separate results with one address. The best is kept.
-    best: dict[str, Hit] = {}
-    for hit in fitting:
-        best.setdefault(hit.url, hit)
-    return list(best.values())[:limit]
+            given.append(answer)
+    turns = [hit for turn in zip_longest(*given) for hit in turn if hit]
+    # A question and its answers are separate results with one address.
+    return list({hit.url: hit for hit in reversed(turns)}.values())[::-1][:limit]

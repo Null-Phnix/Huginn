@@ -16,34 +16,6 @@ from huginn.scraper import Scraper, UnsupportedStarSearchOptionError
 QUESTION = "https://stackoverflow.com/questions/42/how-to-purr"
 
 
-def reply(body):
-    request = httpx.Request("GET", "https://api.example")
-    if isinstance(body, str):
-        return httpx.Response(200, text=body, request=request)
-    return httpx.Response(200, json=body, request=request)
-
-
-@pytest.fixture
-def api(monkeypatch):
-    """Answers by the part of the address that is listed first; records each request."""
-    answers, asked = {}, []
-
-    async def get(url, params=None):
-        asked.append((url, params or {}))
-        for part, answer in answers.items():
-            if part in url:
-                if isinstance(answer, Exception):
-                    raise answer
-                return reply(answer)
-        raise official.OfficialSourceError("no answer set")
-
-    monkeypatch.setattr(official, "_get", get)
-    monkeypatch.setattr(official, "_NCBI_PAUSE", 0)
-    monkeypatch.setattr(official, "_stack_quiet_until", 0.0)
-    answers["asked"] = asked
-    return answers
-
-
 def stack(answer_count=1, given=1):
     answer = {"question_id": 42, "score": 7, "is_accepted": True, "body": '<p>Call <a href="/a/1">purr</a>.</p>'}
     return {
@@ -57,6 +29,8 @@ NOTHING_FOUND = {
     "esearch": {"esearchresult": {"idlist": [], "count": "0"}},
     "search/excerpts": {"items": []},
 }
+# A question that brings each source in, and no other one that answers.
+ASKED_OF = {"wikipedia": "cats purr", "esearch": "do vaccines purr", "search/excerpts": "bash purr"}
 
 
 class TestAddresses:
@@ -295,14 +269,15 @@ class TestLibraryOfMedicine:
 
 
 class TestSearch:
-    async def test_results_that_fit_come_first_and_others_are_left_out(self, api):
+    async def test_order_of_the_source_stays_and_what_does_not_fit_is_left_out(self, api):
         api["wikipedia"] = {"pages": [
             {"key": "Cat", "title": "Cat", "excerpt": "cats <b>purr</b>", "description": None},
             {"key": "Purr", "title": "Purr", "excerpt": "why cats purr at night", "description": "sound"},
             {"key": "Night", "title": "Night", "excerpt": "dark", "description": None},
+            {"key": "Dog", "title": "Dog", "excerpt": "Dogs bark at night, and cats do not", "description": None},
         ]}
         hits = await official.search("Why do cats purr at night?")
-        assert [hit.title for hit in hits] == ["Purr", "Cat"]
+        assert [hit.title for hit in hits] == ["Cat", "Purr", "Night"]
 
     async def test_every_source_failing_is_an_error_and_finding_nothing_is_not(self, api):
         with pytest.raises(official.OfficialSourceError, match="Every official source failed"):
@@ -310,12 +285,12 @@ class TestSearch:
         api.update(NOTHING_FOUND)
         assert await official.search("cats purr") == []
 
-    async def test_best_excerpt_of_a_question_counts(self, api):
+    async def test_first_fitting_excerpt_of_a_question_counts(self, api):
         api.update(NOTHING_FOUND)
         api["search/excerpts"] = {"items": [
-            {"question_id": 1, "title": "Noise", "body": body} for body in ("cats purr", "cats purr loudly", "cats purr", "x")
+            {"question_id": 1, "title": "Noise", "body": body} for body in ("x", "bash cats purr", "cats purr in bash")
         ]}
-        assert [hit.snippet for hit in await official.search("cats purr loudly")] == ["cats purr loudly"] * 2
+        assert [hit.snippet for hit in await official.search("bash cats purr")] == ["bash cats purr"] * 2
 
     @pytest.mark.parametrize("empty", [{}, "", None, False])
     @pytest.mark.parametrize("source", list(NOTHING_FOUND))
@@ -326,13 +301,13 @@ class TestSearch:
             "search/excerpts": {"items": empty},
         }[source]
         with pytest.raises(official.OfficialSourceError, match="Every official source failed"):
-            await official.search("cats purr")
+            await official.search(ASKED_OF[source])
 
     @pytest.mark.parametrize("number", [None, False, True, 0, "7"])
     async def test_question_without_a_number_is_no_result(self, api, number):
-        api["search/excerpts"] = {"items": [{"question_id": number, "title": "cats purr", "body": ""}]}
+        api["search/excerpts"] = {"items": [{"question_id": number, "title": "bash purr", "body": ""}]}
         with pytest.raises(official.OfficialSourceError):
-            await official.search("cats purr")
+            await official.search("bash purr")
 
     def test_blocks_end_a_word_and_bold_does_not(self):
         assert official._plain("<p>needle</p><p>nex<b>t</b></p>one<br/>two &amp; three") == "needle next one two & three"
@@ -340,8 +315,8 @@ class TestSearch:
     async def test_malformed_result_of_one_source_does_not_lose_the_others(self, api):
         api.update(NOTHING_FOUND)
         api["wikipedia"] = {"pages": [{"key": "Cat", "title": ["Cat"], "excerpt": "cats purr"}]}
-        api["search/excerpts"] = {"items": [{"question_id": 1, "title": "cats purr", "body": ""}]}
-        assert len(await official.search("cats purr")) == 2
+        api["search/excerpts"] = {"items": [{"question_id": 1, "title": "bash purr", "body": ""}]}
+        assert len(await official.search("bash purr")) == 2
 
     @pytest.mark.parametrize(
         ("key", "path"), [("Why?_(band)", "Why%3F_(band)"), ("100%_cat", "100%25_cat"), ("AC/DC", "AC/DC")]
@@ -353,16 +328,15 @@ class TestSearch:
 
     async def test_failed_sources_do_not_lose_the_others(self, api):
         api["search/excerpts"] = {"items": [
-            {"question_id": 1, "title": "cats purr", "body": "x"}, {"question_id": 1, "title": "cats purr", "body": "y"},
+            {"question_id": 1, "title": "bash purr", "body": "x"}, {"question_id": 1, "title": "bash purr", "body": "y"},
         ]}
-        hits = await official.search("cats purr")
+        hits = await official.search("bash purr")
         assert sorted(hit.url for hit in hits) == ["https://stackoverflow.com/q/1", "https://unix.stackexchange.com/q/1"]
 
     async def test_small_words_are_not_sent(self, api):
         api.update(NOTHING_FOUND)
         await official.search("How do I limit a service's memory with MemoryMax?")
         assert {params.get("q") or params.get("term") for _, params in api["asked"]} == {"limit service memory MemoryMax"}
-
 
     async def test_question_of_small_words_is_not_sent(self, api):
         with pytest.raises(official.NothingToSearchError):
@@ -492,8 +466,8 @@ async def test_malformed_wikipedia_page_is_a_failure_and_no_empty_list(api, wron
 @pytest.mark.parametrize("count", ["3", None, 0, "many"])
 async def test_pubmed_that_counts_records_and_gives_none_is_a_failure(api, count):
     api["esearch"] = {"esearchresult": {"idlist": [], "count": count}}
-    with pytest.raises(official.OfficialSourceError, match="Every official source failed"):
-        await official.search("cats purr")
+    with pytest.raises(official.OfficialSourceError):
+        await official._search_pubmed("cats purr", 5)
 
 
 @pytest.mark.parametrize(
