@@ -3630,9 +3630,6 @@ components:
         last_success_time:
           type: number
           title: Last Success Time
-        failure_rate_5m:
-          type: number
-          title: Failure Rate 5M
         retry_after_seconds:
           type: number
           title: Retry After Seconds
@@ -3645,7 +3642,6 @@ components:
       - total_successes
       - last_failure_time
       - last_success_time
-      - failure_rate_5m
       - retry_after_seconds
       title: DomainCircuit
       description: The circuit of one host. Its two `_time` fields are seconds on

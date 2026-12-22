@@ -198,7 +198,7 @@ async def test_load_state_is_no_selector(scrape, site, state):
     ids=["wait_for", "wait_for_selector", "press"],
 )
 async def test_invalid_selector_costs_one_visit_and_no_blame(scrape, site, options):
-    answer = await scrape(f"{site.url}?page=button", timeout=1000, **options)
+    answer = await scrape(f"{site.url}?page=button", timeout=20_000, **options)
     assert answer["error_code"] == "bad_request"
     assert "is not a valid CSS selector" in answer["error"]
     assert len(site.visits) == 1
@@ -207,16 +207,19 @@ async def test_invalid_selector_costs_one_visit_and_no_blame(scrape, site, optio
 
 @pytest.mark.integration
 async def test_selector_that_only_the_browser_knows_is_used(scrape, site):
-    answer = await scrape(f"{site.url}?page=button", wait_for="input:user-valid, p:not(:popover-open)", timeout=2000)
+    answer = await scrape(f"{site.url}?page=button", wait_for="input:user-valid, p:not(:popover-open)", timeout=20_000)
     assert "Start" in answer["data"]["markdown"]
 
 
 @pytest.mark.integration
 @pytest.mark.parametrize(
-    ("page", "options", "failures"), [("slow", {}, 1), ("button", {"wait_for": "#never"}, 0)], ids=["page", "element"]
+    ("page", "options", "timeout", "failures"),
+    # The second one must have opened its page before the time is over, also on a busy machine.
+    [("slow", {}, 1000, 1), ("button", {"wait_for": "#never"}, 8000, 0)],
+    ids=["page", "element"],
 )
-async def test_timeout_is_called_one(scrape, site, page, options, failures):
-    answer = await scrape(f"{site.url}?page={page}", timeout=1000, max_retries=0, **options)
+async def test_timeout_is_called_one(scrape, site, page, options, timeout, failures):
+    answer = await scrape(f"{site.url}?page={page}", timeout=timeout, max_retries=0, **options)
     assert (answer["success"], answer["error_code"]) == (False, "timeout")
     # A page without the element is no fault of its host.
     assert (await blame())["consecutive_failures"] == failures

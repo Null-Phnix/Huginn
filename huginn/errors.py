@@ -34,6 +34,11 @@ def text_of(exc: BaseException) -> str:
         return ""
 
 
+def is_own_fault(exc: BaseException) -> bool:
+    """Whether an error is most likely a mistake in Huginn's code, so that the log needs its traceback."""
+    return isinstance(exc, (TypeError, AttributeError, NameError, LookupError))
+
+
 class HuginnValueError(ValueError):
     """Something given to Huginn cannot be used. The words do not repeat what was given."""
 

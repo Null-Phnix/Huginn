@@ -35,6 +35,7 @@ from .errors import (
     HuginnRuntimeError,
     HuginnValueError,
     certificate_refusal,
+    is_own_fault,
     text_of,
 )
 from .models import OutputFormat, ScrapeData
@@ -681,6 +682,8 @@ class Scraper:
         except InvalidSelectorError as bad:
             return _bad_request(url, bad)
         except Exception as exc:
+            if is_own_fault(exc):
+                logger.error("Reading %s ended in a fault of Huginn itself", shown(url), exc_info=True)
             if _host_not_asked(exc):
                 raise  # So it is not slowed down either.
             if other := _led_to(url, exc):
@@ -845,7 +848,10 @@ class Scraper:
             if text_of(e) == "StarSearch TCP is not configured":
                 logger.warning("StarSearch is not configured (set HUGINN_STARSEARCH_TCP); using Playwright")
             else:
-                logger.warning(f"StarSearch scrape failed for {shown(url)}: {own_words(e)}, falling back to Playwright")
+                logger.warning(
+                    f"StarSearch scrape failed for {shown(url)}: {own_words(e)}, falling back to Playwright",
+                    exc_info=is_own_fault(e),
+                )
             return None
 
     async def _ask_starsearch(self, request: _Request) -> Optional[ScrapeData]:
