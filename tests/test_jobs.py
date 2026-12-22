@@ -15,6 +15,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from pathlib import Path
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -22,7 +23,7 @@ import uvicorn
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-from huginn import api, scheduler, webhook
+from huginn import api, batch, scheduler, webhook
 from huginn import cli as commands
 from huginn.api import create_app
 from huginn.circuit_breaker import get_circuit_breaker
@@ -302,6 +303,16 @@ async def test_link_that_redirects_within_the_site_is_kept(client, site, landed)
     assert (crawl["completed"], crawl["partial"]) == (2, False)
 
 
+async def test_link_that_leads_to_a_page_that_was_read_gives_it_once(client, site):
+    site.links[HOME] = [f"{HOME}go", f"{HOME}again"]
+    site.texts[f"{HOME}again"] = "The same page, with the time of day in it"
+    for link in site.links[HOME]:
+        site.answers[link] = {"url": f"{HOME}x", "redirected": True}
+    crawl = await ended(client, await start(client, "/v1/crawl", url=HOME))
+    assert [page["metadata"]["url"] for page in crawl["data"]] == [HOME, f"{HOME}x"]
+    assert (crawl["partial"], crawl["warnings"]) == (False, [])
+
+
 @pytest.mark.parametrize(("first", "second"), [
     (HOME, "https://www.site.example/a"), ("https://www.site.example/", f"{HOME}a"),
 ])
@@ -430,6 +441,16 @@ def scrape_batch(request, client):
         return answer, {item["url"]: item for item in answer["data"]}
 
     return run
+
+
+async def test_page_that_fails_before_it_is_read_does_not_lose_the_batch(scrape_batch, site, monkeypatch):
+    async def cache(url, *_, **options):
+        if url.endswith("broken"):
+            raise OSError("disk full")
+
+    monkeypatch.setattr(batch, "get_cached_scrape_result", cache)
+    _, pages = await scrape_batch([HOME, f"{HOME}broken"])
+    assert (pages[HOME]["success"], pages[f"{HOME}broken"]["success"]) == (True, False)
 
 
 async def test_batch_says_for_each_page_how_it_went(scrape_batch, site, monkeypatch):
@@ -564,6 +585,25 @@ async def test_browser_that_does_not_close_does_not_hold_up_a_stop(config, monke
     assert "The browser did not close" in caplog.text
 
 
+async def test_stop_goes_on_after_a_step_that_fails(config, monkeypatch, caplog):
+    async with running(config):
+        state = get_state()
+        for part in (state.watcher, state.scheduler, state.browser):
+            monkeypatch.setattr(part, "stop_all" if part is state.watcher else "stop", Mock(side_effect=OSError("broken")))
+    assert caplog.text.count("A step of the stop failed") == 3
+    assert (state.job_store._db, state.replay_log._db) == (None, None)
+    async with running(config):  # The data folder is free again.
+        pass
+
+
+async def test_failed_start_says_why_also_when_the_stop_fails(config, monkeypatch):
+    monkeypatch.setattr(api, "register_scheduler_handlers", Mock(side_effect=ValueError("the reason")))
+    monkeypatch.setattr(api, "stop_jobs", Mock(side_effect=OSError("broken")))
+    with pytest.raises(ValueError, match="the reason"):
+        async with running(config):
+            pass
+
+
 @pytest.mark.parametrize("form", ["sse", "jsonl"])
 async def test_stream_without_a_readable_page_says_that_it_failed(client, site, form):
     site.answers[HOME] = {"status_code": 404, "error": "HTTP 404"}
@@ -614,6 +654,22 @@ async def test_deleted_job_stops_reading(client, site):
     await asyncio.wait([task])
     assert site.idle.is_set() and task.exception() is None
     assert (await client.get(job)).status_code == 404
+
+
+async def test_deleted_job_is_stopped_before_it_leaves_the_store(client, site, monkeypatch):
+    site.gate.clear()
+    job = await start(client, "/v1/crawl", url=HOME)
+    await soon(site.started.wait())
+    task, store = task_of(job), get_state().job_store
+    delete, stopped = store.delete_job, []
+
+    async def note(job_id):
+        stopped.append(bool((await asyncio.wait([task], timeout=2))[0]))
+        return await delete(job_id)
+
+    monkeypatch.setattr(store, "delete_job", note)
+    await client.delete(job.replace("crawl", "jobs"))
+    assert stopped == [True]
 
 
 # ─── Webhooks ────────────────────────────────────────────────────────────────
@@ -783,6 +839,14 @@ async def test_broken_schedule_leaves_the_others_their_turn(client, clock):
     await get_state().job_store.create_schedule("broken", "broken", "sweep", {}, clock.now(real_time.timezone.utc))
     clock.ahead = real_time.timedelta(days=1)
     assert await get_state().scheduler.tick() == [daily["id"]]
+
+
+async def test_schedules_fire_when_old_jobs_cannot_be_deleted(client, site, clock, monkeypatch, caplog):
+    daily = await add_schedule(client)
+    clock.ahead = real_time.timedelta(days=1)
+    monkeypatch.setattr(get_state().job_store, "cleanup_expired", AsyncMock(side_effect=OSError("disk full")))
+    assert await get_state().scheduler.tick() == [daily["id"]]
+    assert "Old jobs were not deleted" in caplog.text
 
 
 async def test_resume_of_a_schedule_that_can_never_run_is_refused(client):

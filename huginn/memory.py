@@ -80,7 +80,7 @@ class ResearchMemory:
             )
         for citation in report.citations:
             if citation.quote:
-                items[_id(report_id, "citation", citation.url)] = (
+                items[_id(report_id, "citation", citation.url, citation.quote)] = (
                     citation.quote[:2000],
                     {
                         **common,

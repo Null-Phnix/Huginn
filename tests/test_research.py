@@ -11,7 +11,8 @@ from httpx import ASGITransport, AsyncClient
 from huginn import memory, search_queue, searcher, starsearch_scrape
 from huginn.api import create_app
 from huginn.config import HuginnConfig, SearchConfig
-from huginn.researcher import ResearchReport
+from huginn.extractor import Extractor
+from huginn.researcher import Citation, ResearchReport
 from huginn.search_queue import SearchQueue
 from huginn.state import get_state, reset_state
 from tests.real_server import real_server
@@ -184,14 +185,29 @@ async def test_given_pages_beyond_max_sources_are_counted_in_a_warning(client, s
     assert "2 of the given pages were not read, because max_sources is 1" in done["warnings"]
 
 
-@pytest.mark.parametrize("contradictions", [True, 1, "none", {"1": 2}])
-async def test_contradictions_that_are_no_list_do_not_lose_the_report(client, model, contradictions):  # noqa: F811
+@pytest.mark.parametrize("contradictions", [True, 1, "none", {"1": 2}, [[1.0, 2.0]], [[True, 2]], [["1", "2"]]])
+async def test_contradictions_of_another_shape_do_not_lose_the_report(client, model, contradictions):  # noqa: F811
     usual = model.answer
     model.answer = lambda prompt: (
         {**answer, "contradictions": contradictions} if "contradictions" in (answer := usual(prompt)) else answer
     )
     done = await _research(client, urls=[VET, PURR])
     assert done["success"] and done["summary"] == "Cats purr when content." and len(done["findings"]) > 1
+    assert not any(finding["contradicts"] for finding in done["findings"])
+
+
+async def test_one_page_that_the_model_fails_on_does_not_end_the_research(client, monkeypatch):
+    real = Extractor.extract_from_prompt
+
+    async def breaks_once(extractor, prompt, *more):
+        if "Page: Vet" in prompt:
+            raise RuntimeError("broken")
+        return await real(extractor, prompt, *more)
+
+    monkeypatch.setattr(Extractor, "extract_from_prompt", breaks_once)
+    done = await _research(client, urls=[VET, PURR])
+    assert done["success"] and {finding["topic"] for finding in done["findings"]} == {"mood", "sound"}
+    assert any("could not read https://vet.example/purr" in warning for warning in done["warnings"])
 
 
 async def test_page_about_unusual_traffic_is_no_source(client, site):  # noqa: F811
@@ -277,6 +293,13 @@ async def test_first_uses_of_the_memory_at_once_all_work(client, tmp_path):
     done = [ResearchReport(f"Question {n}", "", "", [], [], 0.0, 0, 0.0, 1, []) for n in range(6)]
     await asyncio.gather(*(memory.ResearchMemory(other).store_research(report) for report in done))
     assert len(await memory.ResearchMemory(other).get_all_reports()) == 6
+
+
+async def test_memory_keeps_every_quote_of_a_page(client, tmp_path):
+    quotes = [Citation(PURR, "Cats", "cats.example", quote, 1.0, "") for quote in ("Cats purr", "They sleep")]
+    kept = memory.ResearchMemory(str(tmp_path / "other"))
+    await kept.store_research(ResearchReport("Cats", "", "", [], quotes, 0.0, 0, 0.0, 1, []))
+    assert {found["text"] for found in await kept.query("cats", filter_type="citation")} == {"Cats purr", "They sleep"}
 
 
 async def test_memory_without_a_folder_stays_where_it_was(monkeypatch, tmp_path):

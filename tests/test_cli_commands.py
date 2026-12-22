@@ -13,6 +13,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import httpx
 import pytest
 from click.testing import CliRunner
 
@@ -161,6 +162,29 @@ def test_watch(run, server, monkeypatch):  # noqa: F811
     assert "bot check" in run("watch", "check", page, code=1).stderr
     run("watch", "remove", page)
     assert run("watch", "list")["count"] == 0
+
+
+@pytest.mark.parametrize("answer", ["[]", '["no"]', '"no"', "null", "<html>"])
+def test_refusal_that_is_no_object_is_an_error(run, monkeypatch, answer):
+    monkeypatch.setattr(httpx, "request", lambda *_, **__: httpx.Response(502, text=answer))
+    assert "Error: HTTP 502: refused" in run("watch", "list", code=1).stderr
+
+
+@pytest.mark.parametrize("created", ["2026-12-01T10:00:00", "yesterday", ""])
+def test_job_without_a_usable_time_is_listed(run, tmp_path, created):
+    async def store_job():
+        store = JobStore(str(tmp_path / "huginn.db"))
+        await store.init()
+        try:
+            await store.create_job("sweep", {})
+            await store._db.execute("UPDATE jobs SET created_at = ?", [created])
+            await store._db.commit()
+        finally:
+            await store.close()
+
+    asyncio.run(store_job())
+    [job] = run("jobs")["jobs"]
+    assert job["age"] == "unknown"
 
 
 def test_watch_without_a_server_says_so(run, monkeypatch):

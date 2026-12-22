@@ -38,8 +38,11 @@ def scrape_url(api_key: str, url: str, formats: list) -> dict:
     return r.json()
 
 
+CRAWL_SECONDS = 600
+
+
 def crawl_url(api_key: str, url: str, max_depth: int, limit: int, webhook_url: str = "") -> dict:
-    """Start a crawl and wait for its end."""
+    """Start a crawl and wait for its end, at most CRAWL_SECONDS. After that it is returned as it is."""
     client = get_client(api_key)
     payload = {"url": url, "max_depth": max_depth, "limit": limit}
     if webhook_url:
@@ -47,10 +50,11 @@ def crawl_url(api_key: str, url: str, max_depth: int, limit: int, webhook_url: s
     r = client.post("/v1/sweep", json=payload)
     r.raise_for_status()
     job = f"/v1/sweep/{r.json()['id']}"
+    until = time.monotonic() + CRAWL_SECONDS
     while True:
         r = client.get(job)
         r.raise_for_status()
-        if r.json()["status"] in ("completed", "failed", "cancelled"):
+        if r.json()["status"] in ("completed", "failed", "cancelled") or time.monotonic() > until:
             return r.json()
         time.sleep(1)
 

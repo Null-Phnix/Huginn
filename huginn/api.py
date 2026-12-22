@@ -12,11 +12,12 @@ Run:
 """
 
 import asyncio
+import inspect
 import logging
 import os
 import sqlite3
 from contextlib import asynccontextmanager
-from typing import Optional
+from typing import Any, Callable, Optional
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -97,10 +98,35 @@ async def _start(state: AppState, config: HuginnConfig) -> None:
 async def _stop(state: AppState) -> None:
     """Close what _start() opened, also when it did not get to the end. An open database keeps the process alive."""
     if state.scheduler:
-        await state.scheduler.stop()  # First, because it starts jobs.
+        await _step(state.scheduler.stop)  # First, because it starts jobs.
     if state.watcher:
-        state.watcher.stop_all()  # Before the wait for the webhooks, because it starts some.
-    await stop_jobs()
+        await _step(state.watcher.stop_all)  # Before the wait for the webhooks, because it starts some.
+    await _step(stop_jobs)
+    await _step(_close_browser_sessions)
+    if state.browser:
+        await _step(_close_browser, state.browser)
+    if state.job_store:
+        await _step(state.job_store.close)
+    if state.replay_log:
+        await _step(state.replay_log.close)
+    if state.data_lock is not None:
+        os.close(state.data_lock)
+
+    # Reset state for next run
+    reset_state()
+
+
+async def _step(close: Callable[..., Any], *given: Any) -> None:
+    """One step of the stop. When it fails, the next ones are still taken."""
+    try:
+        done = close(*given)
+        if inspect.isawaitable(done):
+            await done
+    except Exception as exc:
+        logger.error("A step of the stop failed: %s", own_words(exc), exc_info=is_own_fault(exc))
+
+
+async def _close_browser_sessions() -> None:
     from .routers.browser_sessions import close_all_browser_sessions
     browser_session_drain = await close_all_browser_sessions()
     if browser_session_drain["failed"]:
@@ -110,20 +136,13 @@ async def _stop(state: AppState) -> None:
         )
     elif browser_session_drain["closed"]:
         logger.info("Closed tracked StarSearch browser sessions: %s", browser_session_drain)
-    if state.browser:
-        try:
-            await asyncio.wait_for(state.browser.stop(), _SECONDS_TO_CLOSE_BROWSER)
-        except asyncio.TimeoutError:
-            logger.warning("The browser did not close within %s seconds", _SECONDS_TO_CLOSE_BROWSER)
-    if state.job_store:
-        await state.job_store.close()
-    if state.replay_log:
-        await state.replay_log.close()
-    if state.data_lock is not None:
-        os.close(state.data_lock)
 
-    # Reset state for next run
-    reset_state()
+
+async def _close_browser(browser: BrowserManager) -> None:
+    try:
+        await asyncio.wait_for(browser.stop(), _SECONDS_TO_CLOSE_BROWSER)
+    except asyncio.TimeoutError:
+        logger.warning("The browser did not close within %s seconds", _SECONDS_TO_CLOSE_BROWSER)
 
 
 @asynccontextmanager

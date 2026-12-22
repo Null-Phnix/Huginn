@@ -8,7 +8,7 @@ from huginn import state
 from huginn.circuit_breaker import CircuitBreaker
 from huginn.config import HuginnConfig
 from huginn.domain_rate_limiter import DomainRateLimiter
-from huginn.errors import CertificateInvalidError
+from huginn.errors import CertificateInvalidError, daemon_error
 from huginn.models import ScrapeRequest
 from huginn.routers import scrape as scrape_router
 from huginn.scraper import Scraper
@@ -25,6 +25,11 @@ REFUSED = {
 @pytest.fixture
 def daemon(daemon_answering):  # noqa: F811
     return daemon_answering(REFUSED)
+
+
+@pytest.mark.parametrize("said", ["CertificateInvalid", "CertificateInvalid: net::ERR_CERT_DATE_INVALID"])
+def test_the_daemon_may_say_more_after_the_kind(said):
+    assert isinstance(daemon_error("navigate", said), CertificateInvalidError)
 
 
 @pytest.fixture

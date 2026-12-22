@@ -257,7 +257,7 @@ class DeepResearcher:
             return " ".join(f.claim for f in findings[:5])
         contradictions = verdict.get("contradictions")
         for pair in contradictions if isinstance(contradictions, list) else []:
-            if not (isinstance(pair, list) and len(pair) == 2 and all(n in range(1, len(findings) + 1) for n in pair)):
+            if not (isinstance(pair, list) and len(pair) == 2 and all(type(n) is int and 1 <= n <= len(findings) for n in pair)):
                 continue
             one, other = (findings[n - 1] for n in pair)
             if one is not other:
@@ -272,7 +272,7 @@ class DeepResearcher:
         body = "\n".join(f"- {f.claim} ({f.supporting_citations[0].domain})" for f in findings)
         if findings:
             prompt = (
-                f"Write a report in Markdown of about {_WORDS[target_length]} words that answers: {query}\n"
+                f"Write a report in Markdown of about {_WORDS.get(target_length, _WORDS['standard'])} words that answers: {query}\n"
                 "Use only the claims below, name the site of each claim you use, and say where they disagree. "
                 "Write no list of sources, because one follows.\n\n" + fenced(_numbered(findings))
             )
@@ -365,7 +365,7 @@ class _Run:
             claims = [claim for claim in answer["claims"] if isinstance(claim, dict) and claim.get("claim")]
             if answer["claims"] and not claims:
                 raise HuginnRuntimeError("The model's answer has no usable 'claims'")
-        except HuginnRuntimeError as exc:
+        except Exception as exc:  # One page that the model fails on does not end the research.
             self.unread_by_model.append(own_words(exc))
             self.warnings.append(f"The model could not read {shown(url)}: {own_words(exc)}")
             return

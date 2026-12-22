@@ -126,6 +126,8 @@ def test_demo(demo):
     assert (crawled["status"], len(crawled["data"])) == ("completed", 2)
     assert crawled["data"][0]["metadata"]["url"] == HOME
     assert len(demo.get_jobs("key")) == 1
+    demo.CRAWL_SECONDS = -1  # A crawl that does not end is returned as it is.
+    assert demo.crawl_url("key", HOME, 1, 5)["status"] in ("pending", "running")
     assert demo.get_schedules("key") == []
     made = demo.create_schedule("key", "daily", "flock", "0 9 * * *", {"urls": [HOME], "formats": ["links"]}, "https://hook.example/")
     assert [(s["id"], s["name"], s["status"]) for s in demo.get_schedules("key")] == [(made["id"], "daily", "active")]

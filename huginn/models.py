@@ -185,9 +185,9 @@ class DistillOptions(FirecrawlOptions):
 
 
 SKIP_TLS_VERIFICATION = (
-    "Read a site whose certificate is not valid, such as a self-signed one. Only Playwright can do that, "
-    'with render_mode "auto" or "full" on a server without StarSearch. StarSearch and render_mode "light" '
-    "always check the certificate, and the page fails with ssl_error."
+    "Read a site whose certificate is not valid, such as a self-signed one. render_mode light can do that, "
+    "and so can auto and full on a server without StarSearch. StarSearch always checks the certificate, "
+    "and the page fails with ssl_error."
 )
 
 

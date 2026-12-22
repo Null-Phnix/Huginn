@@ -78,9 +78,12 @@ def test_a_second_server_is_refused_and_leaves_the_jobs_alone(tmp_path, huginn):
     assert f"Another Huginn runs with the database {tmp_path}/huginn.db. Stop it first" in line
     assert "Traceback" not in log
 
+    in_store(tmp_path, lambda store: store.update_job(job_id, status="running"))
     listed, _ = huginn("jobs").communicate(timeout=20)
     [job] = json.loads(listed)["jobs"]
-    assert (job["id"], job["status"]) == (job_id, "pending")
+    assert (job["id"], job["status"]) == (job_id, "running")
+    job = in_store(tmp_path, lambda store: store.get_job(job_id))
+    assert (job["status"], job["error"]) == ("running", None)
 
     first.send_signal(signal.SIGKILL)
     first.wait(10)

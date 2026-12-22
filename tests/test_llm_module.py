@@ -6,11 +6,14 @@ from both huginn.llm (new canonical location) and huginn.api (back-compat
 re-export) so existing callers don't break.
 """
 
+import httpx
 import pytest
 
+from huginn.errors import HuginnRuntimeError
 from huginn.llm import (
     _LLM_PROVIDER_CONFIG,  # back-compat alias
     LLM_PROVIDER_CONFIG,
+    ask_model,
     summarize_text,
 )
 
@@ -92,3 +95,22 @@ class TestBackCompatReExports:
         assert hasattr(api, "_summarize_text")
         assert api.summarize_text is summarize_text
         assert api._summarize_text is summarize_text
+
+
+async def _answer(status_text_or_json):
+    given = {"text": status_text_or_json} if isinstance(status_text_or_json, str) else {"json": status_text_or_json}
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(200, **given))) as client:
+        return await ask_model("Hello", client=client)
+
+
+@pytest.mark.parametrize("answer", ["<html>Sign in</html>", [], ["x"], {"choices": ["x"]}, {"choices": {"a": 1}}, {"choices": [{"message": {"content": 5}}]}])
+async def test_answer_of_another_shape_is_an_error_that_names_the_model(monkeypatch, answer):
+    monkeypatch.setenv("OPENAI_API_KEY", "key")
+    with pytest.raises(HuginnRuntimeError, match="of 'openai' gave an answer"):
+        await _answer(answer)
+
+
+async def test_answer_in_parts_is_put_together(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "key")
+    parts = [{"type": "text", "text": "Cats "}, {"type": "text", "text": "purr"}]
+    assert await _answer({"choices": [{"message": {"content": parts}}]}) == "Cats purr"

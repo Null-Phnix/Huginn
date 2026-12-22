@@ -411,6 +411,7 @@ class Crawler:
     async def _may_stay_where_it_landed(self, url: str, page: ScrapeData, depth: int, run: _Run) -> bool:
         """Whether the crawl may use a page from the address a redirect led to. The errors say why not.
 
+        A page that another visit has read already is left out without a word.
         The start page names the site to crawl by it. Any other page has to
         land on that site and on a path the request allows.
         """
@@ -419,6 +420,9 @@ class Crawler:
             return True
         landed = metadata["url"]
         normalized = self._normalize_url(landed)
+        if normalized != self._normalize_url(url) and normalized in run.result.visited:
+            logger.info("Skipping %s, because it leads to a page that was visited", shown(url))
+            return False
         run.result.visited.add(normalized)
         if depth == 0:
             self._crawl_the_site_of(landed, run)

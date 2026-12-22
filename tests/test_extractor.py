@@ -2,6 +2,7 @@
 Tests for Huginn Extractor — LLM prompt building, JSON parsing, schema validation.
 """
 
+import json
 from unittest.mock import AsyncMock
 
 import pytest
@@ -9,6 +10,7 @@ import pytest
 from huginn.errors import HuginnValueError
 from huginn.extractor import ExtractionResult, Extractor
 from huginn.llm import _is_ollama_cloud_url
+from tests.stand_in_model import model  # noqa: F401 - a fixture
 
 
 @pytest.mark.parametrize(
@@ -278,6 +280,19 @@ class TestSchemaValidation:
         data = {"a": 1, "b": "x", "c": "yes"}
         result = self.extractor._validate_schema(data, schema)
         assert result["confidence"] < 0.5
+
+    def test_validate_errors_in_a_list_reduce_confidence(self):
+        schema = {"type": "array", "items": {"type": "object", "properties": {"n": {"type": "integer"}}}}
+        assert self.extractor._validate_schema([{"n": 1}], schema)["confidence"] == 0.9
+        assert self.extractor._validate_schema([{"n": "x"}, {"n": "y"}], schema)["confidence"] < 0.7
+
+    async def test_schema_that_allows_null(self, model):  # noqa: F811
+        model.answer = lambda prompt: ["a", None]
+        schema = {"type": ["array", "null"], "items": {"type": ["string", "null"]}}
+        found = await self.extractor.extract_from_prompt("List them", schema, None)
+        assert (found.error, found.data, found.validation_errors) == (None, ["a", None], [])
+        # The JSON mode of a provider gives objects only.
+        assert "response_format" not in json.loads(model.asked[0].content)
 
 
 class TestOutputFormat:

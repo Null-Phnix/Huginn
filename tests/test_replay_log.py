@@ -3,9 +3,11 @@
 import json
 import sqlite3
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest_asyncio
 
+from huginn import replay_log as replay_log_module
 from huginn.replay_log import ReplayLog
 
 
@@ -273,3 +275,37 @@ async def test_secrets_that_an_older_version_stored_leave_the_file(temp_db):
     assert entries["broken"]["request_json"] is None
     assert entries["plain"]["request_json"] == rows["plain"]
     assert b"hush" not in Path(temp_db).read_bytes()
+
+
+async def test_entries_are_masked_once(temp_db, monkeypatch):
+    log = ReplayLog(temp_db)
+    await log.init()
+    try:
+        await log.log_scrape("https://site.example/", request={"headers": {"X-Key": "hush"}})
+        assert "masked" not in (await log.list_replay_logs())[0]
+    finally:
+        await log.close()
+    looked_at = Mock(wraps=replay_log_module._masked)
+    monkeypatch.setattr(replay_log_module, "_masked", looked_at)
+    with sqlite3.connect(temp_db) as old:  # An older version names its columns, and knows none for this.
+        old.execute("INSERT INTO scrape_replay_log (id, url, request_json, created_at) VALUES ('old', 'x', '{}', '')")
+    for _ in range(2):
+        again = ReplayLog(temp_db)
+        await again.init()
+        await again.close()
+    looked_at.assert_called_once_with("{}")
+
+
+async def test_database_of_an_older_version_gets_its_entries_masked(temp_db):
+    with sqlite3.connect(temp_db) as old:
+        old.executescript(replay_log_module.SCHEMA.replace(",\n    masked INTEGER NOT NULL DEFAULT 0", ""))
+        old.execute(
+            "INSERT INTO scrape_replay_log (id, url, request_json, created_at) VALUES ('old', 'x', ?, '')",
+            [json.dumps({"headers": {"X-Key": "hush"}})],
+        )
+    log = ReplayLog(temp_db)
+    await log.init()
+    try:
+        assert json.loads((await log.get_replay_log("old"))["request_json"]) == {"headers": {"X-Key": "***"}}
+    finally:
+        await log.close()

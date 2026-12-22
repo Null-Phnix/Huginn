@@ -20,6 +20,7 @@ from typing import Optional
 from urllib.parse import urlsplit
 
 from .errors import HuginnRuntimeError
+from .proxy import proxy_server
 from .security import UnresolvedHostnameError, resolve_public_url_target, validate_public_url
 
 logger = logging.getLogger(__name__)
@@ -41,7 +42,7 @@ class GuardedProxy:
     """
 
     def __init__(self, upstream: Optional[dict[str, str]] = None):
-        self._upstream = upstream
+        self._upstream = {**upstream, "server": proxy_server(upstream)} if upstream else None
         self._password = secrets.token_urlsafe(32)
         self._server: Optional[asyncio.Server] = None
         self._visits: set[asyncio.Task] = set()
@@ -164,7 +165,7 @@ class GuardedProxy:
                 lines = [f"CONNECT {place} HTTP/1.1".encode(), f"Host: {place}".encode(), *self._login(), b"", b""]
                 writer.write(b"\r\n".join(lines))
                 answer = await reader.readuntil(b"\r\n\r\n")
-                if answer.split(b" ", 2)[1] != b"200":
+                if answer.split(b" ", 2)[1:2] != [b"200"]:
                     raise HuginnRuntimeError("The proxy did not open a connection")
         except BaseException:
             writer.close()

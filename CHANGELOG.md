@@ -3,7 +3,7 @@
 ## [1.4.0] - 2026-12-22
 
 ### Added
-- Browser sessions have the command `press`, with `key` and an optional `selector`. It presses a real key, so Enter sends a form. An older StarSearch cannot, and the error `starsearch_press_unsupported` says so.
+- Browser sessions have the command `press`, with `key` and an optional `selector`. It presses a real key, so Enter sends a form. The keys are `Enter`, `Tab`, `Escape`, `Backspace` and the four arrows such as `ArrowDown`. Any other is a 422. An older StarSearch cannot, and the error `starsearch_press_unsupported` says so.
 - **Evidence**: `POST /v1/evidence` searches, reads the best pages, and returns only the passages that fit a question, each with its address. `urls` reads up to 20 given pages instead. It uses no model. When the web search fails or does not fit, it searches Wikipedia, PubMed and Stack Exchange. `searched` says so, and `warnings` says which sources were searched and when web search can be tried again.
 - **PDFs**: `/v1/scrape` reads a PDF as text, with a heading for each page.
 - **Long pages in parts**: `max_chars` and `start_char` on `/v1/scrape` return one part, with an outline and the start of the next part. `page_version` makes a changed page the error `page_changed`. `query` returns only the passages that fit a question. `link_text_only` leaves the addresses of links and images out.
@@ -26,7 +26,7 @@
 - The README starts with a request and its real answer. The API is now in `docs/API.md` and the settings are in `docs/SETTINGS.md`.
 - The extras `openai`, `anthropic`, `google` and `all` are gone. Nothing used them: extraction calls the model over HTTP. `click` and `rich`, which the command line needs, are named as dependencies.
 - The log has one line for each request, such as `POST /v1/scrape 200 in 812 ms`. It names the route and never the query, so the access log of `uvicorn` is off in `huginn serve`. `/v1/metrics` counts by the same route, such as `GET /health`. It said `GET GET /health`.
-- `skip_tls_verification` is now `false` unless you ask for it. It was `true`, so a site with a self-signed or expired certificate was read without a word. It now answers `ssl_error`. Send `true` for a site you trust. Only Playwright can skip the check. StarSearch and `render_mode: light` always check, and the error says so.
+- `skip_tls_verification` is now `false` unless you ask for it. It was `true`, so a site with a self-signed or expired certificate was read without a word. It now answers `ssl_error`. Send `true` for a site you trust. Playwright and `render_mode: light` can skip the check. StarSearch always checks, also with `true`, and the error says so.
 - Huginn calls itself `Huginn/<version>` everywhere. The `User-Agent` named an address that is not a page of this project.
 - `/v1/evidence` returns up to 5,000 characters for each page by default, up from 2,500. More answers are in the text, and the whole reply is about twice as long. Send `chars_per_source: 2500` for the old size.
 - Without web search, `/v1/evidence` asks the Wikipedia in the language of the question (German, French, Spanish, Italian, Portuguese, Dutch, or else English).
@@ -49,10 +49,10 @@
 - Errors carry only text that Huginn wrote, and an HTTP status or a known browser code. Text from a library or a page is no longer repeated, so do not match on old messages. Use `error_code`.
 - An address with a user name or password in it is refused.
 - `/v1/circuit-breakers/reset` refuses an unknown or empty field. It used to reset every host.
-- **A field Huginn does not know is refused** with HTTP 422, and the error names it. It was ignored without a word, also inside `scrape_options`, `search_options`, `actions` and `location`.
+- **A field Huginn does not know is refused** with HTTP 422, and the error names it. It was ignored without a word, also inside `scrape_options`, `search_options`, `actions` and `location`. That includes fields of a Firecrawl action that Huginn does not have: `milliseconds` of a wait, `fullPage` of a screenshot and `all` of a click.
 - The routes that Firecrawl has too, and their native names, take every field in camelCase as well, such as `maxDepth` and `scrapeOptions`. Most of those were ignored. `schema` works beside `schema_`.
 - The `jobs` tool of the bundled MCP server needs `job_type` beside `job_id`.
-- Huginn needs pydantic 2.7 or newer.
+- Huginn needs pydantic 2.7 or newer, and a Python with SQLite 3.35 or newer. `python -c "import sqlite3; print(sqlite3.sqlite_version)"` says which one you have.
 - More than 3 extraction examples are refused. The rest used to be ignored.
 - `huginn scrape` exits 1 when the page gave nothing of what was asked for, also for an HTTP error such as 404. `huginn screenshot` exits 1 when it fails. Notes such as "Wrote ..." go to standard error, so standard output is JSON alone.
 - `requirements.txt` installs the `dev` extra too. `mcp` stays below version 2, which renamed a class the MCP server uses.
@@ -70,7 +70,7 @@
 - `/v1/research` waits for the same queue before it reads Bing.
 - **Brave is asked only by name.** It hides the addresses of its results on purpose, so it never gave one. The answer is now `links_hidden` in place of "no web results", and it does not count against the engine. Huginn does not follow the hidden links.
 - **Extraction fails when it found nothing.** An answer of the model that is no usable JSON, has another shape than the schema, or fills no field of it, is a failed job. It was a success with raw text or empty fields in it. An answer that was cut off fails too. Of several values in one answer, the last one that fits the schema counts, so an example or a citation such as `[1]` is not taken for the data.
-- An unknown template, and a `target_length` other than `brief`, `standard` or `comprehensive`, are refused with 422. So is an unknown `type` in a memory search.
+- An unknown template, and a `target_length` other than `brief`, `standard` or `comprehensive`, are refused with 422. So is an unknown `type` in a memory search, and `snippet`, because no snippets are kept.
 - `merge_strategy` is gone from the templates. It never had an effect.
 - Default models: `gpt-6-luna`, `claude-haiku-5-5`, `gemini-3.6-flash`, `grok-4.20-0309-non-reasoning` and `gpt-oss:20b`. Some of the old ones have ended or will soon. `HUGINN_LLM_MODEL` names another.
 - Summaries use the configured provider and model too.
@@ -78,7 +78,7 @@
 - `huginn watch` talks to the running server, where the watches live. `--selector` can be given more than once.
 - `huginn screenshot` has no `--full-page` and `--viewport` any more. They never had an effect.
 - `huginn_cli.py` prints JSON only, ends with 1 on a failure, and sends only what the API takes. `schedule create` needs a name.
-- Removed, because it did nothing or nothing used it: OCR for scanned PDFs read with Playwright (its packages were never installed), `ResearchAgent` and `ResearchSource` (use `DeepResearcher`), `store_finding`, `store_citation` and `store_snippet` of `ResearchMemory` (use `store_research`), and in `huginn_cli.py` `--start-urls`, the `pdf` format, and `--wait` and `--timeout` of `chart` and `flock`.
+- Removed, because it did nothing or nothing used it: OCR for scanned PDFs read with Playwright (its packages were never installed, and a scan without text is an error that says so), `ResearchAgent` and `ResearchSource` (use `DeepResearcher`), `store_finding`, `store_citation` and `store_snippet` of `ResearchMemory` (use `store_research`), and in `huginn_cli.py` `--start-urls`, the `pdf` format, and `--wait` and `--timeout` of `chart` and `flock`.
 - `/v1/research` with `urls` reads those pages and searches nothing. `warnings` says how many were not read because of `max_sources`.
 - Ollama's cloud is not asked for JSON mode, which it does not support. A local Ollama is.
 - The cache holds at most 100 MB and 10,000 pages. The oldest leave first, and an expired page leaves without anybody asking for it.
@@ -86,6 +86,10 @@
 - **One rule for the forms of a word.** Passages now know "depth", "deepest" and "sank" as search already did. The answer is found on more of the saved pages, and on a few short answers (2,500 characters) it is not found any more.
 
 ### Fixed
+- One failure costs less: a page of a batch that fails early, a page of a research that the model fails on, and a step of a stop that fails no longer take the rest with them. Schedules fire even when old jobs cannot be deleted.
+- A crawl reads a page once when several links redirect to it.
+- A PDF that Playwright opens is fetched with the cookies, headers and `skip_tls_verification` of the request. Cookies and headers do not follow a redirect to another site.
+- A proxy address without a scheme, such as `proxy.example:8080`, is an HTTP proxy, and one without a host is refused. Such a proxy could lead to the machine that Huginn runs on.
 - A new installation gets a `tokenizers` below 1.0. The database behind the research memory does not work with 1.0, so nothing was kept.
 - **A second server on the same data folder does not start.** It ended every running job of the first one, even when it could not start itself because the port was taken. It now ends with code 3 and says why. This also holds between a container and the host, and for `uvicorn --workers`, which never worked with Huginn. Commands such as `huginn jobs` still work beside a server.
 - **A stop of `huginn serve` no longer waits for an open stream.** A crawl that streamed held it up until its last page, so Docker killed the server and the jobs were not told. Open requests now have 5 seconds, and a whole stop takes at most about 35. With `uvicorn huginn.api:app`, give `--timeout-graceful-shutdown 5`.

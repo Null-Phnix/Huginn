@@ -9,13 +9,16 @@ import socket
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import aiohttp
 import pytest
 from aiohttp import web
 
-from huginn import security
+from huginn import guarded_proxy, security
 from huginn.browser import BrowserManager
 from huginn.circuit_breaker import CircuitBreaker
+from huginn.documents import fetch_file
 from huginn.errors import HuginnRuntimeError
+from huginn.guarded_proxy import GuardedProxy
 from huginn.models import OutputFormat
 from huginn.scraper import Scraper
 
@@ -438,3 +441,45 @@ async def test_secrets_of_the_caller_stay_with_the_first_site(sites, monkeypatch
     assert first["X-Api-Key"] == "1"
     assert "Authorization" not in headers and "X-Api-Key" not in headers
     assert headers["User-Agent"].startswith("Huginn")
+
+
+async def test_pdf_behind_the_browser_is_asked_for_as_the_page_was(sites, monkeypatch):
+    monkeypatch.delenv("HUGINN_STARSEARCH_TCP", raising=False)
+    monkeypatch.setattr(security, "_require_global_ip", lambda ip: None)  # So the second site is allowed too.
+    page = AsyncMock()
+    page.evaluate.return_value = "application/pdf"
+    page.set_default_timeout = lambda timeout: None
+    scraper = scraper_with(page)
+    scraper.browser.send_headers_to_one_site = AsyncMock()
+    await scraper.scrape(f"{sites.outer}/file.pdf", cookies={"a": "b", "c": "d"}, headers={"X-Api-Key": "1"}, max_retries=0)
+    first, second = sites.headers
+    assert (first["Cookie"], first["X-Api-Key"]) == ("a=b; c=d", "1")
+    assert "Cookie" not in second and "X-Api-Key" not in second
+
+
+async def test_proxy_without_a_scheme_is_an_http_proxy(sites, own_proxy):
+    proxy = {"server": f"127.0.0.1:{own_proxy.port}"}
+    page = await scraper_with(None).scrape("http://public.example/page", render_mode="light", proxy=proxy, max_retries=0)
+    assert "Through the proxy" in page.markdown
+
+
+@pytest.mark.parametrize("server", ["", "http://", "http://:8080", "ftp://proxy.example:21", "http://[", "http://proxy.example:0"])
+async def test_proxy_without_a_host_leads_nowhere(server):
+    """A connection to no host would go to this machine."""
+    with pytest.raises(HuginnRuntimeError, match="The proxy needs an address"):
+        GuardedProxy({"server": server})
+    with pytest.raises(HuginnRuntimeError, match="The proxy needs an address"):
+        await fetch_file("http://public.example/", proxy={"server": server})
+
+
+async def test_guard_goes_through_a_proxy_without_a_scheme(own_proxy, monkeypatch):
+    monkeypatch.setattr(guarded_proxy, "validate_public_url", AsyncMock())
+    guard = GuardedProxy({"server": f"127.0.0.1:{own_proxy.port}"})
+    way = await guard.start()
+    try:
+        async with aiohttp.ClientSession() as client:
+            login = aiohttp.BasicAuth(way["username"], way["password"])
+            async with client.get("http://site.invalid/page", proxy=way["server"], proxy_auth=login) as answer:
+                assert "Through the proxy" in await answer.text()
+    finally:
+        await guard.close()

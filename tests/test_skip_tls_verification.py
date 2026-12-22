@@ -47,6 +47,11 @@ def self_signed(certificate):
         def log_message(self, *_):
             pass
 
+        def do_GET(self):  # noqa: N802
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"<main><p>Mine</p></main>")
+
     class Server(HTTPServer):
         def handle_error(self, *_):
             pass  # A client that refuses the certificate hangs up.
@@ -125,7 +130,7 @@ async def test_playwright_reads_a_self_signed_site_only_when_asked_to(self_signe
     assert (read.success, read.data.markdown) == (True, "# Mine")
 
 
-NOTHING_CAN = "Only a server without StarSearch can skip the check, with render_mode full"
+WHAT_CAN = "render_mode light can skip the check, and so can render_mode full on a server without StarSearch"
 
 
 @pytest.mark.parametrize("mode", ["auto", "full", "starsearch"])
@@ -140,21 +145,21 @@ async def test_starsearch_says_that_it_always_checks(
 
     assert (refused.error_code, daemon.sessions, chromium.opened) == ("ssl_error", 1, [])
     assert "StarSearch always checks certificates" in refused.error
-    assert refused.error.endswith(NOTHING_CAN)
+    assert refused.error.endswith(WHAT_CAN)
 
 
-@pytest.mark.parametrize("skip", [False, True])
-@pytest.mark.parametrize(("backend", "advice"), [
-    ("playwright", 'render_mode "full" can skip the check with skip_tls_verification: true'),
-    ("starsearch", NOTHING_CAN),
-])
-async def test_light_always_checks_and_says_what_can_skip_it(self_signed, browser, chromium, backend, advice, skip):
+@pytest.mark.parametrize("backend", ["playwright", "starsearch"])
+async def test_light_reads_a_self_signed_site_only_when_asked_to(self_signed, browser, chromium, backend):
     browser._backend_name, browser.allow_playwright_fallback = backend, backend == "playwright"
 
-    refused = await _ask(self_signed, render_mode="light", skip_tls_verification=skip)
+    refused = await _ask(self_signed, render_mode="light")
 
-    assert (refused.error_code, chromium.opened) == ("ssl_error", []), refused.error
-    assert refused.error.endswith(advice)
+    assert (refused.success, refused.error_code) == (False, "ssl_error")
+    assert refused.error.endswith("Send skip_tls_verification: true to read it without the check")
+
+    read = await _ask(self_signed, render_mode="light", skip_tls_verification=True)
+
+    assert (read.success, read.data.markdown, chromium.opened) == (True, "Mine", []), read.error
 
 
 async def test_a_request_without_the_check_does_not_turn_it_off_for_another(browser, chromium):

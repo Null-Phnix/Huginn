@@ -82,4 +82,5 @@ def certificate_refusal(exc: BaseException) -> CertificateInvalidError | None:
 def daemon_error(command: str, error: Any, detail: Any = None) -> HuginnRuntimeError:
     """The error for a command that the daemon refused."""
     refused = StarSearchError(command, error, detail)
-    return CertificateInvalidError(text_of(refused)) if error == "CertificateInvalid" else refused
+    is_certificate = str(error).partition(":")[0] == "CertificateInvalid"
+    return CertificateInvalidError(text_of(refused)) if is_certificate else refused

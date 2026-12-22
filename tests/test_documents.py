@@ -277,6 +277,11 @@ async def site():
     await runner.cleanup()
 
 
+@pytest.mark.parametrize("charset", ["idna", "none-such", "undefined"])
+def test_text_with_an_encoding_that_is_none_is_read_as_utf_8(charset):
+    assert documents.FetchedFile("https://a.example/", 200, "Köln".encode(), f"text/html; charset={charset}").text == "Köln"
+
+
 class TestFetch:
     async def test_redirect_is_followed_and_reported(self, site):
         fetched, pdf = await fetch_pdf(f"{site}/go", allow_private=True)

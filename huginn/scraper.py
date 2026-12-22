@@ -46,6 +46,7 @@ from .page_actions import (
     with_warning,
 )
 from .pdf import extract_pdf_text
+from .proxy import proxy_server
 from .security import refuse_credentials, validate_public_url
 from .selector_memory import SelectorMemory, get_selector_memory
 from .session_downloads import daemon_category
@@ -57,7 +58,6 @@ from .starsearch_scrape import (
     _html_to_scrapedata,
     _needs_another_look,
     check_picked_elements,
-    tcp_addr,
 )
 from .utils import scrape_failure
 from .web_address import own_words, shown, web_parts, without_credentials
@@ -278,10 +278,9 @@ def detect_render_mode(
 # How to read a site whose certificate is not valid.
 _TO_SKIP_ASK = "Send skip_tls_verification: true to read it without the check"
 _STARSEARCH_CHECKS = (
-    "StarSearch always checks certificates, and so does render_mode light. "
-    "Only a server without StarSearch can skip the check, with render_mode full"
+    "StarSearch always checks certificates. "
+    "render_mode light can skip the check, and so can render_mode full on a server without StarSearch"
 )
-_LIGHT_CHECKS = 'render_mode light always checks certificates. render_mode "full" can skip the check with skip_tls_verification: true'
 
 DEFAULT_MAX_RETRIES = 2  # Total attempts = max_retries + 1
 RETRY_BACKOFFS = [1, 2, 4, 8, 16, 32]  # Seconds: exponential up to 32s
@@ -428,7 +427,7 @@ def _unhealthy_status(status: int) -> bool:
 
 def _refuse_socks(proxy: Optional[Dict[str, str]]) -> None:
     """Only the browsers can go through a SOCKS proxy, and a proxy that is set is never passed by."""
-    if proxy and not proxy["server"].lower().startswith(("http://", "https://")):
+    if proxy and proxy_server(proxy).lower().startswith("socks"):
         raise UnsupportedRenderModeError(
             "A page cannot be fetched without a browser through a SOCKS proxy. Use another render_mode"
         )
@@ -579,8 +578,8 @@ class Scraper:
         The circuit breaker (if configured) prevents hammering domains that are
         returning persistent errors, protecting both the target and our resources.
 
-        ``skip_tls_verification`` lets Playwright read a site whose certificate
-        is not valid. StarSearch and the plain HTTP request always check it.
+        ``skip_tls_verification`` lets Playwright and the plain HTTP request read
+        a site whose certificate is not valid. StarSearch always checks it.
         """
         refuse_credentials(url)
         await validate_public_url(
@@ -787,7 +786,7 @@ class Scraper:
         if pdf := await self._download_named_pdf(request, missed):
             return await self._finished(request, pdf, backend="document")
         if mode == RenderMode.LIGHT:
-            return await self._read_without_browser(request, only_starsearch)
+            return await self._read_without_browser(request)
         if not request.beyond_starsearch:
             page = await self._read_with_starsearch(request, missed, only_starsearch)
             if page:
@@ -819,7 +818,7 @@ class Scraper:
             missed.download = exc
             return None
 
-    async def _read_without_browser(self, request: _Request, only_starsearch: bool) -> ScrapeData:
+    async def _read_without_browser(self, request: _Request) -> ScrapeData:
         """Light mode. No browser stands in for a fetch that was asked for by name."""
         if request.beyond_light:
             raise UnsupportedRenderModeError(
@@ -835,9 +834,10 @@ class Scraper:
                 request.include_tags,
                 request.exclude_tags,
                 request.proxy,
+                request.skip_tls_verification,
             )
         except CertificateInvalidError as refused:
-            refused.advice = _STARSEARCH_CHECKS if only_starsearch or tcp_addr() else _LIGHT_CHECKS
+            refused.advice = _TO_SKIP_ASK
             raise
         return await self._finished(request, page, backend="light")
 
@@ -971,7 +971,7 @@ class Scraper:
                 await self._refuse_private_page(landed)
                 if not arrived:
                     return self._failed_navigation(request.url, answered, landed, missed)
-                if pdf := await self._pdf_in_viewer(page, request.url, proxy):
+                if pdf := await self._pdf_in_viewer(page, request, proxy):
                     return pdf
                 await self._act_on_page(page, request)
                 await self._refuse_private_page(page.url)
@@ -1072,8 +1072,9 @@ class Scraper:
         status = (missed.download and missed.download.status) or missed.empty_status or 500
         return ScrapeData(metadata={"url": url, "status_code": status, "error": reason, "backend": "playwright"})
 
-    async def _pdf_in_viewer(self, page: Any, url: str, proxy: Optional[Dict[str, str]]) -> Optional[ScrapeData]:
+    async def _pdf_in_viewer(self, page: Any, request: _Request, proxy: Optional[Dict[str, str]]) -> Optional[ScrapeData]:
         """The text of the PDF that the browser shows, or None when it is a page or cannot be read."""
+        url = request.url
         try:
             try:
                 content_type = await page.evaluate("() => document.contentType || ''") or ""
@@ -1083,7 +1084,16 @@ class Scraper:
                 return None
             logger.info(f"PDF detected for {shown(url)}, using PDF extractor")
             _refuse_socks(proxy)
-            file = await fetch_file(url, allow_private=self._allow_private, proxy=proxy)
+            sent = dict(request.headers or {})
+            if request.cookies:
+                sent["Cookie"] = "; ".join(f"{name}={value}" for name, value in request.cookies.items())
+            file = await fetch_file(
+                url,
+                allow_private=self._allow_private,
+                callers_headers=sent,  # They stay with the site they were given for.
+                proxy=proxy,
+                skip_tls_verification=request.skip_tls_verification,
+            )
             if file.status != 200:
                 return None
             return ScrapeData(
@@ -1328,6 +1338,7 @@ class Scraper:
         include_tags: Optional[List[str]] = None,
         exclude_tags: Optional[List[str]] = None,
         proxy: Optional[Dict[str, str]] = None,
+        skip_tls_verification: bool = False,
     ) -> ScrapeData:
         """Read a page with one HTTP request and no browser. Much faster for a static page.
 
@@ -1350,6 +1361,7 @@ class Scraper:
                 callers_headers=headers,
                 proxy=proxy,
                 with_error_pages=True,
+                skip_tls_verification=skip_tls_verification,
             )
         except DocumentFetchError as exc:
             if isinstance(exc.__cause__, asyncio.TimeoutError):

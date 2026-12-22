@@ -167,7 +167,7 @@ server.
   address, and no proxies come with Huginn.
 - Many requests are named like those of Firecrawl and take its field names. It is
   not a full replacement. A Firecrawl option that Huginn does not have is refused.
-- It runs on one machine. Jobs are kept in SQLite.
+- It runs on one machine. Jobs are kept in SQLite, which has to be 3.35 or newer.
 - Huginn is not on PyPI. The package named `huginn` there is another project.
 - `uv.lock` covers Python 3.11.5 and newer. Python 3.10 works with
   `pip install -e .`, but gets a `soupsieve` with known faults, because no fixed
@@ -177,6 +177,7 @@ The crawler itself takes little time next to loading pages. On 22 December 2026 
 went through 101 made-up pages, with no browser and no network, in 0.05 seconds and
 at most 0.29 MB of Python memory. That was on Linux x86_64 with Python 3.13, held to
 4 of 16 CPU threads. The time varied by about a factor of two between runs.
+It was measured shortly before the version was raised, so the saved result says 1.3.0.
 `python benchmarks/bench.py` measures it on your machine.
 
 ## More to read

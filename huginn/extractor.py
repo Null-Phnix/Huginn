@@ -41,6 +41,7 @@ _JSON_TYPES: Dict[str, Any] = {
     "boolean": bool,
     "array": list,
     "object": dict,
+    "null": type(None),
 }
 
 # Where JSON can begin. A bracket in a sentence, such as "[see below]", is none.
@@ -484,7 +485,7 @@ class Extractor:
             system=system_prompt or _JSON_SYSTEM,
             provider=self.llm_provider,
             model=self.llm_model,
-            as_json=force_json and _types(schema or {}) != ["array"],  # JSON mode of the providers gives objects only.
+            as_json=force_json and {*_types(schema or {})} - {"null"} != {"array"},  # JSON mode of the providers gives objects only.
             client=self._http_client,
         )
         return (self._parse_json_response(raw, schema) if force_json else {"text": raw.strip()}), raw
@@ -541,7 +542,7 @@ class Extractor:
         errors: List[str] = []
         self._check_value(data, schema, "", errors)
         if not isinstance(data, dict):
-            return self._judged(data, 0.9, errors)
+            return self._judged(data, 0.9 - min(len(errors) * 0.12, 0.5), errors)
 
         properties = schema.get("properties", {})
         required = schema.get("required", [])

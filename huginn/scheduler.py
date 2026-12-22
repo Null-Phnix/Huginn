@@ -165,7 +165,10 @@ class Scheduler:
 
     async def tick(self) -> List[str]:
         """Delete expired jobs and fire the due schedules. Returns the IDs of the fired ones."""
-        await self.job_store.cleanup_expired()
+        try:
+            await self.job_store.cleanup_expired()
+        except Exception as e:  # The schedules still have their turn.
+            logger.error("Old jobs were not deleted: %s", own_words_and_place(e))
         now = datetime.now(timezone.utc)
         fired_ids = []
 

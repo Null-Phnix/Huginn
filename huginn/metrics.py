@@ -104,6 +104,7 @@ class MetricsMiddleware:
         method = scope.get("method", "GET")
         start = time.perf_counter()
         status = 500  # Of a request that breaks before it answers.
+        broke = False
 
         async def send_wrapper(message: dict) -> None:
             nonlocal status
@@ -113,8 +114,11 @@ class MetricsMiddleware:
 
         try:
             await self.app(scope, receive, send_wrapper)
+        except Exception:
+            broke = True  # Perhaps after a good status was sent.
+            raise
         finally:
             elapsed_ms = (time.perf_counter() - start) * 1000
             route = _route(scope)  # Known once the request was routed.
-            record_call(method, route, elapsed_ms, 200 <= status < 400)
+            record_call(method, route, elapsed_ms, 200 <= status < 400 and not broke)
             logger.info("%s %s %d in %.0f ms", method, route, status, elapsed_ms)

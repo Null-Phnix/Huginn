@@ -76,12 +76,23 @@ async def test_sitemap_that_fails_is_named(client, site):  # noqa: F811
     assert (await _map(client))["warnings"] == ["The sitemap https://shop.example/s1.xml could not be read: HTTP 500"]
 
 
+@pytest.mark.parametrize("path", ["robots.txt", "sitemap.xml"])
+async def test_document_in_the_place_of_a_sitemap_is_named(client, site, monkeypatch, path):  # noqa: F811
+    monkeypatch.setattr(mapper, "_MAX_SITEMAP_BYTES", 10)
+    site.pages[HOME] = links("/a")
+    site.files[f"https://shop.example/{path}"] = b"%PDF-1.7 and more"
+    done = await _map(client)
+    assert done["links"] == ["https://shop.example/a"]
+    assert any(f"/{path} could not be read: " in warning for warning in done["warnings"])
+
+
 @pytest.mark.parametrize(
     "body",
     [
         b"<urlset><url><loc>https://shop.example/b?x=1&amp;y=2</loc></url><broken>",
         b'<!DOCTYPE x [<!ENTITY a "b">]><urlset><url><loc>https://shop.example/b?x=1&amp;y=2</loc></url></urlset>',
         _sitemap("https://shop.example/b?x=1&amp;y=2", space=""),
+        b'<?xml version="1.0" encoding="none-such"?><urlset><url><loc>https://shop.example/b?x=1&amp;y=2</loc></url></urlset>',
     ],
 )
 async def test_sitemap_of_another_shape_still_gives_its_pages(client, site, body):  # noqa: F811

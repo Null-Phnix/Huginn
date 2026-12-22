@@ -2,8 +2,8 @@
 Huginn Replay Log — SQLite-backed scrape audit trail.
 
 Records every scrape/crawl/extract call with timing, status, and
-abbreviated request/response context so failures can be replayed
-and debugged post-mortem. Lives in the same SQLite DB as JobStore.
+abbreviated request/response context so failures can be looked into
+later. The secrets in a request are not kept, so it cannot be sent again. Lives in the same SQLite DB as JobStore.
 """
 
 import json
@@ -31,7 +31,8 @@ CREATE TABLE IF NOT EXISTS scrape_replay_log (
     request_json TEXT,
     response_summary TEXT,
     http_status INTEGER,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    masked INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_replay_url ON scrape_replay_log(url);
@@ -47,6 +48,10 @@ def _masked(request_json: Optional[str]) -> Optional[str]:
         return json.dumps(without_secrets(json.loads(request_json))) if request_json else None
     except (ValueError, TypeError, AttributeError):
         return None  # Not a request, so nobody can say what is in it.
+
+
+def _entry(row: aiosqlite.Row) -> Dict[str, Any]:
+    return {name: row[name] for name in row.keys() if name != "masked"}
 
 
 def _truncate(value: str, limit: int = _MAX_SUMMARY_LEN) -> str:
@@ -75,21 +80,18 @@ class ReplayLog:
         logger.info(f"ReplayLog initialized: {self.db_path}")
 
     async def _mask_old_entries(self):
-        """Take the secrets out of what an older version stored. It looks at each start, since that version may run again."""
+        """Take the secrets out of what an older version stored. That version may run again, and leaves *masked* at 0."""
+        columns = await self._db.execute("PRAGMA table_info(scrape_replay_log)")
+        if "masked" not in [column["name"] for column in await columns.fetchall()]:
+            await self._db.execute("ALTER TABLE scrape_replay_log ADD COLUMN masked INTEGER NOT NULL DEFAULT 0")
         await self._db.execute("PRAGMA secure_delete = ON")  # Or the old text stays in the free parts of the file.
-        cursor = await self._db.execute(
-            "SELECT id, url, request_json FROM scrape_replay_log WHERE url LIKE '%@%' "
-            "OR request_json LIKE '%\"headers\"%' OR request_json LIKE '%\"cookies\"%' OR request_json LIKE '%\"actions\"%'"
-        )
-        changed = [
-            (url, request_json, row["id"])
-            for row in await cursor.fetchall()
-            if (url := without_credentials(row["url"]), request_json := _masked(row["request_json"]))
-            != (row["url"], row["request_json"])
-        ]
-        if changed:
-            await self._db.executemany("UPDATE scrape_replay_log SET url = ?, request_json = ? WHERE id = ?", changed)
-            logger.info("Took the secrets out of %s old entries of the replay log", len(changed))
+        cursor = await self._db.execute("SELECT id, url, request_json FROM scrape_replay_log WHERE masked = 0")
+        old = [(without_credentials(row["url"]), _masked(row["request_json"]), row["id"]) for row in await cursor.fetchall()]
+        if old:
+            await self._db.executemany(
+                "UPDATE scrape_replay_log SET url = ?, request_json = ?, masked = 1 WHERE id = ?", old
+            )
+            logger.info("Took the secrets out of %s old entries of the replay log", len(old))
 
     async def close(self):
         """Close database connection."""
@@ -116,8 +118,8 @@ class ReplayLog:
         await self._db.execute(
             "INSERT INTO scrape_replay_log "
             "(id, url, method, status, error, duration_ms, request_json, "
-            "response_summary, http_status, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "response_summary, http_status, created_at, masked) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
             (
                 log_id,
                 without_credentials(url),
@@ -142,7 +144,7 @@ class ReplayLog:
         row = await cursor.fetchone()
         if not row:
             return None
-        return dict(row)
+        return _entry(row)
 
     async def list_replay_logs(
         self,
@@ -172,7 +174,7 @@ class ReplayLog:
             params,
         )
         rows = await cursor.fetchall()
-        return [dict(r) for r in rows]
+        return [_entry(row) for row in rows]
 
     async def cleanup_expired(self, max_age_hours: int = 168) -> int:
         """Remove replay log entries older than max_age_hours (default 7 days)."""

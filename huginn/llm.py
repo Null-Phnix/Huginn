@@ -137,8 +137,12 @@ async def ask_model(
     else:
         response = await client.post(base + path, headers=headers, json=body, timeout=_TIMEOUT)
     response.raise_for_status()
-    text = _text_of_answer(provider, response.json())
-    if not text.strip():
+    try:
+        text = _text_of_answer(provider, response.json())
+        has_text = bool(text.strip())
+    except (ValueError, TypeError, AttributeError, LookupError) as exc:
+        raise HuginnRuntimeError(f"The model {model} of '{provider}' gave an answer of another shape") from exc
+    if not has_text:
         raise HuginnRuntimeError(f"The model {model} of '{provider}' gave an answer without text")
     return text
 
@@ -180,7 +184,9 @@ def _text_of_answer(provider: str, answer: Dict[str, Any]) -> str:
         parts = [p for p in (candidates[0].get("content") or {}).get("parts") or [] if not p.get("thought")]
     else:
         choices = answer.get("choices") or [{}]
-        return (choices[0].get("message") or {}).get("content") or ""
+        parts = (choices[0].get("message") or {}).get("content") or ""
+        if isinstance(parts, str):
+            return parts
     return "".join(part.get("text") or "" for part in parts)
 
 

@@ -34,10 +34,10 @@ def create_jobs_router(config: HuginnConfig, verify_api_key) -> APIRouter:
         state = get_state()
         if not state.job_store:
             raise HTTPException(status_code=503, detail="Job store not initialized")
-        deleted = await state.job_store.delete_job(job_id)
         task = state.crawl_tasks.pop(job_id, None)
         if task:
-            task.cancel()
+            task.cancel()  # Before the delete, or it could still end and tell its webhook.
+        deleted = await state.job_store.delete_job(job_id)
         return {"success": deleted}
 
     return router

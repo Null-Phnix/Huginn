@@ -963,7 +963,7 @@ def _html_to_scrapedata(
     when an older daemon doesn't report one.
     """
     soup = BeautifulSoup(html, "html.parser")
-    title = soup.title.string.strip() if soup.title and soup.title.string else ""
+    title = soup.title.get_text(strip=True) if soup.title else ""
     desc = soup.find("meta", attrs={"name": "description"})
     description = desc.get("content", "") if desc else ""
     lang_tag = soup.find("html")

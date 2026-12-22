@@ -100,8 +100,8 @@ and you have to start them again.
 | `light` | One plain HTTP request and no browser. It goes through a proxy that is set. Actions, cookies, `wait_for`, `scroll`, `mobile`, `block_ads` and screenshots are refused, because they need a browser |
 
 A site whose certificate is not valid answers `ssl_error`. With
-`skip_tls_verification: true` Playwright reads it all the same. StarSearch and
-`light` always check, so on a server with StarSearch no mode can skip it.
+`skip_tls_verification: true` Playwright and `light` read it all the same.
+StarSearch always checks, so on a server with StarSearch only `light` can skip it.
 
 With `HUGINN_BROWSER_BACKEND=starsearch` Playwright does not step in, unless
 `HUGINN_ALLOW_PLAYWRIGHT_FALLBACK=true`.

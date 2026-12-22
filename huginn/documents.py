@@ -25,6 +25,7 @@ from bs4.dammit import EncodingDetector
 
 from ._branding import ua
 from .page_content import absolute_link
+from .proxy import proxy_server
 from .security import (
     PinnedResolver,
     UnresolvedHostnameError,
@@ -86,7 +87,7 @@ class FetchedFile:
         encoding = named[1] if named else EncodingDetector.find_declared_encoding(self.body, is_html=True)
         try:
             return self.body.decode(encoding or "utf-8", "replace")
-        except LookupError:  # No encoding has this name.
+        except (LookupError, UnicodeError):  # No encoding has this name, or it is none for a page.
             return self.body.decode("utf-8", "replace")
 
     @property
@@ -126,18 +127,21 @@ async def fetch_file(
     callers_headers: Optional[dict[str, str]] = None,
     proxy: Optional[dict[str, str]] = None,
     with_error_pages: bool = False,
+    skip_tls_verification: bool = False,
 ) -> FetchedFile:
     """Download one file directly, or through an HTTP *proxy*.
 
     *headers* go to every site on the way. *callers_headers* can hold a secret
     under any name, so a redirect to another site does not get them.
     The body of an HTTP error is left out, unless *with_error_pages* asks for it.
+    *skip_tls_verification* takes any certificate, also after a redirect, as a browser does.
     Raises DocumentFetchError when it does not arrive, DocumentError when it is
     a PDF over the size limit, and ValueError when a hop is not a public address.
     """
     try:
         visit = _follow(
-            url, allow_private, max_bytes, headers or {"User-Agent": ua(), "Accept": _ACCEPT}, callers_headers or {}, proxy, with_error_pages
+            url, allow_private, max_bytes, headers or {"User-Agent": ua(), "Accept": _ACCEPT}, callers_headers or {}, proxy, with_error_pages,
+            skip_tls_verification,
         )
         return await asyncio.wait_for(visit, timeout)
     except (aiohttp.ClientError, OSError, asyncio.TimeoutError, UnresolvedHostnameError) as exc:
@@ -164,10 +168,11 @@ async def _follow(
     callers_headers: dict[str, str],
     proxy: Optional[dict[str, str]],
     with_error_pages: bool,
+    skip_tls_verification: bool,
 ) -> FetchedFile:
-    through: dict[str, Any] = {}
+    through: dict[str, Any] = {"ssl": False} if skip_tls_verification else {}
     if proxy:
-        through["proxy"] = proxy["server"]
+        through["proxy"] = proxy_server(proxy)
         if proxy.get("username"):
             through["proxy_auth"] = aiohttp.BasicAuth(proxy["username"], proxy.get("password") or "")
     for _ in range(MAX_REDIRECTS + 1):

@@ -17,7 +17,7 @@ from urllib.parse import urldefrag, urljoin
 from defusedxml import DefusedXmlException, ElementTree
 
 from .browser import BrowserManager
-from .documents import DocumentFetchError, fetch_file
+from .documents import DocumentError, DocumentFetchError, fetch_file
 from .models import CrawlGraph, OutputFormat, PageEdge, PageNode
 from .scraper import Scraper
 from .utils import UnreadablePageError, _map_exception_to_error_code, require_page
@@ -87,7 +87,7 @@ def _parse_sitemap(body: bytes) -> _Sitemap:
             return _Sitemap()
     try:
         root = ElementTree.fromstring(body)
-    except (ElementTree.ParseError, DefusedXmlException, ValueError):
+    except (ElementTree.ParseError, DefusedXmlException, ValueError, LookupError):  # The last one for an unknown encoding.
         # Broken XML, or a file that was cut off, can still hold whole addresses.
         text = body.decode("utf-8", "replace")
         found = {unescape(address) for address in _LOC.findall(text)}
@@ -208,7 +208,7 @@ class Mapper:
             self.warnings.append(text)
 
     async def _fetch(self, address: str) -> bytes:
-        """The file at an address. Raises DocumentFetchError, or ValueError for a private address."""
+        """The file at an address. Raises DocumentError, or ValueError for a private address."""
         fetched = await fetch_file(
             address,
             timeout=_ONE_SITEMAP_SECONDS,
@@ -224,7 +224,7 @@ class Mapper:
         robots = urljoin(start, "/robots.txt")
         try:
             text = (await self._fetch(robots)).decode("utf-8", "replace")
-        except (DocumentFetchError, ValueError) as exc:
+        except (DocumentError, ValueError) as exc:
             if _is_missing(exc):
                 return [], None
             self._warn(f"{shown(robots)} could not be read: {own_words(exc)}")
@@ -237,7 +237,7 @@ class Mapper:
         try:
             # A large file takes a second to parse, and other requests wait for the loop.
             return await asyncio.to_thread(_parse_sitemap, await self._fetch(address))
-        except (DocumentFetchError, ValueError) as exc:
+        except (DocumentError, ValueError) as exc:
             return exc
 
     async def _read_page(self, url: str) -> _Page:

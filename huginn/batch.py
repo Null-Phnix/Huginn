@@ -1,6 +1,7 @@
 """Scrape a list of addresses together. Behind /v1/flock and the jobs of /v1/batch/scrape."""
 
 import asyncio
+import logging
 from dataclasses import dataclass, field
 from typing import Any, Dict, List
 
@@ -8,7 +9,7 @@ from .browser import BrowserManager
 from .cache import cache_scrape_result, get_cached_scrape_result
 from .circuit_breaker import extract_domain, get_circuit_breaker
 from .config import HuginnConfig
-from .errors import text_of
+from .errors import is_own_fault, text_of
 from .models import ErrorCode, FlockRequest, FlockResultItem, OutputFormat
 from .proxy import ProxyUnavailable
 from .scraper import Scraper, _is_valid_http_url
@@ -22,6 +23,8 @@ from .utils import (
     scrape_failure,
 )
 from .web_address import own_words
+
+logger = logging.getLogger(__name__)
 
 PAGES_AT_ONCE = 5
 
@@ -75,6 +78,13 @@ class _Batch:
         }
 
     async def scrape_one(self, url: str) -> FlockResultItem:
+        try:
+            return await self._scrape(url)
+        except Exception as e:
+            logger.error("A page of a batch failed: %s", own_words(e), exc_info=is_own_fault(e))
+            return _failed(url, own_words(e, url), _map_exception_to_error_code(e))
+
+    async def _scrape(self, url: str) -> FlockResultItem:
         if not _is_valid_http_url(url):
             if self.req.ignore_invalid_urls:
                 self.warnings.append(f"Skipped invalid URL: {url}")

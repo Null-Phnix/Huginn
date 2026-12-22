@@ -204,6 +204,7 @@ async def main():
     print("-" * 80)
 
     out_path = Path(__file__).parent / "results" / "latest.json"
+    out_path.parent.mkdir(exist_ok=True)
     out_path.write_text(json.dumps({
         "date": datetime.now(timezone.utc).date().isoformat(),
         "machine": f"{platform.system()} {platform.machine()}, {os.cpu_count()} CPU threads, Python {platform.python_version()}",

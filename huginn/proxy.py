@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Optional
 
 from .config import HuginnConfig, read_secret_file
+from .errors import HuginnRuntimeError
 from .web_address import own_words
 
 
@@ -25,6 +26,22 @@ class ProxyConfigurationError(ValueError):
 
 class ProxyUnavailable(RuntimeError):  # noqa: N818 - public name, used by routers
     pass
+
+
+def proxy_server(proxy: dict[str, str]) -> str:
+    """The address of a proxy with its scheme. One without a scheme is an HTTP proxy, as for Chromium.
+
+    Raises HuginnRuntimeError when it names no host, because a connection to no host goes to this machine.
+    """
+    server = proxy["server"] if "://" in proxy["server"] else f"http://{proxy['server']}"
+    try:
+        parts = urllib.parse.urlsplit(server)
+        usable = parts.scheme in {"http", "https", "socks5"} and parts.hostname and (parts.port is None or parts.port > 0)
+    except ValueError:
+        usable = False
+    if not usable:
+        raise HuginnRuntimeError("The proxy needs an address such as http://host:port, https://host:port or socks5://host:port")
+    return server
 
 
 @dataclass(frozen=True)

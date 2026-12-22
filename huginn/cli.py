@@ -615,8 +615,9 @@ def _ask_server(method: str, path: str, body=None, *, out="", outfmt="json") -> 
         answer = response.json()
     except ValueError:
         answer = {}
-    if response.is_error or (isinstance(answer, dict) and answer.get("success") is False):
-        reason = answer.get("detail") or answer.get("error") or answer.get("message") or "refused"
+    said = answer if isinstance(answer, dict) else {}
+    if response.is_error or said.get("success") is False:
+        reason = said.get("detail") or said.get("error") or said.get("message") or "refused"
         _note(f"Error: HTTP {response.status_code}: {reason}")
         return 1
     _write_output(answer, out, outfmt)
@@ -637,6 +638,13 @@ def _watch_add(url, selectors, interval, webhook):
     return _ask_server("POST", "/v1/watch", body)
 
 
+def _age(created_at, now) -> str:
+    try:
+        return str(now - datetime.fromisoformat(created_at)).split(".")[0]
+    except (TypeError, ValueError):  # No time, or one without its zone.
+        return "unknown"
+
+
 async def _jobs_list(out, outfmt):
     from .config import load_config
     from .job_store import JobStore
@@ -650,7 +658,7 @@ async def _jobs_list(out, outfmt):
             await store.close()
         now = datetime.now(timezone.utc)
         for job in found:
-            job["age"] = str(now - datetime.fromisoformat(job["created_at"])).split(".")[0]
+            job["age"] = _age(job["created_at"], now)
         return {"jobs": found, "count": len(found)}
 
     return await _write_answer(jobs, out, outfmt)
