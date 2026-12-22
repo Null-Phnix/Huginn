@@ -47,11 +47,15 @@ async def client(site, monkeypatch):  # noqa: F811
 
 
 async def _watch(client, **more):
-    return (await client.post("/v1/watch", json={"url": PAGE, "webhook_url": HOOK, **more})).json()
+    answer = (await client.post("/v1/watch", json={"url": PAGE, "webhook_url": HOOK, **more})).json()
+    await get_state().background.end()
+    return answer
 
 
 async def _check(client):
-    return (await client.post(f"{AT}/check")).json()
+    answer = (await client.post(f"{AT}/check")).json()
+    await get_state().background.end()  # The webhook has a task of its own.
+    return answer
 
 
 async def test_change_is_reported_with_the_words_of_the_page(client, site, sent):  # noqa: F811
@@ -147,6 +151,34 @@ async def test_change_between_two_requests_to_watch_is_reported(client, site, se
     assert (failed["success"], failed["change_count"], failed["content_hash"]) == (False, 1, again["content_hash"])
 
 
+async def test_slow_receiver_is_told_and_nobody_waits_for_it(client, site, monkeypatch):  # noqa: F811
+    """The change is found by the background check, and the page is watched again while the webhook is on its way."""
+    arrived, gate, told = asyncio.Event(), asyncio.Event(), []
+
+    async def deliver(*, body, **_):
+        arrived.set()
+        await gate.wait()
+        told.append(json.loads(body)["change_count"])
+
+    async def at_once(seconds):
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(webhook, "_deliver_webhook", deliver)
+    site.pages[PAGE] = TEN
+    await _watch(client)
+    site.pages[PAGE] = TWELVE
+    with monkeypatch.context() as patch:
+        patch.setattr(watcher_module, "asyncio", MagicMock(wraps=asyncio, sleep=at_once, CancelledError=asyncio.CancelledError))
+        await get_state().watcher.start_monitoring(PAGE, 60)
+        await asyncio.wait_for(arrived.wait(), 5)
+    site.pages[PAGE] = TEN
+    again = client.post("/v1/watch", json={"url": PAGE, "webhook_url": HOOK, "check_interval_seconds": 600})
+    assert (await asyncio.wait_for(again, 5)).json()["change_count"] == 2
+    gate.set()
+    await get_state().background.end()
+    assert sorted(told) == [1, 2]
+
+
 async def test_change_is_seen_with_playwright_too(monkeypatch):
     """That path gives only the formats it was asked for."""
     pages = MagicMock(backend="playwright", allow_private_network=True, last_status_code=200)
@@ -187,6 +219,7 @@ async def test_background_check_goes_on_after_a_failed_read(client, site, sent, 
     assert "Monitor check failed for" in caplog.text and "Secret" not in caplog.text
     site.pages[PAGE] = TWELVE
     await next_check()
+    await get_state().background.end()
     assert [body["event"] for body in sent] == ["page_changed"]
     assert (await client.delete(AT)).json()["success"]
 

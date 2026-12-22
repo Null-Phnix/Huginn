@@ -11,7 +11,6 @@ search_queue.py), so an engine never gets a burst.
 import asyncio
 import logging
 import math
-import re
 import threading
 import time
 from dataclasses import dataclass, field
@@ -30,13 +29,21 @@ from .models import (
     SearchMetadata,
     SearchResultItem,
 )
-from .question import search_words, stems
+from .question import search_words, stem
 from .reading import fair_share
 from .scraper import Scraper
 from .search_filters import EngineFilters, SearchFilters, filters_for
 from .search_queue import EngineNotAskedError, Question, SearchBusyError, SearchQueue
-from .utils import build_egress_metadata, proxy_failure_likely, scrape_failure
+from .search_text import without_asking
+from .utils import (
+    _map_exception_to_error_code,
+    build_egress_metadata,
+    failure_code,
+    proxy_failure_likely,
+    scrape_failure,
+)
 from .web_address import own_words, shown
+from .words import count_words, split_words
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +53,8 @@ _AUTOMATIC_ENGINES = ("bing", "duckduckgo")
 # What an engine answers when it wants fewer requests.
 _REFUSALS = frozenset({"captcha_detected", "rate_limited"})
 _LONGEST_PAUSE = 3600.0
+# Bing can answer a visitor it distrusts with "no results". One such page looks like an honest one.
+_HIDES_REFUSALS = frozenset({"bing"})
 
 
 @dataclass
@@ -69,7 +78,8 @@ class SearchEngineHealthRegistry:
     daemon/container restart provides a clean probe window, while every search
     response exposes the current evidence. Two consecutive failures open an
     engine for 30 seconds; the other independent rendered engine remains
-    eligible. One bot check or HTTP 429 opens it at once for block_pause_seconds,
+    eligible. An answer that is empty or does not fit is no failure, and no
+    success that would end a streak of them. One bot check or HTTP 429 opens it at once for block_pause_seconds,
     and for twice as long each time it happens again before a success.
     """
 
@@ -132,15 +142,25 @@ class SearchEngineHealthRegistry:
             state.success_ema = state.success_ema * 0.7 + 0.3
             state.latency_ema_ms = state.latency_ema_ms * 0.7 + max(0, latency_ms) * 0.3
 
-    def record_failure(self, engine: str, latency_ms: int, error_code: str) -> None:
-        now = time.monotonic()
+    def record_answer(self, engine: str, latency_ms: int) -> None:
+        """Count an attempt that is neither a success nor a failure, such as an empty answer."""
         with self._lock:
             state = self._states[engine]
             state.attempts += 1
+            state.latency_ema_ms = state.latency_ema_ms * 0.7 + max(0, latency_ms) * 0.3
+
+    def record_failure(self, engine: str, latency_ms: int, error_code: str) -> None:
+        self.record_answer(engine, latency_ms)
+        self.blame(engine, error_code)
+
+    def blame(self, engine: str, error_code: str) -> None:
+        """Count an attempt that is already recorded as a failure, and pause the engine when that is due."""
+        now = time.monotonic()
+        with self._lock:
+            state = self._states[engine]
             state.consecutive_failures += 1
             state.last_error_code = error_code
             state.success_ema *= 0.7
-            state.latency_ema_ms = state.latency_ema_ms * 0.7 + max(0, latency_ms) * 0.3
             pause = self.cooldown_seconds if state.consecutive_failures >= self.failure_threshold else 0.0
             if error_code in _REFUSALS:
                 longer = self.block_pause_seconds * 2 ** min(state.refusals, 16)
@@ -189,9 +209,6 @@ def configure_search(pace: SearchConfig) -> None:
     SEARCH_ENGINE_HEALTH.block_pause_seconds = pace.block_pause_seconds
 
 
-# Thai, Lao, Burmese, Khmer, Japanese and Chinese.
-_NO_SPACES = re.compile(r"[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]")
-
 # Share of the results that must hold a fair part of the question's words.
 _FITTING_SHARE = 0.3
 
@@ -204,9 +221,8 @@ def _result_text(result: Any) -> str:
     return " ".join("" if result.get(k) is None else result[k] for k in ("title", "snippet", "link"))
 
 
-def _pairs(word: str) -> set[str]:
-    """Each two neighbouring characters of a word, or the word when it is that short."""
-    return {word[i : i + 2] for i in range(max(1, len(word) - 1))}
+def _stems(text: str) -> list[str]:
+    return [stem(word) for word in split_words(text)]
 
 
 def result_fits(query: str, results: List[Dict[str, Any]]) -> List[str]:
@@ -214,18 +230,12 @@ def result_fits(query: str, results: List[Dict[str, Any]]) -> List[str]:
 
     A full fit holds a fair part of the question's words, and "none" not a single
     one. A question of small words cannot be judged, so everything fits it.
-    Where words are written without spaces, pairs of characters are compared in
-    place of words.
     """
-    words = stems(" ".join(search_words(query)))
-    unspaced = {word for word in words if _NO_SPACES.search(word)}
-    pairs = {pair for word in unspaced for pair in _pairs(word)}
-    spaced = words - unspaced
-    needed = fair_share(spaced | pairs)
+    words = set(_stems(" ".join(search_words(query))))
+    needed = fair_share(words)
     fits = []
     for result in results:
-        text = _result_text(result)
-        shared = len(spaced & stems(text)) + sum(1 for pair in pairs if pair in text.lower())
+        shared = len(count_words(words, _stems(_result_text(result))))
         fits.append("full" if shared >= needed else "partial" if shared else "none")
     return fits
 
@@ -463,11 +473,18 @@ class Searcher:
                     break  # Another engine needs the same browser.
                 continue
             if found.fits:
+                self._doubt_empty_answers(request)
                 return found
             # On a tie the engine asked first, the healthier one, stays.
             if best is None or found.share > best.share:
                 best = found
         return best
+
+    def _doubt_empty_answers(self, request: _Request) -> None:
+        """Blame an engine that hides refusals for its "no results" when another engine found some."""
+        for attempt in request.attempts:
+            if attempt.status == "empty" and attempt.engine in _HIDES_REFUSALS:
+                self.health_registry.blame(attempt.engine, "empty_results")
 
     async def _ask_in_turn(self, request: _Request, engine: str) -> Optional[_Found]:
         """One engine's answer, from memory or on its next turn. Notes how it went."""
@@ -514,10 +531,16 @@ class Searcher:
         if paused := self.health_registry.paused_for(engine):
             raise _PausedError(engine, paused)
         started = time.monotonic()
+        asked = without_asking(request.query) if engine == "bing" else request.query
         try:
             results = await when_free(
                 lambda: starsearch_scrape.search_web(
-                    engine, request.query, request.limit, proxy=self.proxy, params=request.filters[engine].params
+                    engine,
+                    asked,
+                    request.limit,
+                    proxy=self.proxy,
+                    params=request.filters[engine].params,
+                    queue_until=request.wait_until,
                 ),
                 request.wait_until,
             )
@@ -534,23 +557,22 @@ class Searcher:
             logger.warning("StarSearch->%s search failed: %s", engine, own_words(exc))
             raise self._failed(engine, started, self._classify_engine_error(exc)) from exc
         if not results:
-            logger.warning("StarSearch->%s yielded no parseable web results", engine)
-            message = f"{engine} rendered successfully but yielded no web results"
-            raise self._failed(engine, started, SearchEngineError(code="empty_results", message=message), "empty")
+            latency_ms = _since(started)
+            self.health_registry.record_answer(engine, latency_ms)
+            error = SearchEngineError(code="empty_results", message=f"{engine} says it has no results for this")
+            raise _FailedAttemptError(error, status="empty", latency_ms=latency_ms)
         self._report_proxy_success()
         if fits:
             self.health_registry.record_success(engine, _since(started))
         else:
             logger.warning("StarSearch->%s results do not fit the question", engine)
-            self.health_registry.record_failure(engine, _since(started), "irrelevant_results")
+            self.health_registry.record_answer(engine, _since(started))
         return results
 
-    def _failed(
-        self, engine: str, started: float, error: SearchEngineError, status: str = "error"
-    ) -> _FailedAttemptError:
+    def _failed(self, engine: str, started: float, error: SearchEngineError) -> _FailedAttemptError:
         latency_ms = _since(started)
         self.health_registry.record_failure(engine, latency_ms, error.code)
-        return _FailedAttemptError(error, status=status, latency_ms=latency_ms)
+        return _FailedAttemptError(error, latency_ms=latency_ms)
 
     def _describe(self, request: _Request, found: Optional[_Found]) -> SearchMetadata:
         tried = [attempt for attempt in request.attempts if attempt.status != "circuit_open"]
@@ -595,6 +617,21 @@ class Searcher:
         sem = asyncio.Semaphore(3)
 
         async def scrape_one(result: Dict) -> Optional[SearchResultItem]:
+            listed = {
+                "title": result.get("title", ""),
+                "url": result.get("link", ""),
+                "snippet": result.get("snippet", ""),
+                "fit": result.get("fit"),
+                "engine": result.get("engine", ""),
+                "render_mode": result.get("render_mode", "starsearch"),
+            }
+
+            def unread(error: Exception, **why: Any) -> SearchResultItem:
+                """The result as the engine listed it, with the reason that its page is missing."""
+                self._report_proxy_failure(error)
+                logger.warning("Failed to scrape %s: %s", shown(result.get("link")), own_words(error))
+                return SearchResultItem(metadata={**listed, "error": own_words(error), **why})
+
             async with sem:
                 try:
                     kwargs = {
@@ -608,7 +645,10 @@ class Searcher:
                     data = await self.scraper.scrape(**kwargs)
                     failure = scrape_failure(data)
                     if failure:
-                        raise HuginnRuntimeError(failure[1])
+                        status, message = failure
+                        page = (data.metadata or {}) if data else {}
+                        why = {name: page[name] for name in ("status_code", "blocked_by") if page.get(name)}
+                        return unread(HuginnRuntimeError(message), error_code=failure_code(data, status), **why)
                     self._report_proxy_success()
                     if self.proxy_provider is not None and self.proxy_lease is not None:
                         data.metadata = data.metadata or {}
@@ -618,31 +658,11 @@ class Searcher:
                     item = SearchResultItem(
                         markdown=data.markdown,
                         html=data.html,
-                        metadata={
-                            "title": result.get("title", ""),
-                            "url": result.get("link", ""),
-                            "snippet": result.get("snippet", ""),
-                            "fit": result.get("fit"),
-                            "engine": result.get("engine", ""),
-                            "render_mode": result.get("render_mode", "starsearch"),
-                            **(data.metadata or {}),
-                        }
+                        metadata={**listed, **(data.metadata or {})},
                     )
                     return item
                 except Exception as e:
-                    self._report_proxy_failure(e)
-                    logger.warning("Failed to scrape %s: %s", shown(result.get("link")), own_words(e))
-                    # Return just the search snippet
-                    return SearchResultItem(
-                        metadata={
-                            "title": result.get("title", ""),
-                            "url": result.get("link", ""),
-                            "snippet": result.get("snippet", ""),
-                            "fit": result.get("fit"),
-                            "engine": result.get("engine", ""),
-                            "render_mode": result.get("render_mode", "starsearch"),
-                        }
-                    )
+                    return unread(e, error_code=_map_exception_to_error_code(e))
 
         tasks = [scrape_one(r) for r in results]
         items = await asyncio.gather(*tasks, return_exceptions=True)

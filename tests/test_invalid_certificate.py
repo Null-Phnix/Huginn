@@ -38,7 +38,7 @@ def browser():
 async def test_it_is_asked_once_and_no_other_way_is_tried(daemon, browser, monkeypatch):
     breaker, limiter = CircuitBreaker(failure_threshold=1), DomainRateLimiter()
     scraper = Scraper(browser, breaker, limiter)
-    monkeypatch.setattr(scraper, "_get_http_client", MagicMock(side_effect=AssertionError("asked over plain HTTP")))
+    monkeypatch.setattr("huginn.scraper.fetch_file", AsyncMock(side_effect=AssertionError("asked over plain HTTP")))
 
     with pytest.raises(CertificateInvalidError):
         await scraper.scrape(PAGE, max_retries=2)
@@ -51,8 +51,8 @@ async def test_it_is_asked_once_and_no_other_way_is_tried(daemon, browser, monke
 
 async def test_the_caller_is_told_what_is_wrong(daemon, browser, monkeypatch):
     monkeypatch.setattr(state, "_state", state.AppState(browser=browser))
-
-    answer = await scrape_router._do_scrape(None, ScrapeRequest(url=PAGE), HuginnConfig())
+    caller = MagicMock(is_disconnected=AsyncMock(return_value=False))
+    answer = await scrape_router._do_scrape(caller, ScrapeRequest(url=PAGE), HuginnConfig())
 
     assert (answer.success, answer.error_code) == (False, "ssl_error")
     assert answer.error == (

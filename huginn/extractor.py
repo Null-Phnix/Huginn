@@ -44,7 +44,11 @@ _JSON_TYPES: Dict[str, Any] = {
 }
 
 # Where JSON can begin. A bracket in a sentence, such as "[see below]", is none.
-_JSON_START = re.compile(r'\{\s*(?:["}]|//)|\[\s*(?:["\[{\]\-\d]|//|(?:true|false|null)\b)')
+_JSON_START = re.compile(
+    r'\{\s*(?:["}]|//|\Z)|\[\s*(?:["\[{\]]|//|(?:true|false|null)\b|-?[\d.]+(?:[eE][+-]?\d+)?\s*(?:,|\]|\Z)|\Z)'
+)
+# What fits when the schema names no type. A list of numbers is a citation then.
+_NO_TYPE = {"type": ["object", "array"], "items": {"type": ["object", "string"]}}
 
 _JSON_SYSTEM = (
     "You are a precise data extraction engine. You extract structured data "
@@ -67,6 +71,16 @@ def fits_type(value: Any, schema: Dict[str, Any]) -> bool:
     return not known or (isinstance(value, known) and (not isinstance(value, bool) or bool in known))
 
 
+def _whole_values(text: str) -> List[Any]:
+    """Each JSON object and list in a text, in order. Raises JSONDecodeError when one of them is not whole."""
+    decoder = json.JSONDecoder(strict=False)  # Models leave line breaks inside strings.
+    values, end = [], 0
+    while start := _JSON_START.search(text, end):
+        value, end = decoder.raw_decode(text, start.start())
+        values.append(value)
+    return values
+
+
 def _is_empty(value: Any) -> bool:
     if isinstance(value, (dict, list)):
         return all(_is_empty(inner) for inner in (value.values() if isinstance(value, dict) else value))
@@ -82,6 +96,11 @@ def _fault(data: Any, schema: Dict[str, Any]) -> Optional[str]:
             return None  # An empty list is an answer too, where the field has to be there.
         names = schema.get("properties") or data
         data = [value for name, value in data.items() if name in names]
+    elif isinstance(data, list) and data and isinstance(schema.get("items"), dict):
+        if not all(fits_type(item, schema["items"]) for item in data):
+            return "The model gave a list of other things than the schema asks for"
+        faults = [_fault(item, schema["items"]) for item in data]
+        return None if None in faults else faults[0]
     return "The model found nothing of what was asked for" if _is_empty(data) else None
 
 
@@ -362,6 +381,7 @@ class Extractor:
         any_answer = False
         as_text = as_text and not schema and pydantic_model is None
         sys_msg = system_prompt or (_TEXT_SYSTEM if as_text else _JSON_SYSTEM)
+        wanted = pydantic_model.model_json_schema() if pydantic_model else schema
         # No retries still means one question.
         attempts = max(self.max_retries, 1)
 
@@ -387,12 +407,9 @@ class Extractor:
                     )
 
                 result_data, raw_response = await self._call_llm(
-                    full_prompt, schema, sys_msg, force_json=not as_text
+                    full_prompt, wanted, sys_msg, force_json=not as_text
                 )
                 last_raw_response = raw_response
-                wanted = pydantic_model.model_json_schema() if pydantic_model else schema
-                if fault := _fault(result_data, wanted or {}):
-                    raise HuginnValueError(fault)
                 any_answer = True
 
                 # Validate
@@ -462,43 +479,44 @@ class Extractor:
         force_json: bool = True,
     ) -> Tuple[Any, str]:
         """Call the configured LLM provider. Returns (parsed_data, raw_response)."""
-        types = _types(schema or {})
-        kind = list if types == ["array"] else dict if types == ["object"] else None
         raw = await ask_model(
             prompt,
             system=system_prompt or _JSON_SYSTEM,
             provider=self.llm_provider,
             model=self.llm_model,
-            as_json=force_json and kind is not list,  # JSON mode of the providers gives objects only.
+            as_json=force_json and _types(schema or {}) != ["array"],  # JSON mode of the providers gives objects only.
             client=self._http_client,
         )
-        return (self._parse_json_response(raw, kind) if force_json else {"text": raw.strip()}), raw
+        return (self._parse_json_response(raw, schema) if force_json else {"text": raw.strip()}), raw
 
-    def _parse_json_response(self, content: str, kind: Optional[type] = None) -> Any:
-        """The JSON in an answer, also with words around it or small errors.
+    def _parse_json_response(self, content: str, schema: Optional[Dict[str, Any]] = None) -> Any:
+        """The JSON in an answer that fits the schema, also with words around it or small errors.
 
-        Of several values the longest counts, and one of the wanted *kind* comes first.
-        Raises HuginnValueError when there is none. An answer that was cut off fails
-        as a whole, because a part of it would look complete.
+        Raises HuginnValueError when none fits, and when any JSON in it was cut off:
+        what stands before that is an example or a citation as often as an answer.
         """
-        rest = self._strip_markdown(content)
-        found: List[Tuple[bool, int, Any]] = []
-        while start := _JSON_START.search(rest):
-            for text in (rest[start.start():], self._repair_json(rest[start.start():])):
-                try:
-                    # Not strict: models leave line breaks inside strings.
-                    value, end = json.JSONDecoder(strict=False).raw_decode(text)
-                    break
-                except json.JSONDecodeError:
-                    continue
-            else:
+        text = self._strip_markdown(content)
+        for candidate in (text, self._repair_json(text)):
+            try:
+                values = _whole_values(candidate)
                 break
-            found.append((kind is None or isinstance(value, kind), end, value))
-            rest = text[end:]
-        # After a value of the wanted kind anything may follow.
-        if not found or (start and not (kind and any(fits for fits, _, _ in found))):
+            except json.JSONDecodeError:
+                continue
+        else:
+            values = []
+        if not values:
             raise HuginnValueError("The model's answer held no complete JSON")
-        return max(found, key=lambda one: one[:2])[2]
+        return self._best_fit(values, schema or {})
+
+    def _best_fit(self, values: List[Any], schema: Dict[str, Any]) -> Any:
+        """The last value without any error, or else the last one that is of some use."""
+        if not _types(schema):
+            schema = {**_NO_TYPE, **schema}
+        useful = [value for value in values if not _fault(value, schema)]
+        if not useful:
+            raise HuginnValueError(_fault(values[-1], schema))
+        sound = [value for value in useful if "validation_errors" not in self._validate_schema(value, schema)]
+        return (sound or useful)[-1]
 
     @staticmethod
     def _strip_markdown(content: str) -> str:

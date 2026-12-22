@@ -101,7 +101,8 @@ def browser(chromium, monkeypatch):
 
 
 async def _ask(url, **options):
-    return await scrape_router._do_scrape(None, ScrapeRequest(url=url, **options), HuginnConfig())
+    caller = MagicMock(is_disconnected=AsyncMock(return_value=False))
+    return await scrape_router._do_scrape(caller, ScrapeRequest(url=url, **options), HuginnConfig())
 
 
 def test_the_check_is_on_unless_the_caller_turns_it_off():
@@ -110,7 +111,7 @@ def test_the_check_is_on_unless_the_caller_turns_it_off():
     assert ScrapeRequest(url="https://example.com", skipTlsVerification=True).skip_tls_verification is True
 
 
-@pytest.mark.parametrize("mode", ["auto", "full", "light"])
+@pytest.mark.parametrize("mode", ["auto", "full"])
 async def test_playwright_reads_a_self_signed_site_only_when_asked_to(self_signed, browser, chromium, mode):
     refused = await _ask(self_signed, render_mode=mode)
 
@@ -125,13 +126,13 @@ async def test_playwright_reads_a_self_signed_site_only_when_asked_to(self_signe
     assert (read.success, read.data.markdown) == (True, "# Mine")
 
 
+NOTHING_CAN = "Only a server without StarSearch can skip the check, with render_mode full"
+
+
 @pytest.mark.parametrize("mode", ["auto", "full", "starsearch"])
-@pytest.mark.parametrize(("may_step_in", "advice"), [
-    (True, 'StarSearch always checks certificates. render_mode "light" can read the page without the check, with Playwright'),
-    (False, "skip_tls_verification has no effect on this server, because StarSearch always checks certificates"),
-])
+@pytest.mark.parametrize("may_step_in", [True, False])
 async def test_starsearch_says_that_it_always_checks(
-    self_signed, browser, chromium, daemon_answering, mode, may_step_in, advice  # noqa: F811
+    self_signed, browser, chromium, daemon_answering, mode, may_step_in  # noqa: F811
 ):
     daemon = daemon_answering(REFUSED)
     browser._backend_name, browser.allow_playwright_fallback = "starsearch", may_step_in
@@ -139,23 +140,22 @@ async def test_starsearch_says_that_it_always_checks(
     refused = await _ask(self_signed, render_mode=mode, skip_tls_verification=True)
 
     assert (refused.error_code, daemon.sessions, chromium.opened) == ("ssl_error", 1, [])
-    assert refused.error.endswith(f". {advice}")
-
-
-async def test_light_can_read_it_where_playwright_may_step_in(self_signed, browser, chromium):
-    browser._backend_name = "starsearch"
-    assert (await _ask(self_signed, render_mode="light", skip_tls_verification=True)).success is True
-    assert chromium.opened == [True]
+    assert "StarSearch always checks certificates" in refused.error
+    assert refused.error.endswith(NOTHING_CAN)
 
 
 @pytest.mark.parametrize("skip", [False, True])
-async def test_light_says_what_is_wrong_where_playwright_may_not_step_in(self_signed, browser, chromium, skip):
-    browser._backend_name, browser.allow_playwright_fallback = "starsearch", False
+@pytest.mark.parametrize(("backend", "advice"), [
+    ("playwright", 'render_mode "full" can skip the check with skip_tls_verification: true'),
+    ("starsearch", NOTHING_CAN),
+])
+async def test_light_always_checks_and_says_what_can_skip_it(self_signed, browser, chromium, backend, advice, skip):
+    browser._backend_name, browser.allow_playwright_fallback = backend, backend == "playwright"
 
     refused = await _ask(self_signed, render_mode="light", skip_tls_verification=skip)
 
-    assert (refused.error_code, chromium.opened) == ("ssl_error", [])
-    assert ("has no effect on this server" in refused.error) == skip
+    assert (refused.error_code, chromium.opened) == ("ssl_error", []), refused.error
+    assert refused.error.endswith(advice)
 
 
 async def test_a_request_without_the_check_does_not_turn_it_off_for_another(browser, chromium):
@@ -177,12 +177,11 @@ async def test_a_request_without_the_check_does_not_turn_it_off_for_another(brow
 async def test_a_page_keeps_its_own_status_while_another_page_is_loaded(browser):
     scraper = Scraper(browser, CircuitBreaker(), DomainRateLimiter())
 
-    async def another_page_answers_503(_page):
+    async def another_page_answers_503(*_args, **_options):
         browser.last_status_code = 503
-        return {"title": "Mine"}
 
-    browser.extract_content = another_page_answers_503
+    browser.smart_wait = another_page_answers_503
 
-    page = await scraper.scrape("https://127.0.0.1/", render_mode="full", skip_tls_verification=True)
+    page = await scraper.scrape("https://127.0.0.1/", render_mode="full", wait_for=1, skip_tls_verification=True)
 
     assert page.metadata["status_code"] == 200

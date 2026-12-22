@@ -25,7 +25,8 @@ from functools import partial
 from typing import Any, Dict, List, Optional
 
 import markdownify
-from bs4 import BeautifulSoup
+import soupsieve
+from bs4 import BeautifulSoup, Tag
 
 from . import browser_places
 from .browser_places import BrowserBusyError, is_browser_full, when_free
@@ -90,6 +91,64 @@ _DOCUMENT_STATE_SCRIPT = (
     "JSON.stringify({type: document.contentType, url: location.href, "
     "status: (performance.getEntriesByType('navigation')[0] || {}).responseStatus || null})"
 )
+
+
+# The daemon has no command for a key, so the page gets the key events from a script. A
+# browser does nothing of its own with those, so Enter is carried out here as the HTML
+# standard says: a link or button is clicked, and a field sends its form through the first
+# submit button, or without one when it is the only text field.
+_PRESS_SCRIPT = r"""((selector, key) => {
+  const target = selector ? document.querySelector(selector) : (document.activeElement || document.body);
+  if (!target) throw new Error('press target missing');
+  if (selector) target.focus();
+  const codes = {Enter: 13, Tab: 9, Escape: 27, Backspace: 8, Delete: 46, ' ': 32,
+    ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Home: 36, End: 35, PageUp: 33, PageDown: 34};
+  const letter = key.length === 1;
+  const keyCode = codes[key] || (letter ? key.toUpperCase().charCodeAt(0) : 0);
+  const code = key === ' ' ? 'Space' : /^[a-z]$/i.test(key) ? 'Key' + key.toUpperCase() : /^[0-9]$/.test(key) ? 'Digit' + key : key;
+  const send = (type) => target.dispatchEvent(new KeyboardEvent(type,
+    {key, code, keyCode, which: keyCode, bubbles: true, cancelable: true, composed: true}));
+  const enter = () => {
+    if (target.matches('a[href], button, summary, input[type=submit], input[type=image], input[type=button], input[type=reset]')) {
+      target.click();
+      return 'clicked';
+    }
+    const form = target.matches('input') && target.form;
+    if (!form) return 'events';
+    let outcome = 'refused';
+    const see = (event) => { outcome = event.defaultPrevented ? 'answered' : 'sent'; };
+    window.addEventListener('submit', see);
+    const fields = [...form.elements];
+    const button = [...document.querySelectorAll('button, input')]
+      .find((one) => one.form === form && (one.type === 'submit' || one.type === 'image'));
+    const texts = fields.filter((one) => one.matches('input')
+      && !['hidden', 'checkbox', 'radio', 'range', 'color', 'file', 'button', 'reset', 'submit', 'image'].includes(one.type));
+    if (button) button.click();
+    else if (texts.length < 2) form.requestSubmit();
+    window.removeEventListener('submit', see);
+    return outcome;
+  };
+  let outcome = 'answered';
+  if (send('keydown') && (!(letter || key === 'Enter') || send('keypress'))) {
+    outcome = key === 'Enter' ? enter() : 'events';
+  }
+  send('keyup');
+  return outcome;
+})"""
+# Around a real key press: whether it sent a form, which only the page itself can tell.
+_WATCH_FORMS_SCRIPT = """(() => {
+  addEventListener('submit', (event) => { document[Symbol.for('sent')] = !event.defaultPrevented; }, {once: true});
+  return true;
+})()"""
+_SENT_FORM_SCRIPT = "document[Symbol.for('sent')] === true"
+_PRESS_NOTES = {
+    "events": "The press action gave the page its key events from a script. The browser itself did nothing with "
+    "the key, such as write a letter or move to the next field.",
+    "refused": "The press action did not send the form: a field is not valid, or the form cannot be sent with Enter.",
+    "stayed": "The press action sent the form, and no new page had opened after some seconds.",
+}
+# How long the answer to a sent form may take to replace the page.
+_FORM_ANSWER_LOOKS, _FORM_ANSWER_LOOK_S = 25, 0.2
 
 
 class StarSearchClosedError(ConnectionError):
@@ -219,7 +278,7 @@ class StarSearchEmptyPageError(RuntimeError):
     to a category page doesn't surface as a bare "no usable content".
     """
 
-    def __init__(self, url: str, final_url: Optional[str], status: Optional[int]):
+    def __init__(self, url: str, final_url: Optional[str], status: Optional[int], *, reader: str = "StarSearch"):
         self.url = url
         self.final_url = final_url or url
         self.status = status
@@ -228,7 +287,7 @@ class StarSearchEmptyPageError(RuntimeError):
             where += f" (redirected from {shown(url)})"
         if status is not None:
             where += f", HTTP {status}"
-        super().__init__(f"StarSearch {where}, but the page had no content to read")
+        super().__init__(f"{reader} {where}, but the page had no content to read")
 
 
 # What the daemon answers when a visit became a download and not a page.
@@ -373,8 +432,35 @@ async def daemon_command(payload: dict, timeout: float = 30.0) -> dict:
                 pass
 
 
+class StarSearchTimeoutError(StarSearchError):
+    """The browser waited as long as it may for a page or an element."""
+
+
+class InvalidSelectorError(HuginnRuntimeError):
+    """A selector of the caller is no CSS. Another visit cannot change that."""
+
+    def __init__(self, where: str):
+        super().__init__(f"{where} is not a valid CSS selector")
+
+
+def check_picked_elements(**options: Optional[List[str]]) -> None:
+    """Raise InvalidSelectorError for a selector that the page's HTML cannot be searched with."""
+    for name, selectors in options.items():
+        for selector in selectors or []:
+            try:
+                soupsieve.compile(selector)
+            except (soupsieve.SelectorSyntaxError, NotImplementedError) as exc:
+                raise InvalidSelectorError(f"An entry of {name}") from exc
+
+
+_TIMEOUT_CATEGORIES = frozenset({"NavigationTimeout", "WaitForTimeout", "WaitForNavigationTimeout"})
+
+
 def _response_error(response: dict, command: str) -> HuginnRuntimeError:
-    return daemon_error(command, response.get("error"), response.get("detail"))
+    error = daemon_error(command, response.get("error"), response.get("detail"))
+    if daemon_category(error) in _TIMEOUT_CATEGORIES:
+        return StarSearchTimeoutError(command, response.get("error"), response.get("detail"))
+    return error
 
 
 def validate_egress_descriptor(
@@ -421,6 +507,15 @@ def validate_egress_descriptor(
     }
 
 
+# Names a caller can give for wait_for in place of a selector. navigate waits for the page to load.
+_LOAD_STATES = frozenset({"load", "domcontentloaded", "networkidle", "network-idle", "network_idle"})
+
+
+_LEAST_IDLE_S = 120
+_TIME_TO_SAY_SO_S = 0.1
+_LEAST_TRY_S = 1.0  # Another try with less time than this only bothers the site.
+
+
 async def _fetch_page(
     addr: str,
     url: str,
@@ -435,17 +530,27 @@ async def _fetch_page(
     locale: str = "en-US",
     allow_private_network: bool = False,
     navigation: Optional[dict[str, Any]] = None,
+    queue_until: float = 0.0,
 ) -> tuple[str, Optional[str], dict[str, Any]]:
     """Execute a complete scrape session over StarSearch's JSON-lines protocol.
 
     Every command response is checked.  The former bridge ignored navigation
     errors and then returned an empty/old document as a successful scrape.
 
+    While the browser is full, the daemon keeps a place in its line until
+    *queue_until* (time.monotonic).
+
     When *navigation* is a dict it is filled with what is known about the
     document that was read: ``final_url`` (after redirects), ``status`` (its
     own HTTP status), ``is_pdf``, and ``blank`` (a visitor sees nothing).
     ``asked`` is set just before the site is contacted. The first two are None when neither the daemon nor the page reports them.
     """
+    until = time.monotonic() + timeout
+
+    def seconds_left(at_most: float = timeout) -> int:
+        """Whole seconds, so that the daemon gives up first and says why."""
+        return max(1, int(min(at_most, until - time.monotonic())))
+
     host, _, port = addr.partition(":")
     # limit= raises asyncio's 64 KB readline cap so large SERPs/pages don't throw
     # "Separator is not found, and chunk exceed the limit".
@@ -454,10 +559,15 @@ async def _fetch_page(
         timeout=10.0,
     )
 
+    answers_due = 0
+
     async def send(obj: dict, *, expect_ok: bool = False) -> dict:
+        nonlocal answers_due
+        answers_due += 1
         writer.write((json.dumps(obj) + "\n").encode())
         await writer.drain()
         line = await asyncio.wait_for(reader.readline(), timeout=timeout + 15)
+        answers_due -= 1
         if not line:
             raise HuginnRuntimeError("StarSearch daemon closed the connection")
         response = json.loads(line.decode())
@@ -475,9 +585,64 @@ async def _fetch_page(
         status = await send({"v": 1, "cmd": "status"})
         return feature in ((status.get("result") or {}).get("features") or [])
 
+    async def check_selector(where: str, selector: str) -> None:
+        """Ask the browser, which knows more CSS than Huginn. The daemon would wait in vain for a bad one."""
+        script = (
+            "(() => { try { document.createDocumentFragment().querySelector("
+            f"{json.dumps(selector)}); return true; }} catch {{ return false; }} }})()"
+        )
+        if (await command("evaluate", script=script)).get("result", {}).get("value") is False:
+            raise InvalidSelectorError(where)
+
+    async def wait_for_element(selector: str, at_most: float = timeout) -> None:
+        """The daemon counts whole seconds, so the last part of one is counted here.
+
+        The page did come, and an error that says so keeps the blame off its site.
+        """
+        waiting = command("wait_for", selector=selector, timeout_s=seconds_left(at_most))
+        try:
+            await asyncio.wait_for(waiting, max(0.0, until - time.monotonic() - _TIME_TO_SAY_SO_S))
+        except asyncio.TimeoutError as exc:
+            raise StarSearchTimeoutError("wait_for", "WaitForTimeout") from exc
+
+    async def page_birth() -> Any:
+        """When the page in the browser began. None while it moves to another one."""
+        reply = await send({"v": 1, "cmd": "evaluate", "sid": sid, "script": "performance.timeOrigin"})
+        return (reply.get("result") or {}).get("value") if reply.get("ok") else None
+
+    async def press_for_real(selector: Optional[str], key: str, before: Any) -> Optional[str]:
+        """Press the key as a visitor does. "sent" when that sent a form or began to open another page."""
+        await command("evaluate", script=_WATCH_FORMS_SCRIPT)
+        await command("press_key", key=key, **({"selector": selector} if selector else {}))
+        if await page_birth() != before:
+            return "sent"
+        reply = await send({"v": 1, "cmd": "evaluate", "sid": sid, "script": _SENT_FORM_SCRIPT})
+        # A page that moved on just now cannot answer.
+        return "sent" if not reply.get("ok") or (reply.get("result") or {}).get("value") is True else None
+
+    async def press(selector: Optional[str], key: str) -> None:
+        before = await page_birth()
+        if key in _REAL_KEYS and await knows("press_key"):
+            outcome = await press_for_real(selector, key, before)
+        else:
+            reply = await command("evaluate", script=f"{_PRESS_SCRIPT}({json.dumps(selector)}, {json.dumps(key)})")
+            outcome = (reply.get("result") or {}).get("value")
+        if outcome == "sent":
+            for _ in range(_FORM_ANSWER_LOOKS):
+                if await page_birth() not in (None, before):
+                    break
+                await asyncio.sleep(_FORM_ANSWER_LOOK_S)
+            else:
+                outcome = "stayed"
+        if navigation is not None and outcome in _PRESS_NOTES:
+            navigation.setdefault("notes", []).append(_PRESS_NOTES[outcome])
+
     async def execute_action(action: dict) -> Optional[str]:
         action_type = _action_type(action)
         selector = action.get("selector")
+        # The daemon takes more than CSS for a click and for typing.
+        if selector and action_type in ("wait_for_selector", "press", "select"):
+            await check_selector(f"The selector of the {action_type} action", selector)
         if action_type == "click" and selector:
             await command("click", selector=selector, human=True)
         elif action_type == "type" and selector:
@@ -494,28 +659,11 @@ async def _fetch_page(
             await command("hover", selector=selector)
         elif action_type == "wait_for_selector" and selector:
             timeout_ms = int(action.get("timeout") or 10_000)
-            await command("wait_for", selector=selector, timeout_s=max(1, timeout_ms // 1000))
+            await wait_for_element(selector, timeout_ms / 1000)
         elif action_type == "wait":
             await asyncio.sleep(max(0, int(action.get("amount") or 1000)) / 1000)
         elif action_type == "press":
-            key = str(action.get("key") or "Enter")
-            if key in _REAL_KEYS and await knows("press_key"):
-                await command("press_key", key=key, **({"selector": selector} if selector else {}))
-                return None
-            # An older daemon has no real key press. The page hears this one, but Enter submits no form.
-            selector_js = json.dumps(selector) if selector else "null"
-            key_js = json.dumps(key)
-            await command(
-                "evaluate",
-                script=(
-                    "(() => { const el = "
-                    f"({selector_js} ? document.querySelector({selector_js}) : document.activeElement);"
-                    f" if (!el) throw new Error('press target missing');"
-                    f" for (const t of ['keydown','keypress','keyup'])"
-                    f" el.dispatchEvent(new KeyboardEvent(t, {{key:{key_js}, bubbles:true}}));"
-                    " return true; })()"
-                ),
-            )
+            await press(selector or None, str(action.get("key") or "Enter"))
         elif action_type == "select" and selector:
             values = action.get("values") or []
             await command(
@@ -547,6 +695,7 @@ async def _fetch_page(
                 "v": 1,
                 "cmd": "new_session",
                 "sid": None,
+                "wait_s": max(0, int(queue_until - time.monotonic())),
                 "opts": {
                     "proxy": proxy_options,
                     "locale": locale,
@@ -556,6 +705,9 @@ async def _fetch_page(
                         "form_submit": True,
                         "block_internal_network": True,
                         "allow_internal_network": allow_private_network,
+                        # A Huginn that dies holds the session this long. A wait
+                        # among the actions is idle time too.
+                        "max_idle_s": max(_LEAST_IDLE_S, int(timeout) + 30),
                     },
                 },
             },
@@ -589,7 +741,7 @@ async def _fetch_page(
 
         if navigation is not None:
             navigation.update(asked=True)
-        nav = await command("navigate", url=url, timeout_s=max(1, int(timeout)))
+        nav = await command("navigate", url=url, timeout_s=seconds_left())
         nav_result = _result_object(nav, "navigate")
         # The refusal first: a fault in the rest of the reply must not hide it.
         navigated_status = _http_status(nav_result.get("status"))
@@ -602,8 +754,9 @@ async def _fetch_page(
         if wait_for is not None:
             if isinstance(wait_for, (int, float)):
                 await asyncio.sleep(max(0, float(wait_for)) / 1000)
-            elif str(wait_for) not in {"networkidle", "network-idle", "network_idle", "domcontentloaded"}:
-                await command("wait_for", selector=str(wait_for), timeout_s=max(1, int(timeout)))
+            elif str(wait_for) not in _LOAD_STATES:
+                await check_selector("wait_for", str(wait_for))
+                await wait_for_element(str(wait_for))
 
         captured: Optional[str] = None
         for action in actions or []:
@@ -698,16 +851,69 @@ async def _fetch_page(
             )
         return html, captured, egress
     finally:
-        try:
-            if sid:
-                await send({"v": 1, "cmd": "close_session", "sid": sid}, expect_ok=True)
-        except Exception:
-            pass
-        writer.close()
-        try:
-            await writer.wait_closed()
-        except Exception:
-            pass
+        leaving = asyncio.create_task(_leave(reader, writer, sid, answers_due, timeout + 15))
+        _LEAVING.add(leaving)
+        leaving.add_done_callback(_LEAVING.discard)
+        if not answers_due:
+            await asyncio.shield(leaving)
+
+
+_LEAVING: set[asyncio.Task] = set()  # The event loop alone would forget a running task.
+
+
+async def _skip_lines(reader: asyncio.StreamReader, count: int) -> None:
+    for _ in range(count):
+        if not await reader.readline():
+            return
+
+
+async def _leave(
+    reader: asyncio.StreamReader, writer: asyncio.StreamWriter, sid: Optional[str], answers_due: int, timeout: float
+) -> None:
+    """Close the session and the connection.
+
+    The daemon finishes the command it is at before it reads this one, which can
+    take a while. A caller whose time is up does not wait for it.
+    """
+    try:
+        if sid:
+            writer.write((json.dumps({"v": 1, "cmd": "close_session", "sid": sid}) + "\n").encode())
+            await asyncio.wait_for(_skip_lines(reader, answers_due + 1), timeout)
+    except Exception:
+        pass
+    writer.close()
+    try:
+        await writer.wait_closed()
+    except Exception:
+        pass
+
+
+_HEADINGS = ["h1", "h2", "h3", "h4", "h5", "h6"]
+
+
+def _is_mostly_links(tag: Tag) -> bool:
+    """True for a box that is a menu or a list of other pages, whatever its heading says."""
+    links = [link.get_text(strip=True) for link in tag.find_all("a") if not link.find_parent(_HEADINGS)]
+    headings = sum(len(heading.get_text(strip=True)) for heading in tag.find_all(_HEADINGS))
+    text = len(tag.get_text(strip=True)) - headings
+    return len(links) > 1 and sum(map(len, links)) >= 0.8 * text
+
+
+def _remove_page_frame(root: Tag, *, is_main_part: bool) -> None:
+    """Remove the headers and side boxes that belong to the site and not to the text.
+
+    In the main part of a page a <header> holds the title and the author, and an
+    <aside> a warning or a note, so only menus go there. On a page that does not
+    mark its main part, nothing tells those from the site's own, so all go.
+    """
+    for aside in root.find_all("aside"):
+        if not is_main_part or _is_mostly_links(aside):
+            aside.decompose()
+    for header in root.find_all("header"):
+        belongs_to_text = header.find(_HEADINGS) or header.find_parent("article")
+        is_menu = header.find("nav") or _is_mostly_links(header)
+        if not is_main_part or (is_menu and not belongs_to_text):
+            header.decompose()
 
 
 def _html_to_scrapedata(
@@ -722,8 +928,9 @@ def _html_to_scrapedata(
     egress: Optional[dict[str, Any]] = None,
     final_url: Optional[str] = None,
     status_code: Optional[int] = None,
+    render_mode: str = "starsearch",
 ) -> ScrapeData:
-    """Mirror Scraper.lightweight_scrape's HTML -> ScrapeData conversion.
+    """Make the formats asked for from a page's HTML, however it was fetched.
 
     ``metadata.url`` is where the browser ended up; ``source_url`` is what was
     asked for. ``status_code`` is the daemon-reported document status, or 200
@@ -748,7 +955,7 @@ def _html_to_scrapedata(
         "language": language,
         "status_code": 200 if status_code is None else status_code,
         "status_code_reported": status_code is not None,
-        "render_mode": "starsearch",
+        "render_mode": render_mode,
     }
     if egress is not None:
         metadata["egress"] = egress
@@ -780,7 +987,10 @@ def _html_to_scrapedata(
     for selector in exclude_tags or []:
         for element in content_el.select(selector):
             element.decompose()
-    for tag in content_el.find_all(["script", "style", "nav", "footer", "header", "aside"]):
+    # A part that the caller picked, or a whole page, keeps each <header> and <aside>.
+    if only_main_content and not include_tags:
+        _remove_page_frame(content_el, is_main_part=content_el is main)
+    for tag in content_el.find_all(["script", "style", "nav", "footer"]):
         tag.decompose()
     for tag in content_el.find_all(class_=is_noise_class):
         tag.decompose()
@@ -810,9 +1020,16 @@ def _html_to_scrapedata(
     return result
 
 
-def _supplies_any(result: ScrapeData, formats: List[OutputFormat]) -> bool:
-    """Does a page with nothing to see still hold something that was asked for?"""
-    return any((
+def _gives_nothing(result: ScrapeData, formats: List[OutputFormat], *, is_blank: bool, picked: Any) -> bool:
+    """True when a page holds nothing of what was asked for.
+
+    A page without text is no such page when the site refused, or when the caller
+    *picked* elements: that part may be empty. A splash page has a picture and no text.
+    """
+    metadata = result.metadata or {}
+    refusal = metadata.get("blocked_by") or metadata["status_code"] >= 400
+    no_text = OutputFormat.MARKDOWN in formats and not result.markdown and not (refusal or picked)
+    return (is_blank or no_text) and not any((
         OutputFormat.LINKS in formats and result.links,
         OutputFormat.SCREENSHOT in formats and result.screenshot,
         OutputFormat.RAW_HTML in formats and has_elements(result.raw_html or ""),
@@ -840,8 +1057,9 @@ async def scrape(
     """Scrape via StarSearch. Returns ScrapeData, or None if unavailable/blocked.
 
     Retries transient failures (a crashed session, a dropped connection) with
-    backoff. While the browser is full it waits up to *timeout* for a session,
-    whatever *retries* says, and then raises BrowserBusyError. A page that holds
+    backoff while there is time: *timeout* is for all tries together. While the
+    browser is full it waits for a session, whatever *retries* says, and raises
+    BrowserBusyError when none came free in time. A page that holds
     nothing of what was asked for (e.g. an SSRF-blocked or genuinely blank page,
     or a PDF in the viewer) is treated as permanent: no retry, raises
     StarSearchEmptyPageError saying where the browser ended up.
@@ -850,7 +1068,8 @@ async def scrape(
     if not addr:
         return None
     formats = formats or [OutputFormat.MARKDOWN]
-    session_until = time.monotonic() + timeout
+    until = time.monotonic() + timeout
+    session_until = until - min(1.0, timeout / 10)  # One that opens at the very end reads nothing.
     for attempt in range(retries):
         navigation: dict[str, Any] = {}
         try:
@@ -862,7 +1081,6 @@ async def scrape(
                 _fetch_page,
                 addr,
                 url,
-                timeout=timeout,
                 actions=actions,
                 wait_for=wait_for,
                 scroll=scroll,
@@ -872,9 +1090,12 @@ async def scrape(
                 locale=locale,
                 allow_private_network=allow_private_network,
                 navigation=navigation,
+                queue_until=session_until,
             )
             async with browser_places.PAGE_PLACES.page(session_until):
-                html, screenshot_data, egress = await when_free(visit, session_until)
+                html, screenshot_data, egress = await when_free(
+                    lambda: visit(timeout=max(1.0, until - time.monotonic())), session_until
+                )
             empty = StarSearchEmptyPageError(url, navigation.get("final_url"), navigation.get("status"))
             has_picture = OutputFormat.SCREENSHOT in formats and screenshot_data
             if navigation.get("is_pdf") or not (html or has_picture):
@@ -893,16 +1114,16 @@ async def scrape(
                 final_url=navigation.get("final_url"),
                 status_code=navigation.get("status"),
             )
-            # A splash page has a picture and no text. Without this it was a success
-            # that gave nothing.
-            refusal = result.metadata.get("blocked_by") or (navigation.get("status") or 200) >= 400
-            chosen = include_tags or exclude_tags  # The caller may have picked an empty part.
-            no_text = OutputFormat.MARKDOWN in formats and not result.markdown and not (refusal or chosen)
-            if (navigation.get("blank") or no_text) and not _supplies_any(result, formats):
+            picked = include_tags or exclude_tags
+            if _gives_nothing(result, formats, is_blank=bool(navigation.get("blank")), picked=picked):
                 raise empty
+            if notes := navigation.get("notes"):
+                result.metadata["notes"] = notes
             return result
-        except (BrowserBusyError, CertificateInvalidError):
-            raise  # The time to wait for a session is used up, or a new one would get the same answer.
+        except (BrowserBusyError, InvalidSelectorError, CertificateInvalidError):
+            # The time to wait for a session is used up, the caller has to change the request,
+            # or a new session would get the same answer.
+            raise
         except StarSearchEmptyPageError as blank:
             if navigation.get("refused") and blank.status != 429:
                 raise StarSearchEmptyPageError(url, navigation.get("refused_at"), 429) from blank
@@ -916,9 +1137,10 @@ async def scrape(
             if daemon_category(exc) in _DOWNLOAD_CATEGORIES:
                 # Permanent: the address is a file. A new session is offered the same one.
                 raise FileDownloadError(url) from exc
-            if attempt == retries - 1:
+            pause = 0.4 * (attempt + 1)
+            if attempt == retries - 1 or time.monotonic() + pause + _LEAST_TRY_S > until:
                 raise
-            await asyncio.sleep(0.4 * (attempt + 1))
+            await asyncio.sleep(pause)
 
 
 def _decode_bing_url(href: str) -> str:
@@ -1113,6 +1335,17 @@ def _parse_ddg_serp(html: str, limit: int) -> List[Dict[str, str]]:
     return out
 
 
+# How the line above an empty list begins. A result can hold such words too, but further on.
+# A line in another language is not known, so that page counts as unreadable.
+_NO_RESULTS = re.compile(
+    r"\s*(?:(?:there (?:are|were)\s+)?no\s+(?:more\s+|web\s+)?results|not many great matches)\b", re.IGNORECASE
+)
+
+
+def _says_no_results(page: BeautifulSoup) -> bool:
+    return any(_NO_RESULTS.match(line) for line in (page.body or page).stripped_strings)
+
+
 STARSEARCH_SEARCH_ENGINES = {
     "bing": {
         "url": "https://www.bing.com/search?q={query}",
@@ -1137,15 +1370,16 @@ async def search_web(
     *,
     proxy: Optional[Dict[str, str]] = None,
     params: Optional[Dict[str, str]] = None,
+    queue_until: float = 0.0,
 ) -> List[Dict[str, Any]]:
     """Run one keyless, browser-rendered search engine through StarSearch.
 
     The engine URL is explicit and never substituted. A failure before the
     engine was contacted is tried again. Later ones are raised at once: a second
     request belongs to another turn in the search queue. An HTTP error and a
-    blank page are failures too, so Huginn can tell an unhealthy engine from a
-    valid empty result set. A bot check or a 429 is a SearchBlockedError. *params* are more
-    options for the engine's address, such as its time range.
+    blank page are failures too, and so is a page with no results that does not
+    say so. An empty list means that the engine said it has none. A bot check or a 429 is a SearchBlockedError. *params* are more
+    options for the engine's address, such as its time range. *queue_until* is as in _fetch_page().
     """
     config = STARSEARCH_SEARCH_ENGINES.get(engine)
     if config is None:
@@ -1160,7 +1394,9 @@ async def search_web(
     for attempt in range(retries):
         navigation: dict[str, Any] = {}
         try:
-            html, _, egress = await _fetch_page(addr, url, proxy=proxy, navigation=navigation)
+            html, _, egress = await _fetch_page(
+                addr, url, proxy=proxy, navigation=navigation, queue_until=queue_until
+            )
             navigation["asked"] = True
             if navigation.get("refused"):
                 raise too_many
@@ -1173,6 +1409,8 @@ async def search_web(
             results = config["parser"](html, limit)
             if not results and shows_nothing(page):
                 raise HuginnRuntimeError(f"{engine} returned an empty rendered document")
+            if not results and not _says_no_results(page):
+                raise HuginnRuntimeError(f"{engine} gave a page that shows no results and does not say there are none")
             return [{**result, "_egress": egress} for result in results]
         except SearchBlockedError:
             raise

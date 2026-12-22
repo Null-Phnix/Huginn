@@ -27,6 +27,7 @@ from .circuit_breaker import extract_domain
 from .errors import HuginnValueError
 from .models import ErrorCode, OutputFormat
 from .scraper import Scraper
+from .state import get_state
 from .utils import UnreadablePageError, require_page
 from .web_address import own_words, shown
 from .webhook import send_webhook_with_retry
@@ -305,7 +306,7 @@ class PageWatcher:
         return await self.compare(entry, snapshot)
 
     async def compare(self, entry: WatchEntry, snapshot: PageSnapshot) -> PageSnapshot:
-        """Keep a new version, and send the webhook when its text is another than the last one's."""
+        """Keep a new version, and start the webhook when its text is another than the last one's."""
         url, latest = entry.url, entry.latest_snapshot()
         if not latest or snapshot.content_hash == latest.content_hash:
             await self.store.add_snapshot(url, snapshot)
@@ -314,7 +315,10 @@ class PageWatcher:
         changes = compute_diff(latest.text_content, snapshot.text_content)
         await self.store.update_change(url, snapshot, changes)
         if entry.webhook_url:
-            await self._fire_change_webhook(entry.webhook_url, url, changes, snapshot, entry.change_count)
+            # A task of its own: the check can be cancelled, and a caller does not wait for the receiver.
+            get_state().background.start(
+                self._fire_change_webhook(entry.webhook_url, url, changes, snapshot, entry.change_count)
+            )
         return snapshot
 
     async def _fire_change_webhook(
@@ -365,6 +369,12 @@ class PageWatcher:
         task = asyncio.create_task(_monitor_loop())
         self._monitor_tasks[url] = task
         return task
+
+    def stop_all(self) -> None:
+        """Stop the background monitoring of every URL."""
+        for task in self._monitor_tasks.values():
+            task.cancel()
+        self._monitor_tasks.clear()
 
     async def stop_monitoring(self, url: str):
         """Stop background monitoring of a URL."""

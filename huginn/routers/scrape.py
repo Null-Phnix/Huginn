@@ -3,12 +3,13 @@
 import asyncio
 import logging
 import time
-from typing import Any, Optional
+from collections.abc import Coroutine
+from typing import Any, Optional, TypeVar
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from ..config import HuginnConfig
-from ..errors import text_of
+from ..errors import HuginnRuntimeError, text_of
 from ..link_text import link_text
 from ..models import ErrorCode, OutputFormat, ScrapeData, ScrapeRequest, ScrapeResponse
 from ..proxy import ProxyUnavailable
@@ -29,6 +30,8 @@ from ..web_address import own_words
 logger = logging.getLogger(__name__)
 
 DEFAULT_QUERY_CHARS = 8_000
+_LOOK_FOR_CALLER_S = 0.5
+T = TypeVar("T")
 
 
 def _cache_context(req: ScrapeRequest, egress_identity: Optional[dict] = None) -> dict:
@@ -42,6 +45,26 @@ def _cache_context(req: ScrapeRequest, egress_identity: Optional[dict] = None) -
     payload["_egress"] = egress_identity or {"mode": "direct"}
     payload["_egress_contract"] = EGRESS_CACHE_CONTRACT
     return payload
+
+
+class CallerLeftError(HuginnRuntimeError):
+    """Nobody waits for the answer any more."""
+
+    def __init__(self) -> None:
+        super().__init__("The caller left before the page was read")
+
+
+async def _while_caller_waits(request: Request, reading: Coroutine[Any, Any, T]) -> T:
+    """What *reading* gives. It stops when the caller hangs up, so no site is asked for nobody."""
+    task = asyncio.ensure_future(reading)
+    try:
+        while True:
+            if await request.is_disconnected():
+                raise CallerLeftError()
+            if (await asyncio.wait({task}, timeout=_LOOK_FOR_CALLER_S))[0]:
+                return task.result()
+    finally:
+        task.cancel()
 
 
 class PageChangedError(ValueError):
@@ -173,7 +196,7 @@ async def _do_scrape(request: Request, req: ScrapeRequest, config: HuginnConfig)
     try:
         proxy_lease = proxy_provider.acquire(session_key=domain)
         proxy_dict = proxy_lease.as_browser_proxy()
-        data = await scraper.scrape(
+        data = await _while_caller_waits(request, scraper.scrape(
             url=req.url,
             formats=formats,
             headers=req.headers,
@@ -194,7 +217,8 @@ async def _do_scrape(request: Request, req: ScrapeRequest, config: HuginnConfig)
             change_tracking=req.change_tracking,
             cookies=req.cookies,
             location=req.location.model_dump(exclude_none=True) if req.location else None,
-        )
+            timeout_covers_turn=True,
+        ))
         failure = scrape_failure(data)
         if failure:
             status, message = failure

@@ -6,6 +6,7 @@ import time
 from unittest.mock import MagicMock
 
 import pytest
+import uvicorn
 from httpx import ASGITransport, AsyncClient
 
 from huginn import browser_places, scraper, starsearch_scrape
@@ -13,7 +14,7 @@ from huginn.api import create_app
 from huginn.browser_places import BrowserBusyError, PagePlaces, shared_places
 from huginn.circuit_breaker import CircuitBreaker
 from huginn.config import SearchConfig
-from huginn.domain_rate_limiter import DomainRateLimiter
+from huginn.domain_rate_limiter import DomainLimitConfig, DomainRateLimiter
 from huginn.errors import StarSearchError
 from huginn.models import ErrorCode, SearchRequest
 from huginn.routers import search as search_router
@@ -34,6 +35,23 @@ class Daemon:
     def __init__(self, capacity):
         self.capacity, self.open, self.peak, self.refused, self.visited = capacity, 0, 0, 0, 0
         self.visit_takes = 0.03
+        self.has_line = False  # A daemon of today keeps a place for who asks with wait_s.
+        self.never_loads = False
+        self.asked_for = []  # What came with each new_session.
+        self.stuck = None  # An event: a visit that began has no answer before it.
+        self.began = asyncio.Event()
+
+    async def _stand_in_line(self, message):
+        until = time.monotonic() + message.get("wait_s", 0)
+        while self.has_line and self.open >= self.capacity and time.monotonic() < until:
+            await asyncio.sleep(0.01)
+
+    async def _visit(self, message):
+        self.began.set()
+        if self.stuck:
+            await self.stuck.wait()
+            return
+        await asyncio.sleep(message["timeout_s"] if self.never_loads else self.visit_takes)
 
     def _answer(self, message):
         command = message.get("cmd")
@@ -52,6 +70,8 @@ class Daemon:
             self.open -= 1
         if command == "navigate":
             self.visited += 1
+            if self.never_loads:
+                return {"ok": False, "error": "NavigationTimeout"}
             return {"ok": True, "result": {"url": message["url"], "status": 200}}
         if command == "get_content":
             return {"ok": True, "result": {"html": "<main><p>Cats purr when they are calm.</p></main>"}}
@@ -61,9 +81,11 @@ class Daemon:
         while line := await reader.readline():
             message = json.loads(line)
             if message.get("cmd") == "new_session":
+                self.asked_for.append(message)
                 await asyncio.sleep(0.03)
+                await self._stand_in_line(message)
             if message.get("cmd") == "navigate":
-                await asyncio.sleep(self.visit_takes)
+                await self._visit(message)
             writer.write((json.dumps(self._answer(message)) + "\n").encode())
         writer.close()
 
@@ -88,10 +110,24 @@ class TestPage:
     async def test_full_browser_is_waited_for_without_any_retries_asked_for(self, daemon):
         daemon.open = daemon.capacity
         reading = asyncio.create_task(page_scraper().scrape(PAGE, max_retries=0, timeout=5000))
-        while daemon.refused < 2:
-            await asyncio.sleep(0.01)
+        await until(lambda: daemon.refused > 1)
         daemon.open -= 1
         assert "Cats purr" in (await reading).markdown
+
+    async def test_daemon_with_a_line_keeps_the_place(self, daemon):
+        daemon.open, daemon.has_line = daemon.capacity, True
+        reading = asyncio.create_task(page_scraper().scrape(PAGE, max_retries=0, timeout=5000))
+        await until(lambda: daemon.asked_for)
+        await asyncio.sleep(0.1)
+        daemon.open -= 1
+        assert "Cats purr" in (await reading).markdown
+        assert daemon.refused == 0
+        assert len(daemon.asked_for) == 1
+        assert 1 <= daemon.asked_for[0]["wait_s"] <= 5
+
+    async def test_session_of_a_huginn_that_died_does_not_stay_for_an_hour(self, daemon):
+        await page_scraper().scrape(PAGE)
+        assert 120 <= daemon.asked_for[0]["opts"]["capabilities"]["max_idle_s"] <= 300
 
     async def test_wait_ends_with_the_time_of_the_request(self, daemon):
         daemon.open, began = daemon.capacity, time.monotonic()
@@ -111,6 +147,88 @@ class TestPage:
             await page_scraper(breaker, limiter).scrape(PAGE)
         assert (await breaker.get_stats())["cats.example"]["total_failures"] == 0
         assert limiter.get_current_rate("cats.example") == 1.0
+
+
+class TestTimeout:
+    """The timeout is for the whole request, and nothing goes on after it."""
+
+    async def test_all_tries_share_it(self, daemon):
+        daemon.never_loads, began = True, time.monotonic()
+        with pytest.raises(StarSearchError, match="NavigationTimeout"):
+            await page_scraper().scrape(PAGE, max_retries=3, timeout=2000)
+        assert daemon.visited == 1
+        assert time.monotonic() - began < 3
+
+    async def test_session_is_closed_after_a_command_with_no_answer(self, daemon):
+        daemon.stuck = asyncio.Event()
+        with pytest.raises(asyncio.TimeoutError, match="No answer within 1000 ms"):
+            await page_scraper().scrape(PAGE, max_retries=3, timeout=1000)
+        assert daemon.open == 1
+        daemon.stuck.set()
+        await until(lambda: daemon.open == 0)
+        assert len(daemon.asked_for) == 1
+
+    async def test_pages_of_a_crawl_wait_for_their_turn_as_long_as_it_takes(self, daemon):
+        limiter = taken_turns()
+        reading = asyncio.create_task(page_scraper(limiter=limiter).scrape(PAGE, timeout=1000))
+        await asyncio.sleep(1.2)
+        assert not reading.done()
+        limiter.set_domain_config("cats.example", DomainLimitConfig(requests_per_minute=600, burst_size=5))
+        assert "Cats purr" in (await asyncio.wait_for(reading, 5)).markdown
+
+
+def taken_turns():
+    """A limiter that gives cats.example no turn for the next minute."""
+    limiter = DomainRateLimiter()
+    limiter.set_domain_config("cats.example", DomainLimitConfig(requests_per_minute=1, burst_size=1))
+    limiter._get_bucket("cats.example").tokens = 0.0
+    limiter._get_bucket("cats.example").request_timestamps.append(time.monotonic())
+    return limiter
+
+
+async def until(happened):
+    async with asyncio.timeout(5):
+        while not happened():
+            await asyncio.sleep(0.01)
+
+
+@pytest.fixture
+async def service(daemon, monkeypatch):
+    """The real server on a port of its own, because only a socket can hang up."""
+    monkeypatch.setattr("huginn.security.validate_public_url", _any_address)
+    monkeypatch.setattr("huginn.scraper.validate_public_url", _any_address)
+    monkeypatch.setattr("huginn.cache.get_cached_scrape_result", _nothing)
+    server = uvicorn.Server(uvicorn.Config(create_app(), host="127.0.0.1", port=0, log_level="error", lifespan="off"))
+    get_state().browser = MagicMock(backend="starsearch", allow_playwright_fallback=False, allow_private_network=False)
+    running = asyncio.create_task(server.serve())
+    await until(lambda: server.started)
+    port = server.servers[0].sockets[0].getsockname()[1]
+    async with AsyncClient(base_url=f"http://127.0.0.1:{port}") as client:
+        yield client
+    server.should_exit = True
+    await running
+    reset_state()
+
+
+class TestCaller:
+    async def test_nothing_is_asked_for_a_caller_who_left(self, service, daemon):
+        daemon.stuck = asyncio.Event()
+        asking = asyncio.create_task(service.post("/v1/scrape", json={"url": "https://left.example/", "timeout": 60000}))
+        await daemon.began.wait()
+        asking.cancel()
+        await asyncio.sleep(1)  # Longer than it takes to notice.
+        daemon.never_loads = True
+        daemon.stuck.set()
+        await asyncio.sleep(1)  # Longer than the pause before another try.
+        assert daemon.open == 0
+        assert len(daemon.asked_for) == 1
+
+    async def test_page_whose_turn_does_not_come_is_a_timeout(self, service, daemon, monkeypatch):
+        monkeypatch.setattr(scraper, "get_domain_rate_limiter", taken_turns)
+        answer = (await service.post("/v1/scrape", json={"url": PAGE, "timeout": 1000})).json()
+        assert (answer["success"], answer["error_code"]) == (False, "timeout")
+        assert "no turn within 1000 ms" in answer["error"]
+        assert daemon.asked_for == []
 
 
 class FullBrowser:
@@ -136,6 +254,17 @@ class TestSearch:
         found = await Searcher(None, health_registry=health, queue=queue).search("cats purr", scrape_results=False)
         assert found[0].metadata["engine"] == "duckduckgo"
         assert health.snapshot()["duckduckgo"].status == "healthy"
+
+    async def test_search_stands_in_the_same_line_as_the_pages(self, daemon):
+        """A free session goes to the line first, so a search that only looks now and then would never get one."""
+        daemon.open, daemon.has_line = daemon.capacity, True
+        queue = SearchQueue(SearchConfig(gap_seconds=0, wait_seconds=5))
+        asking = asyncio.create_task(
+            Searcher(None, health_registry=SearchEngineHealthRegistry(), queue=queue).search("cats", scrape_results=False)
+        )
+        await until(lambda: daemon.asked_for)
+        asking.cancel()
+        assert 1 <= daemon.asked_for[0]["wait_s"] <= 5
 
     async def test_route_says_that_the_browser_is_full(self, monkeypatch):
         browser = FullBrowser(monkeypatch, tries=1000)

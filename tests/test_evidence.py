@@ -12,7 +12,6 @@ from httpx import ASGITransport, AsyncClient
 from huginn import evidence as evidence_module
 from huginn import official
 from huginn.api import create_app
-from huginn.errors import StarSearchError
 from huginn.evidence import Candidate, gather, spread_over_sites
 from huginn.models import (
     ScrapeData,
@@ -24,6 +23,7 @@ from huginn.models import (
 from huginn.official import Found, Hit, NothingToSearchError, OfficialSourceError
 from huginn.routers import evidence as evidence_router
 from huginn.routers.scrape import _page_response
+from huginn.starsearch_scrape import StarSearchTimeoutError
 from huginn.utils import UnreadablePageError
 
 
@@ -297,7 +297,7 @@ class TestRoute:
 
         async def scrape(request, req, config):
             answer = await read_page(request, req, config)
-            code = UnreadablePageError.because(StarSearchError("navigate", "NavigationTimeout"), slow).code
+            code = UnreadablePageError.because(StarSearchTimeoutError("navigate", "NavigationTimeout"), slow).code
             return ScrapeResponse(success=False, error="Timed out", error_code=code) if req.url == slow else answer
 
         async def opened(**body):

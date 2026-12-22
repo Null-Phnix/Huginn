@@ -149,7 +149,7 @@ async def test_schedule_that_cannot_start(failure):
     scheduler._start_job = AsyncMock(side_effect=failure)
     schedule = {"id": "s", "name": "n", "job_type": "sweep", "request": {}, "webhook_url": None, "cron": None, "interval_seconds": 60}
     store.is_unfinished.return_value = False
-    assert await scheduler._fire_schedule(schedule) is False
+    assert await scheduler._fire_schedule(schedule, turn="now") is False
 
 
 async def test_page_and_actions_of_playwright(failure):

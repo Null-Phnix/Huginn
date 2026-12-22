@@ -44,7 +44,6 @@ from .searcher import configure_search
 from .state import get_state, limiter, reset_state
 from .tasks import end_interrupted_jobs, register_scheduler_handlers, stop_jobs
 from .utils import make_verify_api_key
-from .web_address import shown
 
 logger = logging.getLogger(__name__)
 
@@ -99,12 +98,9 @@ async def lifespan(app: FastAPI):
     # Cleanup
     logger.info("Shutting down Huginn...")
     await state.scheduler.stop()  # First, because it starts jobs.
-    await stop_jobs()
-    # Stop all watch monitoring tasks
     if state.watcher:
-        for url, task in list(state.watcher._monitor_tasks.items()):
-            task.cancel()
-            logger.info(f"Stopped monitoring {shown(url)}")
+        state.watcher.stop_all()  # Before the wait for the webhooks, because it starts some.
+    await stop_jobs()
     from .routers.browser_sessions import close_all_browser_sessions
     browser_session_drain = await close_all_browser_sessions()
     if browser_session_drain["failed"]:

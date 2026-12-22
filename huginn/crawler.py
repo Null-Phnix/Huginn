@@ -44,6 +44,11 @@ def content_hash(text: str) -> str:
 MAX_ROBOTS_BYTES = 2 * 1024 * 1024
 
 
+def _same_site(host: str, other: str) -> bool:
+    """Whether two hosts are one site: a leading "www." makes no difference."""
+    return host.lower().removeprefix("www.") == other.lower().removeprefix("www.")
+
+
 def _robots_match(pattern: str, path: str) -> bool:
     """Whether a robots.txt rule covers a path. "*" is any text, and "$" at the end is the end of the path.
 
@@ -156,7 +161,7 @@ class _Run:
 
     def add(self, url: str, depth: int) -> None:
         """Queue an address. The own site goes first, then the shallow pages, then the short addresses."""
-        priority = (urlparse(url).netloc != self.host, depth, len(url))
+        priority = (not _same_site(urlparse(url).netloc, self.host), depth, len(url))
         heapq.heappush(self.waiting, (priority, next(self.order), url, depth))
 
 
@@ -376,7 +381,7 @@ class Crawler:
             await asyncio.sleep(self.delay)
         try:
             page = await self._read(url, run)
-            if page is not None and await self._may_stay_where_it_landed(page, depth, run):
+            if page is not None and await self._may_stay_where_it_landed(url, page, depth, run):
                 if self.skip_duplicates and page.markdown and self.is_duplicate(page.markdown, self._seen_hashes):
                     logger.info("Skipping duplicate content: %s", shown(url))
                 else:
@@ -390,7 +395,9 @@ class Crawler:
 
     async def _read(self, url: str, run: _Run) -> Optional[ScrapeData]:
         """The page, or None when it was refused or failed. The errors then say why."""
-        if not await self._robots_let_in(url, run):
+        if not await self._robots_allows(url):
+            logger.info("Skipping robots.txt-disallowed URL: %s", shown(url))
+            run.result.errors.append(f"{shown(url)}: blocked by robots.txt")
             return None
         page = await self.scraper.scrape(url=url, **run.page_options)
         failure = scrape_failure(page)
@@ -401,19 +408,11 @@ class Crawler:
             return None
         return page
 
-    async def _robots_let_in(self, url: str, run: _Run) -> bool:
-        """Whether robots.txt allows the address. A refusal is noted in the errors."""
-        if await self._robots_allows(url):
-            return True
-        logger.info("Skipping robots.txt-disallowed URL: %s", shown(url))
-        run.result.errors.append(f"{shown(url)}: blocked by robots.txt")
-        return False
-
-    async def _may_stay_where_it_landed(self, page: ScrapeData, depth: int, run: _Run) -> bool:
-        """Whether the crawl may use a page from the address a redirect led to.
+    async def _may_stay_where_it_landed(self, url: str, page: ScrapeData, depth: int, run: _Run) -> bool:
+        """Whether the crawl may use a page from the address a redirect led to. The errors say why not.
 
         The start page names the site to crawl by it. Any other page has to
-        land where a link would have been followed.
+        land on that site and on a path the request allows.
         """
         metadata = page.metadata or {}
         if not metadata.get("redirected"):
@@ -423,10 +422,13 @@ class Crawler:
         run.result.visited.add(normalized)
         if depth == 0:
             self._crawl_the_site_of(landed, run)
-        elif not self._should_follow(normalized, run.host, depth, base_path_prefix=run.path_prefix):
-            logger.info("Skipping a page that redirects out of the crawl: %s", shown(landed))
+        elif not self._in_scope(normalized, run.host, run.path_prefix):
+            run.result.errors.append(f"{shown(url)}: redirected out of the crawl, to {shown(landed)}")
             return False
-        return await self._robots_let_in(landed, run)
+        if not await self._robots_allows(landed):
+            run.result.errors.append(f"{shown(url)}: redirected to {shown(landed)}, which robots.txt blocks")
+            return False
+        return True
 
     def _crawl_the_site_of(self, landed: str, run: _Run) -> None:
         parts = urlparse(landed)
@@ -489,8 +491,13 @@ class Crawler:
         if any(path_lower.endswith(ext) for ext in skip_extensions):
             return False
 
+        return self._in_scope(url, base_domain, base_path_prefix)
+
+    def _in_scope(self, url: str, base_domain: str, base_path_prefix: str) -> bool:
+        """Whether an address is on the site and on a path that this crawl was asked for."""
+        parsed = urlparse(url)
         # External link check
-        if not self.allow_external and parsed.netloc != base_domain:
+        if not self.allow_external and not _same_site(parsed.netloc, base_domain):
             return False
 
         # Backward crawling check (subpaths only by default)

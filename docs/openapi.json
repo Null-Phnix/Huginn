@@ -8941,7 +8941,8 @@
                 "type": "null"
               }
             ],
-            "title": "Metadata"
+            "title": "Metadata",
+            "description": "What the engine and the page say. When the page could not be read: error and error_code, and status_code and blocked_by when they are known."
           }
         },
         "type": "object",

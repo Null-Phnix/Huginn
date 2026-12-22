@@ -173,21 +173,21 @@ class Scheduler:
                 schedule = self._row_to_schedule(row)
                 if not schedule["enabled"] or not schedule["next_run"] or schedule["next_run"] > now:
                     continue
-                if await self._fire_schedule(schedule):
+                if await self._fire_schedule(schedule, turn=row["next_run"]):
                     fired_ids.append(schedule["id"])
             except Exception as e:  # The other schedules still have their turn.
                 logger.error("Schedule %s failed: %s", row["id"], own_words_and_place(e))
         return fired_ids
 
-    async def _fire_schedule(self, schedule: Dict[str, Any]) -> bool:
-        """Start the job of a due schedule.
+    async def _fire_schedule(self, schedule: Dict[str, Any], turn: str) -> bool:
+        """Start the job of a due schedule. *turn* is its next run as the tick read it.
 
         False when it could not start, when its last job still runs, or when it
-        was paused or deleted since the tick began.
+        was paused, resumed or deleted since the tick began.
         """
         schedule_id = schedule["id"]
         # Before the start, so that one that cannot start waits for its next turn too.
-        if not await self.job_store.take_turn(schedule_id, _next_turn(schedule)):
+        if not await self.job_store.take_turn(schedule_id, turn, _next_turn(schedule)):
             return False
         last_job = self._last_job.get(schedule_id)
         if last_job and await self.job_store.is_unfinished(last_job):

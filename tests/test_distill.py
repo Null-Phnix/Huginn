@@ -197,10 +197,41 @@ async def test_pages_stand_between_markers_that_no_page_can_know(client, site, m
     assert not any(text in prompt.split(inside[0][1])[0] for text in ("Vase", "Forget"))
 
 
-async def test_part_of_a_list_that_was_cut_off_is_no_answer(client, model):  # noqa: F811
-    model.answer = lambda prompt: 'By [1]: [{"name": "Lamp"}, {"name": "Va'
-    done = await _distill(client, schema=None, max_retries=1)
-    assert done["status"] == "failed" and "no complete JSON" in done["error"]
+LAMPS = {"type": "array", "items": SCHEMA}
+
+
+@pytest.mark.parametrize(
+    ("schema", "answer", "reason"),
+    [
+        (None, 'By [1]: [{"name": "Lamp"}, {"name": "Va', "no complete JSON"),
+        (LAMPS, 'As in [1]: [{"name": "Lamp"}, {"name": "Va', "no complete JSON"),
+        (LAMPS, 'Like [{"name": "Example"}], so: [', "no complete JSON"),
+        (SCHEMA, 'Like {"name": "Example"}, so: {"name": "Lamp", "pri', "no complete JSON"),
+        (LAMPS, "The page [1] names no lamps: []", "found nothing"),
+        (LAMPS, "The page says so in [1, 2].", "a list of other things"),
+        (None, "The page says so in [1, 2].", "a list of other things"),
+    ],
+)
+async def test_example_or_citation_is_not_taken_for_the_answer(client, model, schema, answer, reason):  # noqa: F811
+    model.answer = lambda prompt: answer
+    done = await _distill(client, schema=schema, max_retries=2)
+    assert done["status"] == "failed" and reason in done["error"]
+    assert len(model.asked) == 2
+
+
+@pytest.mark.parametrize(
+    ("schema", "answer", "data"),
+    [
+        (SCHEMA, 'Like {"name": "A much longer example"}: {"name": "Lamp"}', {"name": "Lamp"}),
+        (SCHEMA, '{"name": "Lamp"} is what I found, and {"price": "none"} is not.', {"name": "Lamp"}),
+        (LAMPS, 'Like [{"name": "A much longer example"}], by [1-3]: [{"name": "Lamp"}] [2]', [{"name": "Lamp"}]),
+        (None, 'By [1]: [{"name": "Lamp"}] [2]', [{"name": "Lamp"}]),
+    ],
+)
+async def test_last_value_that_fits_the_schema_is_the_answer(client, model, schema, answer, data):  # noqa: F811
+    model.answer = lambda prompt: answer
+    assert (await _distill(client, schema=schema))["data"]["data"] == data
+    assert len(model.asked) == 1
 
 
 async def test_schema_of_a_list_gives_a_list(client, model):  # noqa: F811

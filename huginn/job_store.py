@@ -154,7 +154,7 @@ class JobStore:
         return await cursor.fetchone() is not None
 
     async def fail_interrupted_jobs(self) -> List[dict]:
-        """End the jobs that ran when the service stopped, and return the `id` and `request_json` of each.
+        """End the jobs that ran when the service stopped, and return `id`, `request_json` and `created_at` of each.
 
         Only the service may call this, before it starts a job. Another process,
         such as the command line, opens the same database while those jobs run.
@@ -162,7 +162,7 @@ class JobStore:
         now = datetime.now(timezone.utc).isoformat()
         cursor = await self._db.execute(
             f"UPDATE jobs SET status = 'failed', error = ?, updated_at = ?, {_KEEP_FROM} "
-            f"WHERE {_UNFINISHED} RETURNING id, request_json",
+            f"WHERE {_UNFINISHED} RETURNING id, request_json, created_at",
             (INTERRUPTED, now, now),
         )
         interrupted = [dict(row) for row in await cursor.fetchall()]
@@ -249,11 +249,11 @@ class JobStore:
         )
         await self._db.commit()
 
-    async def take_turn(self, schedule_id: str, next_run: Optional[datetime]) -> bool:
-        """Move a due schedule on to its next turn. False when it is paused or deleted by now."""
+    async def take_turn(self, schedule_id: str, turn: str, next_run: Optional[datetime]) -> bool:
+        """Move a schedule on from *turn*, its stored next run. False when it was paused, resumed or deleted since."""
         cursor = await self._db.execute(
-            "UPDATE schedules SET next_run = ? WHERE id = ? AND enabled = 1",
-            (next_run.isoformat() if next_run else None, schedule_id),
+            "UPDATE schedules SET next_run = ? WHERE id = ? AND next_run = ?",
+            (next_run.isoformat() if next_run else None, schedule_id, turn),
         )
         await self._db.commit()
         return cursor.rowcount > 0

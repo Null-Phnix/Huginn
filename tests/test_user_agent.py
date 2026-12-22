@@ -25,20 +25,13 @@ def visitors():
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            self.answer()
-
-        def do_HEAD(self):
-            self.answer()
-
-        def answer(self):
             seen.append(self.headers["User-Agent"])
             body = b"<main><p>" + b"Cats purr. " * 50 + b"</p></main>"
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            if self.command == "GET":
-                self.wfile.write(body)
+            self.wfile.write(body)
 
         def log_message(self, *_):
             pass
@@ -68,7 +61,7 @@ async def test_every_direct_request_gives_the_name_and_only_the_contact_that_was
     await scraper.close()
     await fetch_file(address, allow_private=True)
 
-    assert len(seen) == 3  # The two of a light scrape, and a download.
+    assert len(seen) == 2  # A light scrape, and a download.
     assert set(seen) == {f"{NAME} ({contact})" if contact else NAME}
     assert BrowserManager(config=HuginnConfig().browser).user_agent == seen[0]
 
