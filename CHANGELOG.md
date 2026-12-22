@@ -38,12 +38,27 @@
 - `uv.lock` covers Python 3.11.5 and newer. The package still installs on Python 3.10.
 - The Compose file looks for the key files below `$HOME`.
 - README, quick start, contributing guide and MCP guide describe Huginn as it is now, and what works without StarSearch.
+- **A crawl that read no page is `failed`**, with `success: false` and the reason in `error`. It was `completed` with nothing in it. When only some pages failed it is `completed` with `partial: true`, and `warnings` names each page that was not read. The end of a stream says the same.
+- Cancelling an unknown job is a 404. The answer to a cancel has `id` and `status`.
+- A schedule that could never run is refused when it is made: a bad cron expression, an interval of 0, an unknown `job_type`, or a wrong or unknown field in `request`, which is named.
+- A crawl with a `limit` below 1 or a `max_depth` below 0 is refused. A `limit` of 0 used to mean 100.
+- Pydantic 2.12 or newer is needed.
 - An engine that answers with a bot check or HTTP 429 is left alone for 5 minutes at once, and twice as long each time it happens again, up to one hour. It was 30 seconds, after two failures.
 - An engine is asked once in each turn. A failed page was asked for three times within two seconds before.
 - `/v1/research` waits for the same queue before it reads Bing.
 - **Brave is asked only by name.** It hides the addresses of its results on purpose, so it never gave one. The answer is now `links_hidden` in place of "no web results", and it does not count against the engine. Huginn does not follow the hidden links.
 
 ### Fixed
+- **Schedules fire.** None ever did, and `GET /v1/schedule` failed as soon as one existed. A schedule made with `enabled: false` is stored, `sweep` works as a `job_type`, and a long job no longer holds up the other schedules. Pause and resume a schedule from an older version once, to give it a next run.
+- **Webhooks arrive** when a crawl, an extraction or a batch job ends. The first two never sent one, and a batch with one ended as `failed`.
+- **A crawl keeps to its `limit`.** It could read twice as many pages. `max_depth: 0` reads only the start page.
+- A cancelled crawl, and a stream whose client left, stop reading at once.
+- A crawl goes on when its start address redirects, for example to `www`. It stopped after one page.
+- `robots.txt` rules count when several agents share them, and when they hold `*`, `$` or a comment.
+- Cancelling a job that is over no longer hides its result. A job that a restart cut off is `failed`, and no longer runs for ever.
+- Finished jobs are deleted one hour after they end, as was always meant. Older ones go at the first start of this version.
+- Ctrl-C works again after crawls that overlapped.
+- A bad address in `/v1/flock` is the error `invalid_url`.
 - A very long introduction without a full stop no longer runs into the info table below it, and Chinese and Japanese sentences count as sentences when a text is cut.
 - **One slow page held up an answer**: `/v1/evidence` read its pages in groups, so a page that failed was replaced only when the whole group was done. It is now replaced at once. When a page has not loaded after 8 seconds, one more is opened beside it, and the first to give evidence are taken. A page that was left is named in `skipped`, and loads on into the cache.
 - The status of a page is the one the site sent. A missing page or a bot check no longer counts as a success.
@@ -62,6 +77,7 @@
 - **Search results that fit the question go first.** A page of results passes when 3 in 10 fit, and the other 7 were read as well. Each result now says how it fits in `metadata.fit` (`full`, `partial` or `none`). One that shares no word with the question is listed, and its page is not read. `/v1/evidence` names it in `skipped`.
 
 ### Security
+- `robots.txt` is fetched only from public addresses, checked again at each redirect, like a page.
 - Raised the locked packages with known vulnerabilities: aiohttp, black, certifi, filelock, mcp, multidict, oauthlib, opentelemetry-api, pyasn1, PyJWT, soupsieve and urllib3.
 - `orjson` has three open advisories and no fixed version. It comes with ChromaDB, and the way Huginn uses ChromaDB does not call it.
 - Queries, fragments, user names and passwords in addresses are kept out of logs and errors. Failed jobs no longer repeat a library's error text.

@@ -448,7 +448,7 @@
           "Crawl"
         ],
         "summary": "Cancel Crawl",
-        "description": "Cancel a running crawl job.",
+        "description": "Cancel a running crawl job. One that is over keeps its result, and `status` says how it ended.",
         "operationId": "cancel_crawl_v1_sweep__job_id__delete",
         "parameters": [
           {
@@ -482,7 +482,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/JobCancelResponse"
+                }
               }
             }
           },
@@ -1047,7 +1049,7 @@
           "Jobs"
         ],
         "summary": "Delete Job",
-        "description": "Delete a job.",
+        "description": "Delete a job and its result. One that still runs is stopped.",
         "operationId": "delete_job_v1_jobs__job_id__delete",
         "parameters": [
           {
@@ -1445,7 +1447,7 @@
           "Schedule"
         ],
         "summary": "Create Schedule",
-        "description": "Create a new crawl/distill schedule.",
+        "description": "Create a schedule. `job_type` is `sweep` (or `crawl`), `distill` or `flock`, and `request` is its body.\n\nWith `enabled: false` it is stored paused, and resume starts it.",
         "operationId": "create_schedule_v1_schedule_post",
         "parameters": [
           {
@@ -2612,7 +2614,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/JobCancelResponse"
+                }
               }
             }
           },
@@ -2669,7 +2673,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/JobCancelResponse"
+                }
               }
             }
           },
@@ -3040,7 +3046,7 @@
           "Batch"
         ],
         "summary": "Cancel Batch Scrape Alias",
-        "description": "Cancel an in-flight batch scrape.",
+        "description": "Cancel a running batch. One that is over keeps its result, and `status` says how it ended.",
         "operationId": "cancel_batch_scrape_alias_v1_batch_scrape__job_id__delete",
         "parameters": [
           {
@@ -3074,7 +3080,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/JobCancelResponse"
+                }
               }
             }
           },
@@ -4851,24 +4859,28 @@
           "max_depth": {
             "anyOf": [
               {
-                "type": "integer"
+                "type": "integer",
+                "minimum": 0.0
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Max Depth"
+            "title": "Max Depth",
+            "description": "How many links away from the start page. 0 is the start page alone."
           },
           "limit": {
             "anyOf": [
               {
-                "type": "integer"
+                "type": "integer",
+                "minimum": 1.0
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Limit"
+            "title": "Limit",
+            "description": "The most pages to return."
           },
           "allow_backward_crawling": {
             "type": "boolean",
@@ -5894,6 +5906,30 @@
         "title": "IgnoredSearchFilter",
         "description": "A filter the caller asked for that the results do not keep to, and why."
       },
+      "JobCancelResponse": {
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "title": "Success"
+          },
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "status": {
+            "$ref": "#/components/schemas/JobStatus",
+            "description": "How the job ended. A job that was over before the cancel keeps its state and result."
+          }
+        },
+        "type": "object",
+        "required": [
+          "success",
+          "id",
+          "status"
+        ],
+        "title": "JobCancelResponse",
+        "description": "The answer to a cancel, of a crawl or of a batch."
+      },
       "JobStatus": {
         "type": "string",
         "enum": [
@@ -6403,7 +6439,7 @@
           "job_type": {
             "type": "string",
             "title": "Job Type",
-            "description": "Type of job: sweep, distill, flock, or probe"
+            "description": "Type of job: sweep (or crawl), distill, or flock"
           },
           "cron": {
             "anyOf": [
@@ -6433,7 +6469,7 @@
             "additionalProperties": true,
             "type": "object",
             "title": "Request",
-            "description": "The job request body to execute"
+            "description": "The body of that job's own request. An unknown or wrong field is refused."
           },
           "webhook_url": {
             "anyOf": [
