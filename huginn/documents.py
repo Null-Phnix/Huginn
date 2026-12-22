@@ -43,7 +43,6 @@ _reader_limit: RunVar[CapacityLimiter] = RunVar("pdf_reader_limit")
 # How a complete PDF ends. An HTML page that quotes one still has tags to close.
 _PDF_END = re.compile(rb"startxref\s+\d+\s+%%EOF[^<]*\Z")
 _REDIRECT_STATUSES = {301, 302, 303, 307, 308}
-_SECRET_HEADERS = {"authorization", "cookie"}
 _HEADERS = {
     "User-Agent": "Huginn/Bot (+https://huginn.dev/bot)",
     "Accept": "application/pdf,*/*;q=0.5",
@@ -126,17 +125,22 @@ async def fetch_file(
     allow_private: bool = False,
     max_bytes: int = MAX_DOCUMENT_BYTES,
     headers: Optional[dict[str, str]] = None,
+    callers_headers: Optional[dict[str, str]] = None,
     proxy: Optional[dict[str, str]] = None,
     with_error_pages: bool = False,
 ) -> FetchedFile:
     """Download one file directly, or through an HTTP *proxy*.
 
+    *headers* go to every site on the way. *callers_headers* can hold a secret
+    under any name, so a redirect to another site does not get them.
     The body of an HTTP error is left out, unless *with_error_pages* asks for it.
     Raises DocumentFetchError when it does not arrive, DocumentError when it is
     a PDF over the size limit, and ValueError when a hop is not a public address.
     """
     try:
-        visit = _follow(url, allow_private, max_bytes, headers or _HEADERS, proxy, with_error_pages)
+        visit = _follow(
+            url, allow_private, max_bytes, headers or _HEADERS, callers_headers or {}, proxy, with_error_pages
+        )
         return await asyncio.wait_for(visit, timeout)
     except (aiohttp.ClientError, OSError, asyncio.TimeoutError, UnresolvedHostnameError) as exc:
         raise DocumentFetchError(f"Could not download {shown(url)}: {own_words(exc)}") from exc
@@ -159,6 +163,7 @@ async def _follow(
     allow_private: bool,
     max_bytes: int,
     headers: dict[str, str],
+    callers_headers: dict[str, str],
     proxy: Optional[dict[str, str]],
     with_error_pages: bool,
 ) -> FetchedFile:
@@ -171,12 +176,13 @@ async def _follow(
         refuse_credentials(url)  # A redirect can bring them too.
         connector = await _connector_for(url, allow_private, bool(proxy))
         async with aiohttp.ClientSession(connector=connector, trust_env=False) as client:
-            async with client.get(url, headers=headers, allow_redirects=False, **through) as response:
+            sent = {**headers, **callers_headers}
+            async with client.get(url, headers=sent, allow_redirects=False, **through) as response:
                 location = response.headers.get("Location")
                 if response.status in _REDIRECT_STATUSES and location:
                     before, url = url, resolve(location, url)
-                    if origin(before) != origin(url):  # These were meant for the first site only.
-                        headers = {name: value for name, value in headers.items() if name.lower() not in _SECRET_HEADERS}
+                    if origin(before) != origin(url):
+                        callers_headers = {}
                     continue
                 content_type = response.headers.get("Content-Type", "")
                 if not (_is_whole_file(response.status) or with_error_pages):

@@ -314,7 +314,7 @@ class BrowserManager:
         self._playwright = None
         self._browser: Optional[Browser] = None
         self._contexts: List[BrowserContext] = []
-        self._guards: Dict[tuple, Tuple[GuardedProxy, str]] = {}  # One for each proxy in use.
+        self._guards: Dict[tuple, Tuple[GuardedProxy, Dict[str, str]]] = {}  # One for each proxy in use.
         self._guards_lock = asyncio.Lock()
         self.last_status_code: int = 0
         self.last_url: str = ""
@@ -408,8 +408,8 @@ class BrowserManager:
 
     # ── context / page creation ───────────────────────────────────────────
 
-    async def _guard(self, proxy: Optional[Dict[str, str]]) -> str:
-        """The address of the proxy that keeps the browser off private addresses, on the way to *proxy*."""
+    async def _guard(self, proxy: Optional[Dict[str, str]]) -> Dict[str, str]:
+        """The setting of the proxy that keeps the browser off private addresses, on the way to *proxy*."""
         key = tuple(sorted((proxy or {}).items()))
         async with self._guards_lock:
             if key not in self._guards:
@@ -452,7 +452,7 @@ class BrowserManager:
         }
         if not self.allow_private_network:
             # Chromium goes around a proxy for this machine's own addresses, unless told not to.
-            context_kwargs["proxy"] = {"server": await self._guard(proxy), "bypass": "<-loopback>"}
+            context_kwargs["proxy"] = {**await self._guard(proxy), "bypass": "<-loopback>"}
         elif proxy:
             context_kwargs["proxy"] = proxy
         if locale:

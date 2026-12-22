@@ -83,6 +83,7 @@
 - A PDF is fetched only from public addresses, checked again at each redirect, and read in a separate process with a time limit.
 - On Python older than 3.11.5, pip installs a `soupsieve` with known faults, because no fixed version runs there.
 - A public page can no longer lead Huginn to a private address. Each redirect is checked in light mode and for a PDF. Without StarSearch, every connection of the browser is checked too: redirects, frames, scripts, workers, WebSockets and WebRTC. `browser.allow_private_network` still turns this off.
+- In light mode, the headers of a request go only to the site it names. A redirect to another site no longer gets them, whatever they are called.
 
 ## [1.2.0] - 2026-05-06
 

@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hmac
 import logging
+import secrets
 import ssl
 from typing import Optional
 from urllib.parse import urlsplit
@@ -22,22 +24,29 @@ logger = logging.getLogger(__name__)
 
 _MAX_HEAD_BYTES = 256 * 1024
 _CONNECT_SECONDS = 15.0
+_USER = "huginn"
 _HOP_HEADERS = (b"connection:", b"proxy-connection:", b"proxy-authorization:", b"keep-alive:")
 _Streams = tuple[asyncio.StreamReader, asyncio.StreamWriter]
 
 
 class GuardedProxy:
-    """An HTTP proxy on this machine, for one browser. *upstream* is the caller's own proxy."""
+    """An HTTP proxy on this machine, for one browser. *upstream* is the caller's own proxy.
+
+    It has a login, so that no other program on this machine can use it, and the
+    caller's proxy through it.
+    """
 
     def __init__(self, upstream: Optional[dict[str, str]] = None):
         self._upstream = upstream
+        self._password = secrets.token_urlsafe(32)
         self._server: Optional[asyncio.Server] = None
         self._visits: set[asyncio.Task] = set()
 
-    async def start(self) -> str:
-        """Listen, and return the address to give to the browser."""
+    async def start(self) -> dict[str, str]:
+        """Listen, and return the proxy setting to give to the browser."""
         self._server = await asyncio.start_server(self._serve, "127.0.0.1", 0, limit=_MAX_HEAD_BYTES)
-        return f"http://127.0.0.1:{self._server.sockets[0].getsockname()[1]}"
+        port = self._server.sockets[0].getsockname()[1]
+        return {"server": f"http://127.0.0.1:{port}", "username": _USER, "password": self._password}
 
     async def close(self) -> None:
         if self._server:
@@ -62,6 +71,13 @@ class GuardedProxy:
 
     async def _pass_on(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         head = await reader.readuntil(b"\r\n\r\n")
+        if not self._knows(head):
+            writer.write(
+                b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"Huginn\"\r\n"
+                b"Content-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            await writer.drain()
+            return
         method, target, _ = head.split(b"\r\n", 1)[0].decode("latin-1").split(" ", 2)
         is_tunnel = method == "CONNECT"
         url = f"https://{target}" if is_tunnel else target
@@ -91,6 +107,15 @@ class GuardedProxy:
         finally:
             remote_writer.close()
 
+    def _knows(self, head: bytes) -> bool:
+        """Does this request have the login that was given to the browser?"""
+        name, _, expected = _login_line(_USER, self._password).partition(b": ")
+        for line in head.split(b"\r\n"):
+            given_name, _, given = line.partition(b":")
+            if given_name.lower() == name.lower():
+                return hmac.compare_digest(given.strip(), expected)
+        return False
+
     @property
     def _forwards_requests(self) -> bool:
         """An HTTP proxy takes a plain request as it is. Any other way leads to the site itself."""
@@ -110,8 +135,7 @@ class GuardedProxy:
         name = (self._upstream or {}).get("username")
         if not name:
             return []
-        secret = f"{name}:{self._upstream.get('password') or ''}".encode()
-        return [b"Proxy-Authorization: Basic " + base64.b64encode(secret)]
+        return [_login_line(name, self._upstream.get("password") or "")]
 
     async def _open(self, url: str, is_tunnel: bool) -> _Streams:
         """A connection for *url*. Raises ValueError when it leads to an address that is not public."""
@@ -171,6 +195,10 @@ class GuardedProxy:
             raise HuginnRuntimeError("The proxy did not open a connection")
         size = {1: 4, 4: 16}.get(kind) or (await reader.readexactly(1))[0]
         await reader.readexactly(size + 2)
+
+
+def _login_line(name: str, password: str) -> bytes:
+    return b"Proxy-Authorization: Basic " + base64.b64encode(f"{name}:{password}".encode())
 
 
 async def _copy(source: asyncio.StreamReader, sink: asyncio.StreamWriter) -> None:

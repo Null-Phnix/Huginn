@@ -1189,11 +1189,10 @@ class Scraper:
         for a page that holds nothing of what was asked for, and TimeoutError.
         """
         formats = formats or [OutputFormat.MARKDOWN]
-        request_headers = {
+        own_headers = {
             "User-Agent": "Huginn/Bot (+https://huginn.dev/bot)",
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             "Accept-Language": "en-US,en;q=0.9",
-            **(headers or {}),
         }
         _refuse_socks(proxy)
         try:
@@ -1201,7 +1200,8 @@ class Scraper:
                 url,
                 timeout=max(1.0, timeout / 1000),
                 allow_private=self._allow_private,
-                headers=request_headers,
+                headers=own_headers,
+                callers_headers=headers,
                 proxy=proxy,
                 with_error_pages=True,
             )

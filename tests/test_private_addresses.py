@@ -25,7 +25,7 @@ PUBLIC = "127.0.0.2"
 @pytest.fixture
 async def sites(monkeypatch):
     """Two servers: one that the rules allow, and one that they do not."""
-    seen, headers = [], []
+    seen, headers, asked = [], [], []
 
     async def private(request):
         seen.append(request.path)
@@ -34,8 +34,12 @@ async def sites(monkeypatch):
 
     async def public(request):
         where = {"/direct": inner, "/twice": f"{outer}/direct", "/file.pdf": inner, "/stays": f"{outer}/page"}
+        headers.append(request.headers)
+        asked.append(request.path)
         if request.path in where:
             raise web.HTTPFound(where[request.path])
+        if request.path == "/public-worker.js":
+            return web.Response(text="fetch('/reached')", content_type="text/javascript")
         if request.path == "/worker.js":
             return web.Response(text=f"fetch('{inner}', {{mode: 'no-cors'}}).catch(() => 0)", content_type="text/javascript")
         if request.path[1:] in scripts:
@@ -65,6 +69,9 @@ async def sites(monkeypatch):
         "picture": f"new Image().src = '{inner}'",
         "socket": f"new WebSocket('{inner.replace('http', 'ws')}')",
         "worker": "new Worker('/worker.js')",
+        "asks-public": "fetch('/reached')",
+        "socket-public": "new WebSocket(location.origin.replace('http', 'ws') + '/reached')",
+        "worker-public": "new Worker('/public-worker.js')",
     }
     look_up, require_global = socket.getaddrinfo, security._require_global_ip
 
@@ -74,7 +81,7 @@ async def sites(monkeypatch):
 
     monkeypatch.setattr(socket, "getaddrinfo", stand_in)
     monkeypatch.setattr(security, "_require_global_ip", lambda ip: None if ip == PUBLIC else require_global(ip))
-    yield SimpleNamespace(outer=outer, inner=inner, seen=seen, headers=headers)
+    yield SimpleNamespace(outer=outer, inner=inner, seen=seen, headers=headers, asked=asked)
     for runner in runners:
         await runner.cleanup()
 
@@ -243,12 +250,49 @@ async def test_browser_still_goes_through_the_proxy_of_the_caller(sites, browser
     assert len(own_proxy.asked) == asked
 
 
+@pytest.mark.integration
+async def test_other_programs_cannot_use_the_way_of_the_browser(sites, browser):
+    setting = await browser._guard(None)
+    answers = []
+    for login in ("", "Proxy-Authorization: Basic aHVnaW5uOndyb25n\r\n"):
+        reader, writer = await asyncio.open_connection("127.0.0.1", int(setting["server"].rsplit(":", 1)[1]))
+        writer.write(f"GET {sites.outer}/page HTTP/1.1\r\nHost: public.example\r\n{login}\r\n".encode())
+        answers.append(await reader.read())
+        writer.close()
+    assert all(answer.startswith(b"HTTP/1.1 407 ") for answer in answers)
+    assert sites.headers == []
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("path", ["asks-public", "socket-public", "worker-public"])
+async def test_requests_of_a_page_still_reach_public_addresses(sites, browser, path):
+    await read(browser, f"{sites.outer}/{path}")
+    assert "/reached" in sites.asked
+
+
+@pytest.mark.integration
+async def test_first_page_over_https_gets_through_the_login(sites, browser):
+    heard = asyncio.get_running_loop().create_future()
+
+    async def greet(reader, writer):
+        if not heard.done():
+            heard.set_result(await reader.read(1))
+        writer.close()
+
+    server = await asyncio.start_server(greet, PUBLIC, 0)
+    page = await browser.new_page()
+    await browser.navigate(page, f"https://public.example:{server.sockets[0].getsockname()[1]}/")
+    server.close()
+    assert await asyncio.wait_for(heard, 5) == b"\x16"  # The start of a TLS handshake.
+
+
 async def test_secrets_of_the_caller_stay_with_the_first_site(sites, monkeypatch):
     monkeypatch.setattr(security, "_require_global_ip", lambda ip: None)  # So the second site is allowed too.
     page = await scraper_with(None).scrape(
-        f"{sites.outer}/direct", render_mode="light", headers={"Authorization": "Bearer x", "X-Trace": "1"}
+        f"{sites.outer}/direct", render_mode="light", headers={"Authorization": "Bearer x", "X-Api-Key": "1"}
     )
     assert "Secret of the house" in page.markdown
-    [headers] = sites.headers
-    assert "Authorization" not in headers
-    assert headers["X-Trace"] == "1"
+    first, headers = sites.headers
+    assert first["X-Api-Key"] == "1"
+    assert "Authorization" not in headers and "X-Api-Key" not in headers
+    assert headers["User-Agent"].startswith("Huginn")
