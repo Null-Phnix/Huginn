@@ -1,18 +1,36 @@
 """Schedule endpoints — scheduled / recurring scraping jobs."""
 
 import json
-import logging
-import uuid
-from datetime import datetime, timezone
 from typing import List
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import ValidationError
 
 from ..config import HuginnConfig
-from ..models import ScheduleRequest, ScheduleResponse
+from ..errors import HuginnValueError
+from ..models import ScheduleRequest, ScheduleResponse, SuccessResponse
 from ..state import get_state
+from ..tasks import check_scheduled_request
+from ..web_address import own_words
 
-logger = logging.getLogger(__name__)
+
+def _response(schedule: dict) -> ScheduleResponse:
+    return ScheduleResponse(
+        **{name: value for name, value in schedule.items() if name != "request"},
+        request_json=json.dumps(schedule["request"]),
+        status="active" if schedule["enabled"] else "paused",
+    )
+
+
+def _check_request(req: ScheduleRequest) -> None:
+    """Refuse a job that could not run now, and not each time the schedule is due."""
+    try:
+        check_scheduled_request(req.job_type, req.request)
+    except ValidationError as e:
+        problems = [f"request.{'.'.join(map(str, p['loc']))}: {p['msg']}" for p in e.errors()]
+        raise HTTPException(status_code=422, detail="; ".join(problems)) from e
+    except HuginnValueError as e:
+        raise HTTPException(status_code=422, detail=own_words(e)) from e
 
 
 def create_schedule_router(config: HuginnConfig, verify_api_key) -> APIRouter:
@@ -20,101 +38,45 @@ def create_schedule_router(config: HuginnConfig, verify_api_key) -> APIRouter:
 
     @router.post("/v1/schedule", response_model=ScheduleResponse, tags=["Schedule"])
     async def create_schedule(req: ScheduleRequest, auth=Depends(verify_api_key)):
-        """Create a new crawl/distill schedule."""
-        state = get_state()
-        if not req.cron and not req.interval_seconds:
-            raise HTTPException(status_code=400, detail="Provide cron or interval_seconds")
+        """Create a schedule. `job_type` is `sweep` (or `crawl`), `distill` or `flock`, and `request` is its body.
 
-        schedule_id = str(uuid.uuid4())
-
-        # Register with scheduler (handles DB persistence internally)
-        if req.enabled:
-            schedule = await state.scheduler.add_schedule(
-                name=req.name,
-                job_type=req.job_type,
-                request={"job_type": req.job_type, "request": req.request, "webhook_url": req.webhook_url},
-                cron=req.cron,
-                interval_seconds=req.interval_seconds,
-                webhook_url=req.webhook_url,
-                enabled=True,
-            )
-            schedule_id = schedule["id"]
-
-        logger.info(f"Created schedule {schedule_id} ({req.name})")
-
-        return ScheduleResponse(
-            id=schedule_id,
-            name=req.name,
-            job_type=req.job_type,
-            cron=req.cron,
-            interval_seconds=req.interval_seconds,
-            request_json=json.dumps(req.request),
-            webhook_url=req.webhook_url,
-            enabled=req.enabled,
-            status="active",
-            created_at=datetime.now(timezone.utc),
-        )
+        With `enabled: false` it is stored paused, and resume starts it.
+        """
+        _check_request(req)
+        try:
+            schedule = await get_state().scheduler.add_schedule(**req.model_dump())
+        except HuginnValueError as e:
+            raise HTTPException(status_code=400, detail=own_words(e)) from e
+        return _response(schedule)
 
     @router.get("/v1/schedule", response_model=List[ScheduleResponse], tags=["Schedule"])
     async def list_schedules(auth=Depends(verify_api_key)):
         """List all schedules."""
-        state = get_state()
-        schedules = await state.scheduler.list_schedules()
-        return [
-            ScheduleResponse(
-                id=s["id"],
-                name=s["name"],
-                job_type=s["job_type"],
-                cron=s.get("cron"),
-                interval_seconds=s.get("interval_seconds"),
-                request_json=s.get("request", ""),
-                webhook_url=s.get("webhook_url"),
-                enabled=s.get("enabled", True),
-                status="active" if s.get("enabled") else "paused",
-                created_at=s.get("created_at"),
-                last_run=s.get("last_run"),
-                next_run=s.get("next_run"),
-            )
-            for s in schedules
-        ]
+        return [_response(schedule) for schedule in await get_state().scheduler.list_schedules()]
 
     @router.get("/v1/schedule/{schedule_id}", response_model=ScheduleResponse, tags=["Schedule"])
     async def get_schedule(schedule_id: str, auth=Depends(verify_api_key)):
         """Get a specific schedule."""
-        state = get_state()
-        s = await state.scheduler.get_schedule(schedule_id)
-        if not s:
+        schedule = await get_state().scheduler.get_schedule(schedule_id)
+        if not schedule:
             raise HTTPException(status_code=404, detail="Schedule not found")
-        return ScheduleResponse(
-            id=s["id"],
-            name=s["name"],
-            job_type=s["job_type"],
-            cron=s.get("cron"),
-            interval_seconds=s.get("interval_seconds"),
-            request_json=s.get("request", ""),
-            webhook_url=s.get("webhook_url"),
-            enabled=s.get("enabled", True),
-            status="active" if s.get("enabled") else "paused",
-            created_at=s.get("created_at"),
-            last_run=s.get("last_run"),
-            next_run=s.get("next_run"),
-        )
+        return _response(schedule)
 
-    @router.delete("/v1/schedule/{schedule_id}", tags=["Schedule"])
+    @router.delete("/v1/schedule/{schedule_id}", response_model=SuccessResponse, tags=["Schedule"])
     async def delete_schedule(schedule_id: str, auth=Depends(verify_api_key)):
         """Delete a schedule."""
         state = get_state()
         await state.scheduler.delete_schedule(schedule_id)
         return {"success": True}
 
-    @router.post("/v1/schedule/{schedule_id}/pause", tags=["Schedule"])
+    @router.post("/v1/schedule/{schedule_id}/pause", response_model=SuccessResponse, tags=["Schedule"])
     async def pause_schedule(schedule_id: str, auth=Depends(verify_api_key)):
         """Pause a schedule."""
         state = get_state()
         await state.scheduler.pause_schedule(schedule_id)
         return {"success": True}
 
-    @router.post("/v1/schedule/{schedule_id}/resume", tags=["Schedule"])
+    @router.post("/v1/schedule/{schedule_id}/resume", response_model=SuccessResponse, tags=["Schedule"])
     async def resume_schedule(schedule_id: str, auth=Depends(verify_api_key)):
         """Resume a schedule."""
         state = get_state()

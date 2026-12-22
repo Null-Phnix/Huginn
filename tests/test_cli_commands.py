@@ -21,7 +21,7 @@ from huginn import memory, search_queue, searcher, starsearch_scrape
 from huginn.job_store import JobStore
 from huginn.search_queue import SearchQueue
 from tests.stand_in_model import model  # noqa: F401 - a fixture
-from tests.stand_in_server import server, strict_requests  # noqa: F401 - fixtures
+from tests.stand_in_server import server  # noqa: F401 - a fixture
 from tests.stand_in_site import BOT_CHECK, article, browser, site  # noqa: F401 - site is a fixture
 from tests.test_research import WordsAsMeaning
 

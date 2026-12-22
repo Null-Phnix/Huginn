@@ -2,6 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Huginn",
+    "description": "Huginn \u2014 Autonomous web scraping, crawling, and extraction API. Firecrawl-compatible, stealth-first, self-hosted.",
     "version": "1.3.0"
   },
   "paths": {
@@ -18,7 +19,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
               }
             }
           }
@@ -56,7 +59,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/DetailedHealthResponse"
+                }
               }
             }
           },
@@ -86,7 +91,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/ReadinessResponse"
+                }
               }
             }
           }
@@ -106,7 +113,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/LivenessResponse"
+                }
               }
             }
           }
@@ -144,7 +153,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/CircuitBreakersResponse"
+                }
               }
             }
           },
@@ -202,7 +213,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/CircuitResetResponse"
+                }
               }
             }
           },
@@ -250,7 +263,13 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "$ref": "#/components/schemas/EndpointStats"
+                  },
+                  "title": "Response Metrics V1 Metrics Get"
+                }
               }
             }
           },
@@ -368,7 +387,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/CrawlStartResponse"
+                }
               }
             }
           },
@@ -448,7 +469,7 @@
           "Crawl"
         ],
         "summary": "Cancel Crawl",
-        "description": "Cancel a running crawl job.",
+        "description": "Cancel a running crawl job. One that is over keeps its result, and `status` says how it ended.",
         "operationId": "cancel_crawl_v1_sweep__job_id__delete",
         "parameters": [
           {
@@ -482,7 +503,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/JobCancelResponse"
+                }
               }
             }
           },
@@ -660,7 +683,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/DistillStartResponse"
+                }
               }
             }
           },
@@ -1024,7 +1049,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/JobListResponse"
+                }
               }
             }
           },
@@ -1047,7 +1074,7 @@
           "Jobs"
         ],
         "summary": "Delete Job",
-        "description": "Delete a job.",
+        "description": "Delete a job and its result. One that still runs is stopped.",
         "operationId": "delete_job_v1_jobs__job_id__delete",
         "parameters": [
           {
@@ -1081,7 +1108,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessResponse"
+                }
               }
             }
           },
@@ -1315,7 +1344,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/UnwatchResponse"
+                }
               }
             }
           },
@@ -1422,7 +1453,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/WatchListResponse"
+                }
               }
             }
           },
@@ -1445,7 +1478,7 @@
           "Schedule"
         ],
         "summary": "Create Schedule",
-        "description": "Create a new crawl/distill schedule.",
+        "description": "Create a schedule. `job_type` is `sweep` (or `crawl`), `distill` or `flock`, and `request` is its body.\n\nWith `enabled: false` it is stored paused, and resume starts it.",
         "operationId": "create_schedule_v1_schedule_post",
         "parameters": [
           {
@@ -1648,7 +1681,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessResponse"
+                }
               }
             }
           },
@@ -1705,7 +1740,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessResponse"
+                }
               }
             }
           },
@@ -1762,7 +1799,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessResponse"
+                }
               }
             }
           },
@@ -1810,7 +1849,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/TemplateListResponse"
+                }
               }
             }
           },
@@ -1867,7 +1908,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/TemplateResponse"
+                }
               }
             }
           },
@@ -1973,7 +2016,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryQueryResponse"
+                }
               }
             }
           },
@@ -2033,7 +2078,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryReportsResponse"
+                }
               }
             }
           },
@@ -2090,7 +2137,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryDeleteResponse"
+                }
               }
             }
           },
@@ -2161,7 +2210,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/RelatedTopicsResponse"
+                }
               }
             }
           },
@@ -2279,7 +2330,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/ReplayListResponse"
+                }
               }
             }
           },
@@ -2327,7 +2380,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/ReplayStatsResponse"
+                }
               }
             }
           },
@@ -2384,7 +2439,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/ReplayEntryResponse"
+                }
               }
             }
           },
@@ -2444,7 +2501,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/ReplayCleanupResponse"
+                }
               }
             }
           },
@@ -2562,7 +2621,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/CrawlStartResponse"
+                }
               }
             }
           },
@@ -2619,7 +2680,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/CrawlStatusResponse"
+                }
               }
             }
           },
@@ -2674,7 +2737,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/JobCancelResponse"
+                }
               }
             }
           },
@@ -2731,7 +2796,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/JobCancelResponse"
+                }
               }
             }
           },
@@ -2849,7 +2916,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/DistillStartResponse"
+                }
               }
             }
           },
@@ -2906,7 +2975,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/DistillStatusResponse"
+                }
               }
             }
           },
@@ -3024,7 +3095,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/FlockStartResponse"
+                }
               }
             }
           },
@@ -3081,7 +3154,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/FlockStatusResponse"
+                }
               }
             }
           },
@@ -3102,7 +3177,7 @@
           "Batch"
         ],
         "summary": "Cancel Batch Scrape Alias",
-        "description": "Cancel an in-flight batch scrape.",
+        "description": "Cancel a running batch. One that is over keeps its result, and `status` says how it ended.",
         "operationId": "cancel_batch_scrape_alias_v1_batch_scrape__job_id__delete",
         "parameters": [
           {
@@ -3136,7 +3211,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/JobCancelResponse"
+                }
               }
             }
           },
@@ -3893,6 +3970,7 @@
             "title": "Timeout"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "type"
@@ -4027,6 +4105,7 @@
             "default": true
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "title": "BrowserContextPruneRequest"
       },
@@ -4115,6 +4194,7 @@
             "default": false
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "title": "BrowserContextRecoverRequest"
       },
@@ -4525,6 +4605,7 @@
             "title": "Cookies"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "command"
@@ -4701,6 +4782,7 @@
             "default": "open_or_create"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "title": "BrowserSessionCreateRequest"
       },
@@ -4852,6 +4934,36 @@
         ],
         "title": "BrowserSessionResponse"
       },
+      "CircuitBreakersResponse": {
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "title": "Success"
+          },
+          "open": {
+            "items": {
+              "$ref": "#/components/schemas/RefusingDomain"
+            },
+            "type": "array",
+            "title": "Open"
+          },
+          "domains": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/DomainCircuit"
+            },
+            "type": "object",
+            "title": "Domains"
+          }
+        },
+        "type": "object",
+        "required": [
+          "success",
+          "open",
+          "domains"
+        ],
+        "title": "CircuitBreakersResponse",
+        "description": "GET /v1/circuit-breakers response."
+      },
       "CircuitResetRequest": {
         "properties": {
           "domain": {
@@ -4865,6 +4977,29 @@
         "type": "object",
         "title": "CircuitResetRequest",
         "description": "An unknown or empty field is refused: read as \"no domain\", it would reset every host."
+      },
+      "CircuitResetResponse": {
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "title": "Success"
+          },
+          "reset": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Reset",
+            "description": "The hosts whose circuit was cleared"
+          }
+        },
+        "type": "object",
+        "required": [
+          "success",
+          "reset"
+        ],
+        "title": "CircuitResetResponse",
+        "description": "POST /v1/circuit-breakers/reset response."
       },
       "CrawlGraph": {
         "properties": {
@@ -4906,6 +5041,18 @@
       },
       "CrawlRequest": {
         "properties": {
+          "origin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin",
+            "description": "The name a Firecrawl client gives itself. Has no effect."
+          },
           "url": {
             "type": "string",
             "title": "Url"
@@ -4913,24 +5060,28 @@
           "max_depth": {
             "anyOf": [
               {
-                "type": "integer"
+                "type": "integer",
+                "minimum": 0.0
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Max Depth"
+            "title": "Max Depth",
+            "description": "How many links away from the start page. 0 is the start page alone."
           },
           "limit": {
             "anyOf": [
               {
-                "type": "integer"
+                "type": "integer",
+                "minimum": 1.0
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Limit"
+            "title": "Limit",
+            "description": "The most pages to return."
           },
           "allow_backward_crawling": {
             "type": "boolean",
@@ -5024,12 +5175,54 @@
             "description": "Per-job override of crawl concurrency (1-100)."
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "url"
         ],
         "title": "CrawlRequest",
         "description": "POST /v1/crawl request body."
+      },
+      "CrawlStartResponse": {
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "title": "Success"
+          },
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "success",
+          "id"
+        ],
+        "title": "CrawlStartResponse",
+        "description": "POST /v1/crawl response (async job started)."
       },
       "CrawlStatusResponse": {
         "properties": {
@@ -5141,6 +5334,70 @@
         "title": "CrawlStatusResponse",
         "description": "GET /v1/crawl/{id} response."
       },
+      "DetailedHealthResponse": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "ok",
+            "title": "Status"
+          },
+          "version": {
+            "type": "string",
+            "title": "Version"
+          },
+          "browser": {
+            "type": "string",
+            "enum": [
+              "running",
+              "stopped"
+            ],
+            "title": "Browser"
+          },
+          "scheduler": {
+            "type": "string",
+            "enum": [
+              "running",
+              "stopped"
+            ],
+            "title": "Scheduler"
+          },
+          "circuit_breaker": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/DomainCircuit"
+            },
+            "type": "object",
+            "title": "Circuit Breaker"
+          },
+          "cache": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Cache"
+          },
+          "starsearch": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Starsearch"
+          },
+          "egress": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Egress"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "version",
+          "browser",
+          "scheduler",
+          "circuit_breaker",
+          "cache",
+          "starsearch",
+          "egress"
+        ],
+        "title": "DetailedHealthResponse",
+        "description": "GET /health/detailed response."
+      },
       "DistillOptions": {
         "properties": {
           "prompt": {
@@ -5154,7 +5411,7 @@
             ],
             "title": "Prompt"
           },
-          "schema": {
+          "schema_": {
             "anyOf": [
               {
                 "additionalProperties": true,
@@ -5195,12 +5452,25 @@
             "description": "Example extraction results to guide the LLM (max 3)"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "title": "DistillOptions",
         "description": "LLM extraction options."
       },
       "DistillRequest": {
         "properties": {
+          "origin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin",
+            "description": "The name a Firecrawl client gives itself. Has no effect."
+          },
           "urls": {
             "items": {
               "type": "string"
@@ -5219,7 +5489,7 @@
             ],
             "title": "Prompt"
           },
-          "schema": {
+          "schema_": {
             "anyOf": [
               {
                 "additionalProperties": true,
@@ -5230,7 +5500,7 @@
               }
             ],
             "title": "Schema",
-            "description": "JSON schema for structured extraction. `schema_` is accepted too"
+            "description": "JSON schema for structured extraction. The name schema works too."
           },
           "system_prompt": {
             "anyOf": [
@@ -5311,9 +5581,40 @@
             "description": "Use a built-in template: product, article, job_posting, real_estate, person, event, review, faq, recipe, research_paper"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "title": "DistillRequest",
         "description": "POST /v1/distill request body \u2014 structured data extraction from URLs."
+      },
+      "DistillStartResponse": {
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "title": "Success"
+          },
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "success",
+          "id"
+        ],
+        "title": "DistillStartResponse",
+        "description": "POST /v1/distill response (async job started)."
       },
       "DistillStatusResponse": {
         "properties": {
@@ -5379,6 +5680,113 @@
         ],
         "title": "DistillStatusResponse",
         "description": "GET /v1/distill/{id} response."
+      },
+      "DomainCircuit": {
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "closed",
+              "open",
+              "half_open"
+            ],
+            "title": "State"
+          },
+          "refusing_requests": {
+            "type": "boolean",
+            "title": "Refusing Requests"
+          },
+          "consecutive_failures": {
+            "type": "integer",
+            "title": "Consecutive Failures"
+          },
+          "total_failures": {
+            "type": "integer",
+            "title": "Total Failures"
+          },
+          "total_successes": {
+            "type": "integer",
+            "title": "Total Successes"
+          },
+          "last_failure_time": {
+            "type": "number",
+            "title": "Last Failure Time"
+          },
+          "last_success_time": {
+            "type": "number",
+            "title": "Last Success Time"
+          },
+          "failure_rate_5m": {
+            "type": "number",
+            "title": "Failure Rate 5M"
+          },
+          "retry_after_seconds": {
+            "type": "number",
+            "title": "Retry After Seconds"
+          }
+        },
+        "type": "object",
+        "required": [
+          "state",
+          "refusing_requests",
+          "consecutive_failures",
+          "total_failures",
+          "total_successes",
+          "last_failure_time",
+          "last_success_time",
+          "failure_rate_5m",
+          "retry_after_seconds"
+        ],
+        "title": "DomainCircuit",
+        "description": "The circuit of one host. Its two `_time` fields are seconds on the server's own clock, not dates."
+      },
+      "DomainCircuitCounts": {
+        "properties": {
+          "tracked": {
+            "type": "integer",
+            "title": "Tracked"
+          },
+          "open": {
+            "type": "integer",
+            "title": "Open"
+          },
+          "half_open": {
+            "type": "integer",
+            "title": "Half Open"
+          }
+        },
+        "type": "object",
+        "required": [
+          "tracked",
+          "open",
+          "half_open"
+        ],
+        "title": "DomainCircuitCounts",
+        "description": "How many hosts have a circuit, without their names."
+      },
+      "EndpointStats": {
+        "properties": {
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          },
+          "avg_latency_ms": {
+            "type": "number",
+            "title": "Avg Latency Ms"
+          },
+          "success_rate": {
+            "type": "number",
+            "title": "Success Rate"
+          }
+        },
+        "type": "object",
+        "required": [
+          "count",
+          "avg_latency_ms",
+          "success_rate"
+        ],
+        "title": "EndpointStats",
+        "description": "One endpoint in GET /v1/metrics."
       },
       "ErrorCode": {
         "type": "string",
@@ -5480,6 +5888,7 @@
             "default": "auto"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "query"
@@ -5636,6 +6045,18 @@
       },
       "FlockRequest": {
         "properties": {
+          "origin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin",
+            "description": "The name a Firecrawl client gives itself. Has no effect."
+          },
           "urls": {
             "items": {
               "type": "string"
@@ -5709,6 +6130,7 @@
             "default": false
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "urls"
@@ -5835,6 +6257,101 @@
         "title": "FlockResultItem",
         "description": "Single result in a batch scrape response."
       },
+      "FlockStartResponse": {
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "title": "Success"
+          },
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url",
+            "description": "Where to read the job"
+          }
+        },
+        "type": "object",
+        "required": [
+          "success",
+          "id",
+          "url"
+        ],
+        "title": "FlockStartResponse",
+        "description": "POST /v1/batch/scrape response (async job started)."
+      },
+      "FlockStatusResponse": {
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "title": "Success"
+          },
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "status": {
+            "$ref": "#/components/schemas/JobStatus"
+          },
+          "completed": {
+            "type": "integer",
+            "title": "Completed",
+            "default": 0
+          },
+          "total": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/FlockResultItem"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Data"
+          },
+          "partial": {
+            "type": "boolean",
+            "title": "Partial",
+            "description": "True when some URLs failed but partial results are returned",
+            "default": false
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "success",
+          "id",
+          "status"
+        ],
+        "title": "FlockStatusResponse",
+        "description": "GET /v1/batch/scrape/{id} response."
+      },
       "GraphRequest": {
         "properties": {
           "url": {
@@ -5862,6 +6379,7 @@
             "default": 3
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "url"
@@ -5927,6 +6445,63 @@
         "type": "object",
         "title": "HTTPValidationError"
       },
+      "HealthResponse": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "degraded"
+            ],
+            "title": "Status"
+          },
+          "version": {
+            "type": "string",
+            "title": "Version"
+          },
+          "browser": {
+            "type": "string",
+            "enum": [
+              "running",
+              "stopped"
+            ],
+            "title": "Browser"
+          },
+          "scheduler": {
+            "type": "string",
+            "enum": [
+              "running",
+              "stopped"
+            ],
+            "title": "Scheduler"
+          },
+          "starsearch": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Starsearch"
+          },
+          "egress": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Egress"
+          },
+          "domain_circuits": {
+            "$ref": "#/components/schemas/DomainCircuitCounts"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "version",
+          "browser",
+          "scheduler",
+          "starsearch",
+          "egress",
+          "domain_circuits"
+        ],
+        "title": "HealthResponse",
+        "description": "GET /health response."
+      },
       "IgnoredSearchFilter": {
         "properties": {
           "name": {
@@ -5956,6 +6531,142 @@
         "title": "IgnoredSearchFilter",
         "description": "A filter the caller asked for that the results do not keep to, and why."
       },
+      "JobCancelResponse": {
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "title": "Success"
+          },
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "status": {
+            "$ref": "#/components/schemas/JobStatus",
+            "description": "How the job ended. A job that was over before the cancel keeps its state and result."
+          }
+        },
+        "type": "object",
+        "required": [
+          "success",
+          "id",
+          "status"
+        ],
+        "title": "JobCancelResponse",
+        "description": "The answer to a cancel, of a crawl or of a batch."
+      },
+      "JobInfo": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "type": {
+            "type": "string",
+            "title": "Type",
+            "description": "sweep, extract or flock"
+          },
+          "status": {
+            "$ref": "#/components/schemas/JobStatus"
+          },
+          "request_json": {
+            "type": "string",
+            "title": "Request Json",
+            "description": "The request that started the job, as JSON text"
+          },
+          "result_json": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result Json",
+            "description": "What the job gave, as JSON text"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "completed": {
+            "type": "integer",
+            "title": "Completed",
+            "default": 0
+          },
+          "total": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "type",
+          "status",
+          "request_json",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "JobInfo",
+        "description": "A stored job, as GET /v1/jobs lists it. The times are ISO 8601 text."
+      },
+      "JobListResponse": {
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "title": "Success"
+          },
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/JobInfo"
+            },
+            "type": "array",
+            "title": "Jobs"
+          }
+        },
+        "type": "object",
+        "required": [
+          "success",
+          "jobs"
+        ],
+        "title": "JobListResponse",
+        "description": "GET /v1/jobs response."
+      },
       "JobStatus": {
         "type": "string",
         "enum": [
@@ -5966,6 +6677,21 @@
           "cancelled"
         ],
         "title": "JobStatus"
+      },
+      "LivenessResponse": {
+        "properties": {
+          "alive": {
+            "type": "boolean",
+            "const": true,
+            "title": "Alive"
+          }
+        },
+        "type": "object",
+        "required": [
+          "alive"
+        ],
+        "title": "LivenessResponse",
+        "description": "GET /health/live response."
       },
       "Location": {
         "properties": {
@@ -5995,12 +6721,25 @@
             "title": "Languages"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "title": "Location",
         "description": "Geographic location for proxy."
       },
       "MapRequest": {
         "properties": {
+          "origin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin",
+            "description": "The name a Firecrawl client gives itself. Has no effect."
+          },
           "url": {
             "type": "string",
             "title": "Url"
@@ -6041,6 +6780,7 @@
             "default": "include"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "url"
@@ -6097,6 +6837,132 @@
         ],
         "title": "MapResponse",
         "description": "POST /v1/map response."
+      },
+      "MemoryDeleteResponse": {
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "title": "Success"
+          },
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "deleted": {
+            "type": "integer",
+            "title": "Deleted",
+            "description": "How many texts the report had in the memory"
+          }
+        },
+        "type": "object",
+        "required": [
+          "success",
+          "id",
+          "deleted"
+        ],
+        "title": "MemoryDeleteResponse",
+        "description": "DELETE /v1/memory/reports/{id} response."
+      },
+      "MemoryItem": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "metadata": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metadata"
+          },
+          "distance": {
+            "type": "number",
+            "title": "Distance"
+          },
+          "relevance": {
+            "type": "number",
+            "title": "Relevance"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "text",
+          "distance",
+          "relevance"
+        ],
+        "title": "MemoryItem",
+        "description": "One remembered text that is near the question."
+      },
+      "MemoryQueryResponse": {
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "title": "Success"
+          },
+          "query": {
+            "type": "string",
+            "title": "Query"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/MemoryItem"
+            },
+            "type": "array",
+            "title": "Results"
+          }
+        },
+        "type": "object",
+        "required": [
+          "success",
+          "query",
+          "count",
+          "results"
+        ],
+        "title": "MemoryQueryResponse",
+        "description": "GET /v1/memory/query response."
+      },
+      "MemoryReportsResponse": {
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "title": "Success"
+          },
+          "reports": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Reports"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          }
+        },
+        "type": "object",
+        "required": [
+          "success",
+          "reports",
+          "count"
+        ],
+        "title": "MemoryReportsResponse",
+        "description": "GET /v1/memory/reports response."
       },
       "OutputFormat": {
         "type": "string",
@@ -6189,6 +7055,283 @@
           "stealth"
         ],
         "title": "ProxyMode"
+      },
+      "ReadinessResponse": {
+        "properties": {
+          "ready": {
+            "type": "boolean",
+            "const": true,
+            "title": "Ready"
+          },
+          "starsearch": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Starsearch"
+          },
+          "egress": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Egress"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ready",
+          "starsearch",
+          "egress"
+        ],
+        "title": "ReadinessResponse",
+        "description": "GET /health/ready response."
+      },
+      "RefusingDomain": {
+        "properties": {
+          "domain": {
+            "type": "string",
+            "title": "Domain"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "open",
+              "half_open"
+            ],
+            "title": "State"
+          },
+          "retry_after_seconds": {
+            "type": "number",
+            "title": "Retry After Seconds"
+          }
+        },
+        "type": "object",
+        "required": [
+          "domain",
+          "state",
+          "retry_after_seconds"
+        ],
+        "title": "RefusingDomain",
+        "description": "A host Huginn does not ask for now."
+      },
+      "RelatedTopicsResponse": {
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "title": "Success"
+          },
+          "topic": {
+            "type": "string",
+            "title": "Topic"
+          },
+          "related": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Related"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          }
+        },
+        "type": "object",
+        "required": [
+          "success",
+          "topic",
+          "related",
+          "count"
+        ],
+        "title": "RelatedTopicsResponse",
+        "description": "GET /v1/memory/related response."
+      },
+      "ReplayCleanupResponse": {
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "title": "Success"
+          },
+          "deleted": {
+            "type": "integer",
+            "title": "Deleted"
+          }
+        },
+        "type": "object",
+        "required": [
+          "success",
+          "deleted"
+        ],
+        "title": "ReplayCleanupResponse",
+        "description": "DELETE /v1/replay/cleanup response."
+      },
+      "ReplayEntry": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "method": {
+            "type": "string",
+            "title": "Method"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "duration_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Ms"
+          },
+          "request_json": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Json",
+            "description": "The request, as JSON text"
+          },
+          "response_summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Response Summary"
+          },
+          "http_status": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Http Status"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At",
+            "description": "ISO 8601"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "url",
+          "method",
+          "status",
+          "created_at"
+        ],
+        "title": "ReplayEntry",
+        "description": "One scrape in the replay log."
+      },
+      "ReplayEntryResponse": {
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "title": "Success"
+          },
+          "entry": {
+            "$ref": "#/components/schemas/ReplayEntry"
+          }
+        },
+        "type": "object",
+        "required": [
+          "success",
+          "entry"
+        ],
+        "title": "ReplayEntryResponse",
+        "description": "GET /v1/replay/{id} response."
+      },
+      "ReplayListResponse": {
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "title": "Success"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          },
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/ReplayEntry"
+            },
+            "type": "array",
+            "title": "Entries"
+          }
+        },
+        "type": "object",
+        "required": [
+          "success",
+          "count",
+          "entries"
+        ],
+        "title": "ReplayListResponse",
+        "description": "GET /v1/replay response."
+      },
+      "ReplayStatsResponse": {
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "title": "Success"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "by_status": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "By Status"
+          },
+          "by_method": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "By Method"
+          }
+        },
+        "type": "object",
+        "required": [
+          "success",
+          "total",
+          "by_status",
+          "by_method"
+        ],
+        "title": "ReplayStatsResponse",
+        "description": "GET /v1/replay/stats response."
       },
       "ResearchCitation": {
         "properties": {
@@ -6353,6 +7496,7 @@
             "description": "The pages to read. With these nothing is searched, and there is one round"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "query"
@@ -6479,7 +7623,7 @@
           "job_type": {
             "type": "string",
             "title": "Job Type",
-            "description": "Type of job: sweep, distill, flock, or probe"
+            "description": "Type of job: sweep (or crawl), distill, or flock"
           },
           "cron": {
             "anyOf": [
@@ -6509,7 +7653,7 @@
             "additionalProperties": true,
             "type": "object",
             "title": "Request",
-            "description": "The job request body to execute"
+            "description": "The body of that job's own request. An unknown or wrong field is refused."
           },
           "webhook_url": {
             "anyOf": [
@@ -6529,6 +7673,7 @@
             "default": true
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "name",
@@ -6917,12 +8062,25 @@
             "default": false
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "title": "ScrapeOptions",
         "description": "Options passed to scrape during crawl."
       },
       "ScrapeRequest": {
         "properties": {
+          "origin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin",
+            "description": "The name a Firecrawl client gives itself. Has no effect."
+          },
           "url": {
             "type": "string",
             "title": "Url"
@@ -7176,6 +8334,7 @@
             "default": false
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "url"
@@ -7605,12 +8764,25 @@
             "default": "auto"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "title": "SearchOptions",
         "description": "Search-specific options."
       },
       "SearchRequest": {
         "properties": {
+          "origin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin",
+            "description": "The name a Firecrawl client gives itself. Has no effect."
+          },
           "query": {
             "type": "string",
             "title": "Query"
@@ -7660,6 +8832,7 @@
             "default": true
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "query"
@@ -7793,6 +8966,152 @@
         "title": "SkippedSource",
         "description": "A page that gave no evidence, and why."
       },
+      "SuccessResponse": {
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "title": "Success"
+          }
+        },
+        "type": "object",
+        "required": [
+          "success"
+        ],
+        "title": "SuccessResponse",
+        "description": "The answer of a route that changes something and has nothing more to say."
+      },
+      "TemplateInfo": {
+        "properties": {
+          "schema": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Schema"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "fields_guide": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Fields Guide"
+          },
+          "max_page_chars": {
+            "type": "integer",
+            "title": "Max Page Chars"
+          }
+        },
+        "type": "object",
+        "required": [
+          "schema",
+          "name",
+          "description",
+          "fields_guide",
+          "max_page_chars"
+        ],
+        "title": "TemplateInfo",
+        "description": "An extraction template."
+      },
+      "TemplateListResponse": {
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "title": "Success"
+          },
+          "templates": {
+            "items": {
+              "$ref": "#/components/schemas/TemplateInfo"
+            },
+            "type": "array",
+            "title": "Templates"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          }
+        },
+        "type": "object",
+        "required": [
+          "success",
+          "templates",
+          "count"
+        ],
+        "title": "TemplateListResponse",
+        "description": "GET /v1/templates response."
+      },
+      "TemplateResponse": {
+        "properties": {
+          "schema": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Schema"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "fields_guide": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Fields Guide"
+          },
+          "max_page_chars": {
+            "type": "integer",
+            "title": "Max Page Chars"
+          },
+          "success": {
+            "type": "boolean",
+            "title": "Success"
+          },
+          "system_prompt": {
+            "type": "string",
+            "title": "System Prompt"
+          }
+        },
+        "type": "object",
+        "required": [
+          "schema",
+          "name",
+          "description",
+          "fields_guide",
+          "max_page_chars",
+          "success",
+          "system_prompt"
+        ],
+        "title": "TemplateResponse",
+        "description": "GET /v1/templates/{name} response."
+      },
+      "UnwatchResponse": {
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "title": "Success"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "success",
+          "url"
+        ],
+        "title": "UnwatchResponse",
+        "description": "DELETE /v1/watch/{url} response."
+      },
       "ValidationError": {
         "properties": {
           "loc": {
@@ -7832,6 +9151,33 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "WatchListResponse": {
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "title": "Success"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          },
+          "watches": {
+            "items": {
+              "$ref": "#/components/schemas/WatchedPage"
+            },
+            "type": "array",
+            "title": "Watches"
+          }
+        },
+        "type": "object",
+        "required": [
+          "success",
+          "count",
+          "watches"
+        ],
+        "title": "WatchListResponse",
+        "description": "GET /v1/watches response."
       },
       "WatchRequest": {
         "properties": {
@@ -7876,6 +9222,7 @@
             "default": 3600
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "url"
@@ -8156,7 +9503,182 @@
         ],
         "title": "WatchStatusResponse",
         "description": "GET /v1/watch/{url} response."
+      },
+      "WatchedPage": {
+        "properties": {
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "domain": {
+            "type": "string",
+            "title": "Domain"
+          },
+          "snapshot_count": {
+            "type": "integer",
+            "title": "Snapshot Count"
+          },
+          "webhook_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Webhook Url"
+          },
+          "selectors": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Selectors"
+          },
+          "last_check": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Check"
+          },
+          "last_change": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Change"
+          },
+          "last_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Error"
+          },
+          "last_error_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Error At"
+          },
+          "change_count": {
+            "type": "integer",
+            "title": "Change Count"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "latest_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest Hash"
+          }
+        },
+        "type": "object",
+        "required": [
+          "url",
+          "domain",
+          "snapshot_count",
+          "selectors",
+          "change_count",
+          "enabled",
+          "created_at"
+        ],
+        "title": "WatchedPage",
+        "description": "One page in GET /v1/watches. The times are ISO 8601 text."
       }
     }
-  }
+  },
+  "tags": [
+    {
+      "name": "Health",
+      "description": "Server health, readiness, and metrics"
+    },
+    {
+      "name": "Scrape",
+      "description": "Single-page scraping in multiple formats (markdown, HTML, links, screenshot)"
+    },
+    {
+      "name": "Crawl",
+      "description": "Recursive site crawling with depth limits and job tracking"
+    },
+    {
+      "name": "Map",
+      "description": "URL discovery and site mapping"
+    },
+    {
+      "name": "Extract",
+      "description": "Structured data extraction with templates or LLM prompts"
+    },
+    {
+      "name": "Search",
+      "description": "Web search and search-driven scraping"
+    },
+    {
+      "name": "Batch",
+      "description": "Batch / flock operations for multiple URLs"
+    },
+    {
+      "name": "Watch",
+      "description": "Page change detection and monitoring"
+    },
+    {
+      "name": "Schedule",
+      "description": "Scheduled / recurring scraping jobs"
+    },
+    {
+      "name": "Research",
+      "description": "Deep autonomous research with memory and citations"
+    },
+    {
+      "name": "Memory",
+      "description": "ChromaDB research memory query and management"
+    },
+    {
+      "name": "Templates",
+      "description": "Extraction template registry"
+    },
+    {
+      "name": "Jobs",
+      "description": "Job lifecycle management (list, cancel)"
+    },
+    {
+      "name": "Replay",
+      "description": "Scrape replay log / audit trail"
+    },
+    {
+      "name": "Browser Sessions",
+      "description": "Authenticated StarSearch browser session lifecycle and commands"
+    }
+  ]
 }

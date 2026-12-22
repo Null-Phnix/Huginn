@@ -1,0 +1,674 @@
+"""Jobs from the HTTP API to what they do: crawls, batches, webhooks, schedules, cancels and restarts.
+
+The service runs whole. Only the browser is replaced, by the pages in `site`,
+and webhooks go to a real receiver on this machine.
+"""
+
+import asyncio
+import datetime as real_time
+import functools
+import json
+import shutil
+import signal
+import socket
+import uuid
+from contextlib import asynccontextmanager
+
+import httpx
+import pytest
+import uvicorn
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+
+from huginn import webhook
+from huginn.api import create_app
+from huginn.circuit_breaker import get_circuit_breaker
+from huginn.config import HuginnConfig
+from huginn.crawler import Crawler, RobotsChecker
+from huginn.models import ScrapeData
+from huginn.scheduler import Scheduler
+from huginn.scraper import Scraper
+from huginn.state import get_state, reset_state
+
+HOME = "https://site.example/"
+OVER = ("completed", "failed", "cancelled")
+real_scrape, real_fetch_rules = Scraper.scrape, RobotsChecker.fetch_rules
+
+
+class Site:
+    """The pages the fake browser finds.
+
+    While the gate is closed, each page after the first `free` ones takes for ever.
+    """
+
+    def __init__(self):
+        self.links: dict[str, list[str]] = {}
+        self.answers: dict[str, dict] = {}  # Metadata, for a page that is not a plain 200.
+        self.read: list[str] = []
+        self.free = 0
+        self.gate = asyncio.Event()
+        self.gate.set()
+        self.started = asyncio.Event()
+        self.idle = asyncio.Event()
+        self._open = 0
+
+    def link_home_to(self, count):
+        self.links[HOME] = [f"{HOME}{n}" for n in range(count)]
+
+    async def scrape(self, scraper, url, **options):
+        if url not in self.links and not url.startswith(HOME):
+            return await real_scrape(scraper, url=url, **options)
+        self.read.append(url)
+        self._open += 1
+        self.idle.clear()
+        try:
+            if len(self.read) > self.free:
+                self.started.set()
+                await self.gate.wait()
+            for _ in range(20):  # Long enough for other pages to be opened in the meantime.
+                await asyncio.sleep(0)
+        finally:
+            self._open -= 1
+            if not self._open:
+                self.idle.set()
+        metadata = {"url": url, "status_code": 200, **self.answers.get(url, {})}
+        if metadata["status_code"] >= 400:
+            return ScrapeData(metadata=metadata)
+        return ScrapeData(markdown=f"The page {url}", links=self.links.get(url, []), metadata=metadata)
+
+
+@pytest.fixture
+async def site(monkeypatch):
+    pages = Site()
+
+    async def scrape(scraper, url, **options):
+        return await pages.scrape(scraper, url, **options)
+
+    async def no_robots(checker):
+        checker.rules = {"disallow": [], "allow": []}
+
+    monkeypatch.setattr(Scraper, "scrape", scrape)
+    monkeypatch.setattr(RobotsChecker, "fetch_rules", no_robots)
+    return pages
+
+
+@pytest.fixture
+def config(tmp_path, monkeypatch):
+    # A port where nothing answers: no test may reach a running browser service.
+    monkeypatch.setenv("HUGINN_STARSEARCH_TCP", "127.0.0.1:1")
+    config = HuginnConfig(data_dir=str(tmp_path), db_path=str(tmp_path / "huginn.db"))
+    config.browser.backend = "starsearch"
+    config.crawl.delay_between_requests = 0
+    return config
+
+
+@asynccontextmanager
+async def running(config):
+    reset_state()
+    app = create_app(config)
+    lifespan = app.router.lifespan_context(app)
+    await lifespan.__aenter__()
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            yield client
+    finally:
+        # Without the error of a failed test: the service would skip its shutdown for it.
+        await lifespan.__aexit__(None, None, None)
+
+
+@pytest.fixture
+async def client(config, site):
+    async with running(config) as client:
+        yield client
+
+
+@pytest.fixture
+async def receiver():
+    """A webhook receiver on this machine. What it gets is in `got`, and each path asked for in `asked`."""
+    got, asked = asyncio.Queue(), []
+
+    @web.middleware
+    async def note(request, handler):
+        asked.append(request.path)
+        return await handler(request)
+
+    async def hook(request):
+        await got.put(await request.json())
+        return web.Response()
+
+    app = web.Application(middlewares=[note])
+    app.router.add_post("/hook", hook)
+    async with TestServer(app) as server:
+        server.got, server.asked = got, asked
+        server.hook = str(server.make_url("/hook"))
+        yield server
+
+
+@pytest.fixture
+def private_webhooks(monkeypatch):
+    """Let webhooks reach the receiver, which is on a private address."""
+    allowed = functools.partial(webhook.resolve_public_url_target, allow_private=True)
+    monkeypatch.setattr(webhook, "resolve_public_url_target", allowed)
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """The clock of the scheduler and the job store. It goes on, and a test can set it ahead."""
+
+    class Clock(real_time.datetime):
+        ahead = real_time.timedelta(0)
+
+        @classmethod
+        def now(cls, tz=None):
+            return real_time.datetime.now(tz) + cls.ahead
+
+    monkeypatch.setattr("huginn.scheduler.datetime", Clock)
+    monkeypatch.setattr("huginn.job_store.datetime", Clock)
+    return Clock
+
+
+@pytest.fixture
+def quick_scheduler(monkeypatch):
+    """The scheduler looks at once again, in place of every 30 seconds."""
+    monkeypatch.setattr(Scheduler.start, "__defaults__", (0.01,))
+
+
+async def soon(awaitable):
+    return await asyncio.wait_for(awaitable, 10)
+
+
+async def start(client, path, **body):
+    answer = await client.post(path, json=body)
+    assert answer.status_code == 200, answer.text
+    return f"{path}/{answer.json()['id']}"
+
+
+async def ended(client, job):
+    async def poll():
+        while (answer := (await client.get(job)).json())["status"] not in OVER:
+            await asyncio.sleep(0.01)
+        return answer
+
+    return await soon(poll())
+
+
+def task_of(job):
+    return get_state().crawl_tasks[job.rsplit("/", 1)[-1]]
+
+
+# ─── Crawls ──────────────────────────────────────────────────────────────────
+
+
+async def test_crawl_opens_no_more_pages_than_its_limit(client, site):
+    site.link_home_to(20)
+    crawl = await ended(client, await start(client, "/v1/crawl", url=HOME, limit=3))
+    assert (crawl["completed"], len(crawl["data"]), len(site.read)) == (3, 3, 3)
+
+
+async def test_depth_zero_is_the_start_page_alone(client, site):
+    site.link_home_to(3)
+    crawl = await ended(client, await start(client, "/v1/crawl", url=HOME, max_depth=0))
+    assert (crawl["status"], crawl["completed"], site.read) == ("completed", 1, [HOME])
+
+
+@pytest.mark.parametrize("wrong", [{"limit": 0}, {"limit": -1}, {"max_depth": -1}])
+async def test_crawl_that_could_read_nothing_is_refused(client, wrong):
+    """A limit of 0 used to mean the default of 100."""
+    answer = await client.post("/v1/crawl", json={"url": HOME, **wrong})
+    assert answer.status_code == 422
+    assert answer.json()["detail"][0]["loc"] == ["body", *wrong]
+
+
+async def test_failed_page_leaves_its_place_to_another_and_is_named(client, site):
+    site.link_home_to(3)
+    site.answers[f"{HOME}0"] = {"status_code": 404, "error": "HTTP 404"}
+    crawl = await ended(client, await start(client, "/v1/crawl", url=HOME, limit=3))
+    assert (crawl["status"], crawl["completed"], crawl["partial"]) == ("completed", 3, True)
+    assert crawl["warnings"] == [f"{HOME}0: HTTP 404"]
+
+
+async def test_crawl_without_a_readable_page_failed(client, site):
+    site.answers[HOME] = {"status_code": 404, "error": "HTTP 404"}
+    crawl = await ended(client, await start(client, "/v1/crawl", url=HOME))
+    assert (crawl["success"], crawl["status"], crawl["error"]) == (False, "failed", f"{HOME}: HTTP 404")
+    assert crawl["warnings"] == [f"{HOME}: HTTP 404"]
+
+
+async def test_start_page_that_redirects_names_the_site(client, site):
+    www = "https://www.site.example/"
+    site.answers[HOME] = {"url": www, "redirected": True}
+    site.links = {HOME: [www, f"{www}a", "https://other.example/"], f"{www}a": []}
+    crawl = await ended(client, await start(client, "/v1/crawl", url=HOME))
+    assert site.read == [HOME, f"{www}a"]
+    assert crawl["completed"] == 2
+
+
+async def test_redirect_keeps_a_crawl_in_the_part_of_the_site_it_led_to(client, site):
+    start_page = f"{HOME}docs"
+    site.answers[start_page] = {"url": f"{HOME}en/docs/", "redirected": True}
+    site.links[start_page] = [f"{HOME}en/docs/a", f"{HOME}shop"]
+    await ended(client, await start(client, "/v1/crawl", url=start_page))
+    assert site.read == [start_page, f"{HOME}en/docs/a"]
+
+
+async def test_redirect_opens_no_way_to_a_private_address(client, site, monkeypatch, receiver):
+    """Neither the page nor robots.txt of the private host may be asked for."""
+    monkeypatch.setattr(RobotsChecker, "fetch_rules", real_fetch_rules)
+    private = str(receiver.make_url("/"))
+    site.answers[HOME] = {"url": private, "redirected": True}
+    site.links[HOME] = [f"{private}secret"]
+    job = await start(client, "/v1/crawl", url=HOME, max_depth=1)
+    crawl = await ended(client, job)
+    assert crawl["warnings"] == [f"{private}secret: SSRF blocked non-public address: 127.0.0.1"]
+    assert receiver.asked == []
+
+
+async def test_crawl_keeps_to_robots_txt(config, site, monkeypatch):
+    async def robots(request):
+        return web.Response(text=(
+            "User-agent: *\nUser-agent: OtherBot\nDisallow: /private # not for robots\n"
+            "Disallow: /*/edit\nDisallow: /*?draft=\n"
+        ))
+
+    monkeypatch.setattr(RobotsChecker, "fetch_rules", real_fetch_rules)
+    config.browser.allow_private_network = True
+    app = web.Application()
+    app.router.add_get("/robots.txt", robots)
+    async with TestServer(app) as server, running(config) as client:
+        home = str(server.make_url("/"))
+        paths = ["private/x", "a/edit", "a?draft=1", "open", "a/editor-in-chief"]
+        site.links = {home: [home + path for path in paths], **{home + path: [] for path in paths}}
+        await ended(client, await start(client, "/v1/crawl", url=home))
+    assert site.read == [home, f"{home}open"]
+
+
+async def test_overlapping_crawls_give_ctrl_c_back(site):
+    before = signal.getsignal(signal.SIGINT)
+    site.link_home_to(1)
+    site.gate.clear()
+    first, second = (asyncio.create_task(Crawler(None, delay=0).crawl(url)) for url in (HOME, f"{HOME}0"))
+    await soon(site.started.wait())
+    first.cancel()
+    await asyncio.wait([first])
+    assert signal.getsignal(signal.SIGINT) is not before
+    site.gate.set()
+    assert (await soon(second)).completed == 1
+    assert signal.getsignal(signal.SIGINT) is before
+
+
+async def test_ctrl_c_ends_a_crawl_with_the_pages_it_has(site):
+    site.link_home_to(3)
+    site.free = 1
+    site.gate.clear()
+    crawl = asyncio.create_task(Crawler(None, delay=0).crawl(HOME))
+    await soon(site.started.wait())
+    signal.raise_signal(signal.SIGINT)
+    result = await soon(crawl)
+    assert [page.metadata["url"] for page in result.pages] == [HOME]
+    assert site.idle.is_set()
+
+
+# ─── Batches ─────────────────────────────────────────────────────────────────
+
+
+@pytest.fixture(params=["/v1/flock", "/v1/batch/scrape"])
+def scrape_batch(request, client):
+    """A batch by both routes: the one that answers at once, and the one that starts a job."""
+
+    async def run(urls, **options):
+        if request.param == "/v1/flock":
+            answer = (await client.post("/v1/flock", json={"urls": urls, **options})).json()
+        else:
+            answer = await ended(client, await start(client, "/v1/batch/scrape", urls=urls, **options))
+        return answer, {item["url"]: item for item in answer["data"]}
+
+    return run
+
+
+async def test_batch_says_for_each_page_how_it_went(scrape_batch, site, monkeypatch):
+    async def is_slow(scraper, url, **options):
+        if url.endswith("slow"):
+            raise asyncio.TimeoutError
+        return await site.scrape(scraper, url, **options)
+
+    monkeypatch.setattr(Scraper, "scrape", is_slow)
+    site.answers[f"{HOME}gone"] = {"status_code": 404, "error": "HTTP 404"}
+    monkeypatch.setattr(get_circuit_breaker(), "is_open", lambda host: host == "shut.example")
+    urls = [f"{HOME}good", f"{HOME}gone", f"{HOME}slow", "https://shut.example/", "nonsense"]
+    answer, pages = await scrape_batch(urls, timeout=50)
+
+    assert list(pages) == urls
+    assert answer["partial"] is True
+    assert pages[f"{HOME}good"]["success"] and pages[f"{HOME}good"]["data"]["markdown"] == f"The page {HOME}good"
+    failed = {url: (page["error_code"], page["error"]) for url, page in pages.items() if not page["success"]}
+    assert failed == {
+        f"{HOME}gone": ("not_found", "HTTP 404"),
+        f"{HOME}slow": ("timeout", "Request timed out after 50ms"),
+        "https://shut.example/": ("circuit_open", "Circuit breaker open for shut.example"),
+        "nonsense": ("invalid_url", "Invalid URL (bad scheme or missing host): nonsense"),
+    }
+
+
+async def test_batch_takes_a_page_it_has_from_the_cache(scrape_batch, site):
+    options = {"include_tags": [f"p.{uuid.uuid4().hex}"]}  # Its own cache entry.
+    _, first = await scrape_batch([HOME], **options)
+    _, second = await scrape_batch([HOME], **options)
+    assert (first[HOME]["cached"], second[HOME]["cached"]) == (False, True)
+    assert first[HOME]["data"]["markdown"] == second[HOME]["data"]["markdown"]
+    assert site.read == [HOME]
+
+
+# ─── Streams ─────────────────────────────────────────────────────────────────
+
+
+@asynccontextmanager
+async def served(config):
+    """The service on a real port, so that a client can really leave."""
+    reset_state()
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        server = uvicorn.Server(uvicorn.Config(create_app(config), log_config=None))
+        serving = asyncio.create_task(server.serve(sockets=[listener]))
+        while not server.started:
+            await asyncio.sleep(0.01)
+        try:
+            yield f"http://127.0.0.1:{listener.getsockname()[1]}"
+        finally:
+            server.should_exit = True
+            await serving
+
+
+@pytest.mark.parametrize("form", ["sse", "jsonl"])
+async def test_client_that_leaves_a_stream_ends_its_crawl(config, site, form):
+    site.link_home_to(50)
+    site.free = 1
+    site.gate.clear()
+    body = {"url": HOME, "stream": True, "format": form}
+    async with served(config) as address, httpx.AsyncClient() as client:
+        async with client.stream("POST", f"{address}/v1/crawl", json=body) as answer:
+            assert HOME in await soon(anext(line async for line in answer.aiter_lines() if HOME in line))
+            await soon(site.started.wait())  # It goes on with the next pages.
+        # The gate stays closed, so only a crawl that was stopped lets go of its pages.
+        await soon(site.idle.wait())
+        read = len(site.read)
+        site.gate.set()
+        assert (await client.get(f"{address}/health/live")).status_code == 200
+        assert len(site.read) == read < 50
+
+
+@pytest.mark.parametrize("form", ["sse", "jsonl"])
+async def test_stream_without_a_readable_page_says_that_it_failed(client, site, form):
+    site.answers[HOME] = {"status_code": 404, "error": "HTTP 404"}
+    answer = await client.post("/v1/crawl", json={"url": HOME, "stream": True, "format": form})
+    last = json.loads(answer.text.strip().splitlines()[-1].removeprefix("data: "))
+    end = last if form == "jsonl" else last["data"]
+    assert (end["success"], end["status"], end["error"]) == (False, "failed", f"{HOME}: HTTP 404")
+
+
+# ─── Cancel and Delete ───────────────────────────────────────────────────────
+
+JOBS = [("/v1/crawl", {"url": HOME}), ("/v1/batch/scrape", {"urls": [HOME, f"{HOME}0"]})]
+
+
+@pytest.mark.parametrize(("path", "body"), JOBS)
+async def test_cancel_stops_the_reading(client, site, path, body):
+    site.gate.clear()
+    job = await start(client, path, **body)
+    await soon(site.started.wait())
+    task = task_of(job)
+    assert (await client.delete(job)).json()["status"] == "cancelled"
+    await asyncio.wait([task])
+    assert site.idle.is_set()
+    assert (await client.get(job)).json()["status"] == "cancelled"
+
+
+@pytest.mark.parametrize(("path", "body"), JOBS)
+async def test_cancel_of_a_finished_job_keeps_its_result(client, path, body):
+    job = await start(client, path, **body)
+    before = await ended(client, job)
+    assert (await client.delete(job)).json()["status"] == "completed"
+    after = (await client.get(job)).json()
+    assert after["data"] and after == before
+
+
+@pytest.mark.parametrize("path", ["/v1/crawl", "/v1/sweep", "/v1/batch/scrape"])
+async def test_cancel_of_an_unknown_job_is_a_404(client, path):
+    assert (await client.delete(f"{path}/none")).status_code == 404
+
+
+async def test_deleted_job_stops_reading(client, site):
+    site.gate.clear()
+    job = await start(client, "/v1/crawl", url=HOME)
+    await soon(site.started.wait())
+    task = task_of(job)
+    assert (await client.delete(job.replace("crawl", "jobs"))).json() == {"success": True}
+    await asyncio.wait([task])
+    assert site.idle.is_set() and task.exception() is None
+    assert (await client.get(job)).status_code == 404
+
+
+# ─── Webhooks ────────────────────────────────────────────────────────────────
+
+
+async def test_webhook_of_a_crawl(client, site, receiver, private_webhooks):
+    site.link_home_to(1)
+    job = await start(client, "/v1/crawl", url=HOME, webhook_url=receiver.hook)
+    told = await soon(receiver.got.get())
+    assert told.pop("completed_at")
+    assert told == {
+        "event": "job.completed", "job_id": job.rsplit("/", 1)[-1], "job_type": "sweep", "status": "completed",
+        "success": True, "data": {"completed": 2, "total": 2}, "error": None,
+    }
+
+
+async def test_webhook_of_a_failed_crawl(client, site, receiver, private_webhooks):
+    site.answers[HOME] = {"status_code": 404, "error": "HTTP 404"}
+    await start(client, "/v1/crawl", url=HOME, webhook_url=receiver.hook)
+    told = await soon(receiver.got.get())
+    assert (told["event"], told["status"], told["error"]) == ("job.failed", "failed", f"{HOME}: HTTP 404")
+
+
+async def test_flock_refuses_a_webhook_it_would_never_call(client):
+    answer = await client.post("/v1/flock", json={"urls": ["https://example.com"], "webhook_url": "https://example.com/hook"})
+
+    assert answer.status_code == 422
+    assert "/v1/batch/scrape" in answer.json()["detail"]
+
+
+async def test_webhook_of_a_batch(client, receiver, private_webhooks):
+    job = await start(client, "/v1/batch/scrape", urls=[HOME, "nonsense"], webhook_url=receiver.hook)
+    told = await soon(receiver.got.get())
+    assert (told["job_type"], told["status"], told["data"]) == ("flock", "completed", {"completed": 1, "total": 2})
+    batch = (await client.get(job)).json()
+    assert (batch["status"], batch["error"], batch["partial"]) == ("completed", None, True)
+
+
+async def test_webhook_of_an_extraction(client, monkeypatch, receiver, private_webhooks):
+    class Extractor:
+        def __init__(self, **options):
+            pass
+
+        async def extract(self, **request):
+            return {"data": {"title": "Widget"}, "success": True}
+
+    monkeypatch.setattr("huginn.tasks.Extractor", Extractor)
+    await start(client, "/v1/extract", urls=[HOME], prompt="title", webhook_url=receiver.hook)
+    told = await soon(receiver.got.get())
+    assert (told["job_type"], told["status"]) == ("extract", "completed")
+
+
+async def test_webhook_of_a_cancelled_crawl(client, site, receiver, private_webhooks):
+    site.gate.clear()
+    job = await start(client, "/v1/crawl", url=HOME, webhook_url=receiver.hook)
+    await soon(site.started.wait())
+    await client.delete(job)
+    told = await soon(receiver.got.get())
+    assert (told["status"], told["success"]) == ("cancelled", False)
+
+
+async def test_webhook_never_goes_to_a_private_address(client, site, receiver, monkeypatch):
+    monkeypatch.setattr(webhook, "RETRY_DELAYS", [0])
+    site.gate.clear()
+    job = await start(client, "/v1/crawl", url=HOME, webhook_url=receiver.hook)
+    task = task_of(job)
+    site.gate.set()
+    await soon(task)
+    assert receiver.asked == []
+    assert (await client.get(job)).json()["status"] == "completed"
+
+
+# ─── Schedules ───────────────────────────────────────────────────────────────
+
+
+async def add_schedule(client, **fields):
+    body = {"name": "daily", "job_type": "sweep", "cron": "0 9 * * *", "request": {"url": HOME}, **fields}
+    answer = await client.post("/v1/schedule", json=body)
+    assert answer.status_code == 200, answer.text
+    return answer.json()
+
+
+@pytest.mark.parametrize(("job_type", "request_body", "path"), [
+    ("sweep", {"url": HOME}, "/v1/crawl"), ("flock", {"urls": [HOME]}, "/v1/batch/scrape"),
+])
+async def test_schedule_fires_by_itself(
+    config, site, receiver, private_webhooks, clock, quick_scheduler, job_type, request_body, path
+):
+    async with running(config) as client:
+        made = await add_schedule(client, job_type=job_type, request=request_body, webhook_url=receiver.hook)
+        assert (await client.get("/v1/schedule")).json() == [made]
+        assert json.loads(made["request_json"]) == request_body
+
+        clock.ahead = real_time.timedelta(days=1)
+        told = await soon(receiver.got.get())
+        assert (told["event"], told["schedule_id"]) == ("schedule.fired", made["id"])
+        assert (await ended(client, f"{path}/{told['job_id']}"))["data"]
+
+        after = (await client.get(f"/v1/schedule/{made['id']}")).json()
+        assert after["last_run"] and after["next_run"] > made["next_run"]
+
+
+async def test_paused_schedule_rests_until_it_is_resumed(client, site, clock):
+    made = await add_schedule(client)
+    tick = get_state().scheduler.tick
+    await client.post(f"/v1/schedule/{made['id']}/pause")
+    clock.ahead = real_time.timedelta(days=1)
+    assert await tick() == []
+
+    await client.post(f"/v1/schedule/{made['id']}/resume")
+    assert await tick() == []
+    clock.ahead = real_time.timedelta(days=2)
+    assert await tick() == [made["id"]]
+    await soon(site.started.wait())
+
+
+async def test_schedule_made_paused_is_kept(client, clock):
+    made = await add_schedule(client, enabled=False)
+    assert (made["status"], made["next_run"]) == ("paused", None)
+    assert (await client.get("/v1/schedule")).json() == [made]
+    await client.post(f"/v1/schedule/{made['id']}/resume")
+    clock.ahead = real_time.timedelta(days=1)
+    assert await get_state().scheduler.tick() == [made["id"]]
+
+
+async def test_schedule_waits_for_its_last_job(client, site, clock):
+    await add_schedule(client)
+    tick = get_state().scheduler.tick
+    site.gate.clear()
+    clock.ahead = real_time.timedelta(days=1)
+    assert len(await tick()) == 1
+    clock.ahead = real_time.timedelta(days=2)
+    assert await tick() == []
+
+    [job] = (await client.get("/v1/jobs")).json()["jobs"]
+    site.gate.set()
+    await ended(client, f"/v1/crawl/{job['id']}")
+    assert await tick() == []  # The turn it skipped is over.
+    clock.ahead = real_time.timedelta(days=3)
+    assert len(await tick()) == 1
+
+
+async def test_job_that_cannot_start_is_told_once_for_each_turn(client, clock, receiver, private_webhooks):
+    """Older versions stored job types that nothing can start."""
+    state = get_state()
+    await state.scheduler.add_schedule("old", "probe", {"url": HOME}, cron="0 9 * * *", webhook_url=receiver.hook)
+    clock.ahead = real_time.timedelta(days=1)
+    assert await state.scheduler.tick() == []
+    assert (await soon(receiver.got.get()))["error"] == "A schedule cannot start this type of job"
+    assert await state.scheduler.tick() == []
+    assert receiver.got.empty()
+
+
+@pytest.mark.parametrize(("request_body", "named"), [
+    ({}, "request.url: "),
+    ({"url": HOME, "max_dept": 1}, "request.max_dept: "),
+    ({"url": HOME, "scrape_options": {"timeout": "long"}}, "request.scrape_options.timeout: "),
+    ({"url": HOME, "scrape_options": {"nonsense": 1}}, "request.scrape_options.nonsense: "),
+])
+async def test_schedule_with_a_wrong_field_is_refused_by_name(client, request_body, named):
+    body = {"name": "daily", "job_type": "sweep", "cron": "0 9 * * *", "request": request_body}
+    answer = await client.post("/v1/schedule", json=body)
+    assert answer.status_code == 422
+    assert answer.json()["detail"].startswith(named)
+
+
+@pytest.mark.parametrize("wrong", [
+    {"cron": "every day"},
+    {"cron": "0 0 30 2 *"},
+    {"cron": None},
+    {"cron": None, "interval_seconds": 0},
+    {"cron": None, "interval_seconds": -5},
+    {"cron": None, "interval_seconds": 10**15},
+    {"job_type": "probe"},
+])
+async def test_schedule_that_could_never_run_is_refused(client, wrong):
+    body = {"name": "daily", "job_type": "sweep", "cron": "0 9 * * *", "request": {"url": HOME}, **wrong}
+    answer = await client.post("/v1/schedule", json=body)
+    assert answer.status_code in (400, 422)
+    assert (await client.get("/v1/schedule")).json() == []
+
+
+# ─── Restarts and Old Jobs ───────────────────────────────────────────────────
+
+
+async def test_job_that_a_crash_cut_off_has_failed_after_the_restart(config, site, tmp_path):
+    site.gate.clear()
+    async with running(config) as client:
+        job = await start(client, "/v1/crawl", url=HOME)
+        await soon(site.started.wait())
+        shutil.copy(config.db_path, tmp_path / "at-the-crash.db")
+
+    config.db_path = str(tmp_path / "at-the-crash.db")
+    async with served(config) as address, httpx.AsyncClient() as client:
+        crawl = (await client.get(address + job)).json()  # The first answer must be right.
+        assert (crawl["status"], crawl["success"]) == ("failed", False)
+        assert crawl["error"].startswith("Interrupted")
+
+
+async def test_schedule_outlives_a_restart(config, site, clock, receiver, private_webhooks, quick_scheduler):
+    async with running(config) as client:
+        await add_schedule(client, webhook_url=receiver.hook)
+    clock.ahead = real_time.timedelta(days=1)
+    async with running(config) as client:
+        told = await soon(receiver.got.get())
+        assert (await ended(client, f"/v1/crawl/{told['job_id']}"))["completed"] == 1
+
+
+async def test_finished_job_is_deleted_when_its_time_is_up(client, site, clock):
+    site.gate.clear()
+    job = await start(client, "/v1/crawl", url=HOME)
+    await soon(site.started.wait())
+    tick = get_state().scheduler.tick
+
+    clock.ahead = real_time.timedelta(hours=2)  # A result is kept for one hour.
+    await tick()
+    site.gate.set()
+    await ended(client, job)
+    await tick()
+    assert (await client.get(job)).json()["data"], "the hour starts when the job ends"
+
+    clock.ahead = real_time.timedelta(hours=2, minutes=58)
+    await tick()
+    assert (await client.get(job)).status_code == 200
+    clock.ahead = real_time.timedelta(hours=3, minutes=2)
+    await tick()
+    assert (await client.get(job)).status_code == 404

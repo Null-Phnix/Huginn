@@ -11,7 +11,7 @@ import pytest
 import huginn_cli
 from huginn import starsearch_scrape
 from tests.stand_in_model import model  # noqa: F401 - a fixture
-from tests.stand_in_server import server, strict_requests  # noqa: F401 - fixtures
+from tests.stand_in_server import server  # noqa: F401 - a fixture
 from tests.stand_in_site import article, site  # noqa: F401 - site is a fixture
 
 HOME = "https://shop.example/"
@@ -83,12 +83,13 @@ def test_flock(run):
 
 @pytest.mark.parametrize(
     ("job_type", "request_body"),
-    [("crawl", {"url": HOME, "limit": 5}), ("flock", {"urls": [HOME]}), ("distill", {"urls": [HOME], "prompt": "x"})],
+    [("sweep", {"url": HOME, "limit": 5}), ("flock", {"urls": [HOME]}), ("distill", {"urls": [HOME], "prompt": "x"})],
 )
 def test_schedule(run, job_type, request_body):
     hook = "https://hook.example/"
     made = run("schedule", "create", "daily", job_type, json.dumps(request_body), "--cron", "0 9 * * *", "--webhook", hook)
     assert (made["name"], made["job_type"], json.loads(made["request_json"])) == ("daily", job_type, request_body)
+    assert [(s["id"], s["status"]) for s in run("schedule", "list")] == [(made["id"], "active")]
     assert run("schedule", "delete", made["id"]) == {"success": True}
     assert run("schedule", "list") == []
 
@@ -96,6 +97,8 @@ def test_schedule(run, job_type, request_body):
 def test_refused_request_says_why(run):
     with pytest.raises(SystemExit, match="HTTP 422"):
         run("distill", f"{HOME}a", "x", "--schema", "[1]")
+    with pytest.raises(SystemExit, match="HTTP 422"):
+        run("schedule", "create", "daily", "sweep", '{"address": "x"}', "--interval", "3600")
 
 
 @pytest.fixture
@@ -125,4 +128,4 @@ def test_demo(demo):
     assert len(demo.get_jobs("key")) == 1
     assert demo.get_schedules("key") == []
     made = demo.create_schedule("key", "daily", "flock", "0 9 * * *", {"urls": [HOME], "formats": ["links"]}, "https://hook.example/")
-    assert made["name"] == "daily"
+    assert [(s["id"], s["name"], s["status"]) for s in demo.get_schedules("key")] == [(made["id"], "daily", "active")]

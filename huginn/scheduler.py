@@ -1,44 +1,37 @@
 """Huginn Scheduler — cron-like recurring jobs.
 
-Runs as a background asyncio task. Checks every 30 seconds for due schedules
-and fires the appropriate job handlers with retry/webhook support.
+Runs as a background asyncio task. Every 30 seconds it starts the jobs of the
+schedules that are due, and deletes the jobs whose time is up.
 """
 
 import asyncio
 import logging
 import uuid
-from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from datetime import datetime, timedelta, timezone
+from typing import Any, Awaitable, Callable, Dict, List, Optional
 
-from croniter import croniter
+from croniter import CroniterError, croniter
 
 from .errors import HuginnValueError, text_of
 from .web_address import own_words
 
 logger = logging.getLogger(__name__)
 
-# Global registry of job-type -> handler function
-_HANDLERS: Dict[str, callable] = {}
-
-
-def register_handler(job_type: str, handler: callable) -> None:
-    """Register a handler for a job type. Called by api.py on startup."""
-    _HANDLERS[job_type] = handler
+# For each job type, the function that starts such a job and returns its ID.
+_HANDLERS: Dict[str, Callable[[str, dict], Awaitable[str]]] = {}
 
 
 def _calculate_next_run(cron: Optional[str], interval_seconds: Optional[int]) -> datetime:
-    """Compute the next run time from cron expression or interval."""
+    """The next time after now. Raises HuginnValueError when there is none."""
     now = datetime.now(timezone.utc)
-    if cron:
-        try:
-            cron_iter = croniter(cron, now)
-            return cron_iter.get_next(datetime)
-        except Exception as e:
-            logger.error(f"Invalid cron expression '{cron}': {text_of(e)}")
-            return now
-    elif interval_seconds:
-        return datetime.fromtimestamp(now.timestamp() + interval_seconds, tz=timezone.utc)
-    return now
+    try:
+        if cron:
+            return croniter(cron, now).get_next(datetime)
+        if interval_seconds and interval_seconds > 0:
+            return now + timedelta(seconds=interval_seconds)
+    except (CroniterError, OverflowError) as e:
+        raise HuginnValueError("cron or interval_seconds gives no time to run at") from e
+    raise HuginnValueError("Give a cron expression, or an interval_seconds above 0")
 
 
 class Scheduler:
@@ -48,6 +41,7 @@ class Scheduler:
         self.job_store = job_store
         self._running = False
         self._task: Optional[asyncio.Task] = None
+        self._last_job: Dict[str, str] = {}  # The job each schedule started last.
 
     # ─── Schedule CRUD ───────────────────────────────────────────────────────
 
@@ -61,38 +55,22 @@ class Scheduler:
         webhook_url: Optional[str] = None,
         enabled: bool = True,
     ) -> Dict[str, Any]:
-        """Create a new schedule and return it as a dict."""
-        if not cron and not interval_seconds:
-            raise HuginnValueError("Either 'cron' or 'interval_seconds' is required")
+        """Create a new schedule and return it as a dict. Raises HuginnValueError when it would never run."""
         schedule_id = str(uuid.uuid4())
-        now = datetime.now(timezone.utc)
         next_run = _calculate_next_run(cron, interval_seconds)
 
         await self.job_store.create_schedule(
             schedule_id=schedule_id,
             name=name,
             job_type=job_type,
-            request=request,
+            request={"request": request},  # Stored rows have always had it one level down.
+            next_run=next_run if enabled else None,
             cron=cron,
             interval_seconds=interval_seconds,
             webhook_url=webhook_url,
         )
-
-        schedule = {
-            "id": schedule_id,
-            "name": name,
-            "job_type": job_type,
-            "request": request,
-            "cron": cron,
-            "interval_seconds": interval_seconds,
-            "webhook_url": webhook_url,
-            "enabled": enabled,
-            "created_at": now,
-            "last_run": None,
-            "next_run": next_run,
-        }
-        logger.info(f"Schedule created: {schedule_id} ({name}), next_run={next_run}")
-        return schedule
+        logger.info(f"Schedule created: {schedule_id} ({name}), next_run={next_run if enabled else None}")
+        return await self.get_schedule(schedule_id)
 
     async def get_schedule(self, schedule_id: str) -> Optional[Dict[str, Any]]:
         """Get a schedule by ID."""
@@ -140,7 +118,7 @@ class Scheduler:
             "id": row["id"],
             "name": row["name"],
             "job_type": row["job_type"],
-            "request": row.get("request_json"),
+            "request": row["request_json"]["request"],
             "cron": row.get("cron"),
             "interval_seconds": row.get("interval_seconds"),
             "webhook_url": row.get("webhook_url"),
@@ -156,7 +134,7 @@ class Scheduler:
         """Start the background scheduler loop."""
         if not self._running:
             self._running = True
-            self._task = asyncio.create_task(self._loop(interval))
+            self._task = asyncio.create_task(self._loop(interval, datetime.now(timezone.utc)))
             logger.info(f"Scheduler started (tick interval={interval}s)")
 
     async def stop(self) -> None:
@@ -171,7 +149,8 @@ class Scheduler:
         logger.info("Scheduler stopped")
 
     async def tick(self) -> List[str]:
-        """Check for due schedules and fire them. Returns list of fired schedule IDs."""
+        """Delete expired jobs and fire the due schedules. Returns the IDs of the fired ones."""
+        await self.job_store.cleanup_expired()
         now = datetime.now(timezone.utc)
         fired_ids = []
 
@@ -189,57 +168,43 @@ class Scheduler:
         return fired_ids
 
     async def _fire_schedule(self, schedule: Dict[str, Any]) -> bool:
-        """Fire a single due schedule. Returns True on success."""
+        """Start the job of a due schedule. False when it could not start, or its last job still runs."""
         schedule_id = schedule["id"]
-        job_type = schedule["job_type"]
-        request = schedule["request"]
-        webhook_url = schedule["webhook_url"]
+        next_run = _calculate_next_run(schedule["cron"], schedule["interval_seconds"])
+        last_job = self._last_job.get(schedule_id)
+        if last_job and await self.job_store.is_unfinished(last_job):
+            logger.warning(f"Schedule {schedule_id} skips a turn, because its job {last_job} still runs")
+            await self.job_store.update_schedule(schedule_id, next_run=next_run)
+            return False
 
         logger.info(f"Firing schedule {schedule_id} ({schedule['name']})")
-        now = datetime.now(timezone.utc)
-
+        fired_at = datetime.now(timezone.utc)
+        # Before the start, so that one that cannot start waits for its next turn too.
+        await self.job_store.update_schedule(schedule_id, last_run=fired_at, next_run=next_run)
+        job_id = error = None
         try:
-            handler = _HANDLERS.get(job_type)
-            if handler:
-                await handler(request)
-            else:
-                logger.warning(f"No handler registered for job_type: {job_type}")
-
-            # Compute next run
-            next_run = _calculate_next_run(schedule.get("cron"), schedule.get("interval_seconds"))
-
-            # Update last_run and next_run
-            await self.job_store.update_schedule(
-                schedule_id,
-                last_run=now,
-                next_run=next_run,
-            )
-
-            # Fire webhook
-            if webhook_url:
-                await self._fire_webhook(webhook_url, schedule, now)
-
-            logger.info(f"Schedule {schedule_id} fired successfully, next_run={next_run}")
-            return True
-
+            job_id = await self._start_job(schedule["job_type"], schedule["request"])
+            self._last_job[schedule_id] = job_id
         except Exception as e:
             logger.error(f"Error firing schedule {schedule_id}: {text_of(e)}", exc_info=True)
-            # Still update last_run even on failure
-            await self.job_store.update_schedule(
-                schedule_id,
-                last_run=now,
-            )
-            if webhook_url:
-                await self._fire_webhook(
-                    webhook_url, schedule, now, error=own_words(e)
-                )
-            return False
+            error = own_words(e)
+        if schedule["webhook_url"]:
+            await self._fire_webhook(schedule["webhook_url"], schedule, fired_at, job_id=job_id, error=error)
+        return error is None
+
+    @staticmethod
+    async def _start_job(job_type: str, request: Dict[str, Any]) -> str:
+        handler = _HANDLERS.get(job_type)
+        if handler is None:
+            raise HuginnValueError("A schedule cannot start this type of job")
+        return await handler(job_type, request)
 
     async def _fire_webhook(
         self,
         url: str,
         schedule: Dict[str, Any],
         fired_at: datetime,
+        job_id: Optional[str] = None,
         error: Optional[str] = None,
     ) -> None:
         """Fire a webhook for a scheduled job."""
@@ -251,6 +216,7 @@ class Scheduler:
                 "schedule_id": schedule["id"],
                 "schedule_name": schedule["name"],
                 "job_type": schedule["job_type"],
+                "job_id": job_id,
                 "fired_at": fired_at.isoformat(),
                 "request": schedule["request"],
             }
@@ -264,8 +230,12 @@ class Scheduler:
         except Exception as e:
             logger.warning("Schedule webhook failed: %s", type(e).__name__)
 
-    async def _loop(self, interval: int = 30) -> None:
+    async def _loop(self, interval: int, started_at: datetime) -> None:
         """Main scheduler loop."""
+        try:
+            await self.job_store.fail_interrupted_jobs(started_at)
+        except Exception as e:
+            logger.error(f"Interrupted jobs still count as running: {text_of(e)}", exc_info=True)
         while self._running:
             try:
                 fired = await self.tick()

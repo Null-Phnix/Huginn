@@ -177,7 +177,7 @@ def _parser() -> argparse.ArgumentParser:
     command("delete", delete_schedule, "Delete a schedule", group=schedules).add_argument("schedule_id")
     sub = command("create", create_schedule, "Create a schedule", group=schedules)
     sub.add_argument("name")
-    sub.add_argument("job_type", choices=["crawl", "distill", "flock"])
+    sub.add_argument("job_type", choices=["sweep", "crawl", "distill", "flock"])
     source = sub.add_mutually_exclusive_group(required=True)
     source.add_argument("request", nargs="?", type=json.loads, help="Request of the job as JSON")
     source.add_argument("--file", dest="request", type=lambda path: json.loads(Path(path).read_text()))

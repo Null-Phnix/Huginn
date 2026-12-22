@@ -16,6 +16,15 @@ import aiosqlite
 
 logger = logging.getLogger(__name__)
 
+# A job in one of these states can still change. In any other state it is over.
+_UNFINISHED = "status IN ('pending', 'running')"
+# Keeps a job that ends at the given moment for as long as it was created to be kept.
+_KEEP_FROM = (
+    "expires_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', "
+    "julianday(?) + julianday(expires_at) - julianday(created_at))"
+)
+_INTERRUPTED = "Interrupted: the service stopped while this job ran. Start it again."
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
     id TEXT PRIMARY KEY,
@@ -106,13 +115,20 @@ class JobStore:
         error: Optional[str] = None,
         completed: Optional[int] = None,
         total: Optional[int] = None,
-    ):
-        """Update job state."""
+    ) -> bool:
+        """Update an unfinished job. False when there is none: a job that is over stays as it ended.
+
+        A job that ends is kept from then on for the time it was created with.
+        """
         sets = ["updated_at = ?"]
-        params = [datetime.now(timezone.utc).isoformat()]
+        now = datetime.now(timezone.utc).isoformat()
+        params: List[Any] = [now]
         if status is not None:
             sets.append("status = ?")
             params.append(status)
+            if status not in ("pending", "running"):
+                sets.append(_KEEP_FROM)
+                params.append(now)
         if job_result is not None:
             sets.append("result_json = ?")
             params.append(json.dumps(job_result))
@@ -126,10 +142,33 @@ class JobStore:
             sets.append("total = ?")
             params.append(total)
         params.append(job_id)
-        await self._db.execute(
-            f"UPDATE jobs SET {', '.join(sets)} WHERE id = ?", params
+        cursor = await self._db.execute(
+            f"UPDATE jobs SET {', '.join(sets)} WHERE id = ? AND {_UNFINISHED}", params
         )
         await self._db.commit()
+        return cursor.rowcount > 0
+
+    async def is_unfinished(self, job_id: str) -> bool:
+        """Whether this job waits or runs. False for one that does not exist."""
+        cursor = await self._db.execute(f"SELECT 1 FROM jobs WHERE id = ? AND {_UNFINISHED}", (job_id,))
+        return await cursor.fetchone() is not None
+
+    async def fail_interrupted_jobs(self, started_at: datetime) -> None:
+        """End the jobs that ran when the service stopped. *started_at* is when it came back.
+
+        Only the service may call this. Another process, such as the command
+        line, opens the same database while the jobs of the service run.
+        """
+        now = datetime.now(timezone.utc).isoformat()
+        # One statement, so that no caller can still read "running" in between.
+        cursor = await self._db.execute(
+            f"UPDATE jobs SET status = 'failed', error = ?, updated_at = ?, {_KEEP_FROM} "
+            f"WHERE created_at < ? AND {_UNFINISHED}",
+            (_INTERRUPTED, now, now, started_at.isoformat()),
+        )
+        await self._db.commit()
+        if cursor.rowcount:
+            logger.warning("%s jobs were interrupted when the service stopped", cursor.rowcount)
 
     async def list_jobs(self, status: Optional[str] = None, limit: int = 50) -> List[dict]:
         """List jobs, optionally filtered by status."""
@@ -149,17 +188,17 @@ class JobStore:
     # ─── Schedules ───────────────────────────────────────────────────────────────
 
     async def create_schedule(self, schedule_id: str, name: str, job_type: str,
-                              request: dict, ttl: int = 3600,
+                              request: dict, next_run: Optional[datetime],
                               cron: Optional[str] = None,
                               interval_seconds: Optional[int] = None,
                               webhook_url: Optional[str] = None) -> str:
-        """Create a new schedule and return its ID."""
+        """Create a new schedule and return its ID. One without a next run is paused."""
         now = datetime.now(timezone.utc).isoformat()
         await self._db.execute(
             "INSERT INTO schedules (id, name, job_type, request_json, cron, interval_seconds, "
-            "webhook_url, enabled, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)",
+            "webhook_url, enabled, created_at, next_run) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (schedule_id, name, job_type, json.dumps(request), cron, interval_seconds,
-             webhook_url, now)
+             webhook_url, int(next_run is not None), now, next_run.isoformat() if next_run else None)
         )
         await self._db.commit()
         logger.info(f"Created schedule: {schedule_id} ({name})")
@@ -175,11 +214,9 @@ class JobStore:
         result["request_json"] = json.loads(result["request_json"]) if result.get("request_json") else None
         return result
 
-    async def list_schedules(self, limit: int = 50) -> List[dict]:
+    async def list_schedules(self) -> List[dict]:
         """List all schedules."""
-        cursor = await self._db.execute(
-            "SELECT * FROM schedules ORDER BY created_at DESC LIMIT ?", (limit,)
-        )
+        cursor = await self._db.execute("SELECT * FROM schedules ORDER BY created_at DESC")
         rows = await cursor.fetchall()
         results = []
         for row in rows:
@@ -218,10 +255,10 @@ class JobStore:
         return cursor.rowcount > 0
 
     async def cleanup_expired(self):
-        """Remove expired jobs."""
+        """Remove expired jobs. One that still runs is kept."""
         now = datetime.now(timezone.utc).isoformat()
         cursor = await self._db.execute(
-            "DELETE FROM jobs WHERE expires_at < ?", (now,)
+            f"DELETE FROM jobs WHERE expires_at < ? AND NOT {_UNFINISHED}", (now,)
         )
         deleted = cursor.rowcount
         await self._db.commit()

@@ -6,7 +6,14 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from ..circuit_breaker import extract_domain
 from ..config import HuginnConfig
-from ..models import WatchRequest, WatchResponse, WatchSnapshot, WatchStatusResponse
+from ..models import (
+    UnwatchResponse,
+    WatchListResponse,
+    WatchRequest,
+    WatchResponse,
+    WatchSnapshot,
+    WatchStatusResponse,
+)
 from ..state import get_state
 from ..utils import _map_exception_to_error_code
 from ..watcher import WatchEntry, get_watch_store
@@ -143,7 +150,7 @@ def create_watch_router(config: HuginnConfig, verify_api_key) -> APIRouter:
             message="No changes detected" if not snapshot.detected_changes else f"Detected {len(snapshot.detected_changes)} change(s)",
         )
 
-    @router.delete("/v1/watch/{url:path}", tags=["Watch"])
+    @router.delete("/v1/watch/{url:path}", response_model=UnwatchResponse, tags=["Watch"])
     async def unwatch_page(url: str, auth=Depends(verify_api_key)):
         """Stop watching a page."""
         state = get_state()
@@ -153,7 +160,7 @@ def create_watch_router(config: HuginnConfig, verify_api_key) -> APIRouter:
 
         return {"success": removed, "url": url}
 
-    @router.get("/v1/watches", tags=["Watch"])
+    @router.get("/v1/watches", response_model=WatchListResponse, tags=["Watch"])
     async def list_watches(auth=Depends(verify_api_key)):
         """List all watched URLs."""
         store = get_watch_store()

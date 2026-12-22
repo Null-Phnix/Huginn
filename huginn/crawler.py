@@ -7,17 +7,21 @@ URL deduplication, depth limits, and path filtering.
 
 import asyncio
 import hashlib
+import heapq
 import inspect
+import itertools
 import logging
 import re
 import signal
+import threading
 import time
-from typing import Any, Callable, Dict, List, Optional, Set
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, Iterator, List, Optional, Set
 from urllib.parse import urlparse
 
-import httpx
-
 from .browser import BrowserManager
+from .documents import fetch_file
 from .errors import text_of
 from .models import OutputFormat, ScrapeData
 from .scraper import Scraper
@@ -37,86 +41,81 @@ def content_hash(text: str) -> str:
     return hashlib.sha256(cleaned.encode('utf-8')).hexdigest()[:16]
 
 
-class RobotsChecker:
-    """Check robots.txt for allowed/disallowed paths.
+MAX_ROBOTS_BYTES = 2 * 1024 * 1024
 
-    Parses robots.txt for User-agent: * rules. Supports Disallow
-    and Allow directives with longest-match priority.
+
+def _robots_match(pattern: str, path: str) -> bool:
+    """Whether a robots.txt rule covers a path. "*" is any text, and "$" at the end is the end of the path.
+
+    Not a regular expression: a site could write one that takes for ever.
+    """
+    at_the_end = pattern.endswith("$")
+    first, *others = pattern.removesuffix("$").split("*")
+    if not path.startswith(first):
+        return False
+    position = len(first)
+    if not others:
+        return not at_the_end or position == len(path)
+    last = others.pop() if at_the_end else ""
+    for part in others:
+        found = path.find(part, position)
+        if found < 0:
+            return False
+        position = found + len(part)
+    return path.endswith(last) and len(path) - len(last) >= position
+
+
+class RobotsChecker:
+    """The robots.txt rules of one site for every crawler ("User-agent: *").
+
+    The longest rule that covers a path decides, and Allow wins a tie.
     """
 
-    def __init__(self, base_url: str):
+    def __init__(self, base_url: str, allow_private: bool = False):
         self.base_url = base_url.rstrip("/")
+        self.allow_private = allow_private
         parsed = urlparse(self.base_url)
         self.robots_url = f"{parsed.scheme}://{parsed.netloc}/robots.txt"
         self.rules: Optional[Dict[str, List[str]]] = None  # None = not fetched yet
 
     async def fetch_rules(self) -> None:
-        """Fetch and parse robots.txt from the site."""
+        """Fetch and parse robots.txt. A site without a readable one allows everything."""
+        self.rules = {"disallow": [], "allow": []}
         try:
-            async with httpx.AsyncClient(timeout=10, follow_redirects=True) as client:
-                resp = await client.get(self.robots_url)
-                if resp.status_code == 200:
-                    self.rules = self._parse(resp.text)
-                else:
-                    # No robots.txt or error = allow all
-                    self.rules = {"disallow": [], "allow": []}
-        except Exception:
-            # On any error, allow all
-            self.rules = {"disallow": [], "allow": []}
+            robots = await fetch_file(
+                self.robots_url, timeout=10, allow_private=self.allow_private, max_bytes=MAX_ROBOTS_BYTES
+            )
+        except Exception as e:
+            logger.info("No robots.txt from %s: %s", shown(self.robots_url), own_words(e))
+            return
+        self.rules = self._parse(robots.body.decode("utf-8", "replace"))
 
     def is_allowed(self, path: str) -> bool:
-        """Check if a path is allowed by robots.txt rules.
-
-        If rules haven't been fetched yet, allows all paths.
-        Uses longest-match: more specific Allow rules override Disallow.
-        """
+        """Whether the rules allow a path, with its query. True when they were not fetched yet."""
         if self.rules is None:
-            return True  # Not fetched yet, allow
-
-        # Find the most specific matching rule
-        best_disallow = ""
-        best_allow = ""
-
-        for pattern in self.rules.get("disallow", []):
-            if path.startswith(pattern) or pattern == "/":
-                if len(pattern) > len(best_disallow):
-                    best_disallow = pattern
-
-        for pattern in self.rules.get("allow", []):
-            if path.startswith(pattern) and len(pattern) > len(best_allow):
-                best_allow = pattern
-
-        # More specific allow wins over less specific disallow
-        if best_allow and len(best_allow) >= len(best_disallow):
             return True
-        if best_disallow:
-            return False
-        return True
+
+        def longest(rules: List[str]) -> int:
+            return max((len(rule) for rule in rules if _robots_match(rule, path)), default=0)
+
+        return longest(self.rules["allow"]) >= longest(self.rules["disallow"])
 
     def _parse(self, robots_text: str) -> Dict[str, List[str]]:
-        """Parse robots.txt for User-agent: * rules."""
-        disallow = []
-        allow = []
-        in_wildcard = False
-
-        for line in robots_text.splitlines():
-            line = line.strip()
-            if line.startswith("#") or not line:
-                continue
-            if line.lower().startswith("user-agent:"):
-                agent = line.split(":", 1)[1].strip()
-                in_wildcard = agent == "*"
-            elif in_wildcard:
-                if line.lower().startswith("disallow:"):
-                    path = line.split(":", 1)[1].strip()
-                    if path:
-                        disallow.append(path)
-                elif line.lower().startswith("allow:"):
-                    path = line.split(":", 1)[1].strip()
-                    if path:
-                        allow.append(path)
-
-        return {"disallow": disallow, "allow": allow}
+        """The rules of each group that names "*". Agents named one after another share one group."""
+        rules: Dict[str, List[str]] = {"disallow": [], "allow": []}
+        for_everyone = False
+        naming_agents = False
+        for line in robots_text.lstrip("\ufeff").splitlines():
+            key, _, value = line.partition("#")[0].partition(":")
+            key, value = key.strip().lower(), value.strip()
+            if key == "user-agent":
+                for_everyone = value == "*" or (naming_agents and for_everyone)
+                naming_agents = True
+            elif key in rules:
+                naming_agents = False
+                if for_everyone and value:
+                    rules[key].append(value)
+        return rules
 
 
 class CrawlResult:
@@ -135,6 +134,59 @@ class CrawlResult:
     @property
     def elapsed(self) -> float:
         return time.time() - self.start_time
+
+
+@dataclass
+class _Run:
+    """What the visits of one crawl share."""
+
+    host: str
+    path_prefix: str
+    page_options: Dict[str, Any]
+    on_page: Optional[Callable]
+    on_progress: Optional[Callable]
+    result: CrawlResult = field(default_factory=lambda: CrawlResult(job_id=""))
+    # A heap of (priority, order of discovery, address, depth).
+    waiting: List[tuple] = field(default_factory=list)
+    order: Iterator[int] = field(default_factory=itertools.count)
+
+    def add(self, url: str, depth: int) -> None:
+        """Queue an address. The own site goes first, then the shallow pages, then the short addresses."""
+        priority = (urlparse(url).netloc != self.host, depth, len(url))
+        heapq.heappush(self.waiting, (priority, next(self.order), url, depth))
+
+
+# The crawls that Ctrl-C ends, each with its event loop. Only the main thread touches this.
+_ends_on_ctrl_c: Dict["Crawler", asyncio.AbstractEventLoop] = {}
+_former_ctrl_c_handler: Any = None
+
+
+def _cancel_crawls(signum, frame) -> None:
+    for crawler, loop in list(_ends_on_ctrl_c.items()):
+        loop.call_soon_threadsafe(crawler.cancel)
+
+
+@contextmanager
+def _ended_by_ctrl_c(crawler: "Crawler"):
+    """Let Ctrl-C end this crawl, which then returns the pages it has.
+
+    Crawls overlap, so they share one handler. The first one sets it, and the
+    last one to end puts the former handler back.
+    """
+    global _former_ctrl_c_handler
+    if threading.current_thread() is not threading.main_thread():
+        yield  # Python sets signal handlers only in the main thread.
+        return
+    if not _ends_on_ctrl_c:
+        _former_ctrl_c_handler = signal.signal(signal.SIGINT, _cancel_crawls)
+    _ends_on_ctrl_c[crawler] = asyncio.get_running_loop()
+    try:
+        yield
+    finally:
+        del _ends_on_ctrl_c[crawler]
+        if not _ends_on_ctrl_c:
+            # None stands for a handler that was not set from Python.
+            signal.signal(signal.SIGINT, _former_ctrl_c_handler or signal.SIG_DFL)
 
 
 class Crawler:
@@ -171,6 +223,7 @@ class Crawler:
         self._robots_checkers: Dict[str, RobotsChecker] = {}
         self._robots_lock = asyncio.Lock()
         self._cancel = False
+        self._visits: Set[asyncio.Task] = set()
         self._seen_hashes: Set[str] = set()
 
     async def close(self) -> None:
@@ -179,8 +232,10 @@ class Crawler:
         await self.browser.stop()
 
     def cancel(self):
-        """Signal cancellation."""
+        """End the crawl now. crawl() returns the pages it has."""
         self._cancel = True
+        for visit in self._visits:
+            visit.cancel()
 
     def is_duplicate(self, text: str, seen_hashes: Set[str]) -> bool:
         """Check if content is a duplicate of a previously seen page."""
@@ -199,11 +254,14 @@ class Crawler:
         async with self._robots_lock:
             checker = self._robots_checkers.get(origin)
             if checker is None:
-                checker = RobotsChecker(origin)
+                checker = RobotsChecker(
+                    origin, allow_private=getattr(self.browser, "allow_private_network", False) is True
+                )
                 self._robots_checkers[origin] = checker
             if checker.rules is None:
                 await checker.fetch_rules()
-        return checker.is_allowed(parsed.path or "/")
+        query = f"?{parsed.query}" if parsed.query else ""
+        return checker.is_allowed((parsed.path or "/") + query)
 
     # ─── Pagination ──────────────────────────────────────────────────────────
     _PAGINATION_PATTERNS = [
@@ -245,12 +303,11 @@ class Crawler:
         on_page: Optional[Callable[[ScrapeData], None]] = None,
     ) -> CrawlResult:
         """
-        Priority crawl from start_url using a true async worker pool.
+        Priority crawl from start_url, several pages at a time.
 
-        N workers consume from a priority queue continuously. When a worker
-        finishes a page, it immediately puts discovered links on the queue and
-        grabs the next URL. No batch-gather dead time — if 1 page is slow,
-        the other workers keep churning.
+        Each page that ends makes room for the next one, so one slow page does
+        not hold up the others. No more pages are opened than the limit still
+        allows. When this call ends, also by cancellation, no page is being read.
 
         Args:
             start_url: URL to start crawling from
@@ -262,190 +319,119 @@ class Crawler:
                      completes. Use this for real-time streaming without
                      waiting for the full crawl to finish.
         """
-        if scrape_formats is None:
-            scrape_formats = [OutputFormat.MARKDOWN]
+        formats = scrape_formats or [OutputFormat.MARKDOWN]
+        start = urlparse(start_url)
+        run = _Run(
+            host=start.netloc,
+            path_prefix="/" if self.allow_backward else start.path.rstrip("/"),
+            page_options={
+                **self.scrape_kwargs,
+                "formats": list(dict.fromkeys([*formats, OutputFormat.LINKS])),
+                "only_main_content": only_main_content,
+                "timeout": timeout,
+            },
+            on_page=on_page,
+            on_progress=on_progress,
+        )
+        run.add(start_url, 0)
+        run.result.queued.add(self._normalize_url(start_url))
 
-        result = CrawlResult(job_id="")
-        parsed_start = urlparse(start_url)
-        base_domain = parsed_start.netloc
-        base_path_prefix = parsed_start.path.rstrip("/") if not self.allow_backward else "/"
+        with _ended_by_ctrl_c(self):
+            try:
+                while not self._cancel:
+                    self._open_pages(run)
+                    if not self._visits:
+                        break
+                    done, _ = await asyncio.wait(self._visits, return_when=asyncio.FIRST_COMPLETED)
+                    self._visits -= done
+            finally:
+                for visit in self._visits:
+                    visit.cancel()
+                await asyncio.gather(*self._visits, return_exceptions=True)
+                self._visits.clear()
 
-        # Priority: same-domain first, then shallow depth, then shorter URL
-        def url_priority(url: str, depth: int) -> tuple:
-            parsed = urlparse(url)
-            same_domain_penalty = 0 if parsed.netloc == base_domain else 100
-            return (same_domain_penalty, depth, len(url))
+        run.result.total_discovered = len(run.result.queued)
+        return run.result
 
-        # Shared state (all access via lock)
-        queue: asyncio.PriorityQueue = asyncio.PriorityQueue()
-        pending_lock = asyncio.Lock()
-        pending = 1  # start URL is already "in flight"
-        done_event = asyncio.Event()
-        counter = 0  # tie-breaker for priority queue
+    def _open_pages(self, run: _Run) -> None:
+        """Start as many visits as the concurrency and the page limit leave room for."""
+        room = min(self.concurrency, self.max_pages - run.result.completed) - len(self._visits)
+        while run.waiting and room > 0:
+            _, _, url, depth = heapq.heappop(run.waiting)
+            normalized = self._normalize_url(url)
+            if normalized in run.result.visited:
+                continue
+            run.result.visited.add(normalized)
+            self._visits.add(asyncio.create_task(self._visit(url, depth, run)))
+            room -= 1
 
-        # Seed the queue
-        heap_item = (url_priority(start_url, 0), counter, start_url, 0)
-        await queue.put(heap_item)
-        counter += 1
-        result.queued.add(self._normalize_url(start_url))
-
-        # Semaphore limits concurrent page processing
-        sem = asyncio.Semaphore(self.concurrency)
-
-        async def worker():
-            """Consume URLs from queue, scrape, discover, repeat."""
-            nonlocal pending, counter
-            while True:
-                # Wait for work (with timeout so we can check done condition)
-                try:
-                    _, _, url, depth = await asyncio.wait_for(queue.get(), timeout=0.05)
-                except asyncio.TimeoutError:
-                    if self._cancel:
-                        return
-                    async with pending_lock:
-                        if pending == 0 and queue.empty():
-                            return
-                    continue
-
-                if self._cancel:
-                    # We may have dequeued a URL; decrement pending so other
-                    # workers can finish cleanly.
-                    async with pending_lock:
-                        pending -= 1
-                        if pending == 0:
-                            done_event.set()
-                    return
-
-                norm_url = self._normalize_url(url)
-                if norm_url in result.visited:
-                    async with pending_lock:
-                        pending -= 1
-                        if pending == 0:
-                            done_event.set()
-                    continue
-                result.visited.add(norm_url)
-
-                if result.completed >= self.max_pages:
-                    # Already at limit — skip processing this URL
-                    async with pending_lock:
-                        pending -= 1
-                        if pending == 0:
-                            done_event.set()
-                    return
-
-                async with sem:
-                    if self.delay > 0:
-                        await asyncio.sleep(self.delay)
-
-                    new_urls: List[str] = []
-                    try:
-                        if not await self._robots_allows(url):
-                            result.errors.append(f"{url}: blocked by robots.txt")
-                            logger.info("Skipping robots.txt-disallowed URL: %s", url)
-                            page_data = None
-                        else:
-                            formats = list(dict.fromkeys(list(scrape_formats) + [OutputFormat.LINKS]))
-                            scrape_kwargs = {
-                                **self.scrape_kwargs,
-                                "url": url,
-                                "formats": formats,
-                                "only_main_content": only_main_content,
-                                "timeout": timeout,
-                            }
-                            page_data = await self.scraper.scrape(**scrape_kwargs)
-
-                        if page_data is None:
-                            failure = None
-                        else:
-                            failure = scrape_failure(page_data)
-                        if failure:
-                            _, message = failure
-                            result.errors.append(f"{url}: {message}")
-                            logger.warning("Crawl scrape failed for %s: %s", url, message)
-                            page_data = None
-
-                        if page_data is not None:
-                            # Skip duplicate content
-                            if self.skip_duplicates and page_data.markdown:
-                                if self.is_duplicate(page_data.markdown, self._seen_hashes):
-                                    logger.info(f"Skipping duplicate content: {url}")
-                                else:
-                                    result.pages.append(page_data)
-                                    result.completed += 1
-                                    if on_page:
-                                        callback_result = on_page(page_data)
-                                        if inspect.isawaitable(callback_result):
-                                            await callback_result
-                            else:
-                                result.pages.append(page_data)
-                                result.completed += 1
-                                if on_page:
-                                    callback_result = on_page(page_data)
-                                    if inspect.isawaitable(callback_result):
-                                        await callback_result
-
-                            # Discover new links only from successful pages.
-                            links = page_data.links or []
-                            for link in links:
-                                norm_link = self._normalize_url(link)
-                                if norm_link in result.visited or norm_link in result.queued:
-                                    continue
-                                if not self._should_follow(norm_link, base_domain, depth + 1, base_path_prefix=base_path_prefix):
-                                    continue
-                                if len(result.queued) >= self.max_pages * 2:
-                                    continue
-                                result.queued.add(norm_link)
-                                new_urls.append((link, depth + 1))
-
-                        if on_progress:
-                            on_progress(result.completed, len(result.queued))
-
-                    except Exception as e:
-                        logger.error(f"Crawl error on {url}: {text_of(e)}")
-                        result.errors.append(f"{shown(url)}: {own_words(e)}")
-
-                # Update pending count: new URLs in, this one out
-                async with pending_lock:
-                    for link, d in new_urls:
-                        heap_item = (url_priority(link, d), counter, link, d)
-                        await queue.put(heap_item)
-                        counter += 1
-                        pending += 1
-                    pending -= 1
-                    if pending == 0:
-                        done_event.set()
-
-                if result.completed >= self.max_pages:
-                    # Drain remaining work without processing
-                    async with pending_lock:
-                        pending = 0
-                        done_event.set()
-                    return
-
-        # SIGINT handler for graceful shutdown
+    async def _visit(self, url: str, depth: int, run: _Run) -> None:
+        """Read one page, keep it and queue its links. A failure is noted in the errors."""
+        if self.delay > 0:
+            await asyncio.sleep(self.delay)
         try:
-            old_handler = signal.signal(
-                signal.SIGINT, lambda s, f: setattr(self, "_cancel", True)
-            )
-        except ValueError:
-            # Crawls can run in a worker thread, where Python forbids signal
-            # registration. Cancellation still works via task cancellation.
-            old_handler = None
+            page = await self._read(url, run)
+            if page is not None:
+                self._note_where_it_landed(page, depth, run)
+                if self.skip_duplicates and page.markdown and self.is_duplicate(page.markdown, self._seen_hashes):
+                    logger.info("Skipping duplicate content: %s", shown(url))
+                else:
+                    await self._keep(page, run)
+                self._queue_links(page.links or [], depth + 1, run)
+            if run.on_progress:
+                run.on_progress(run.result.completed, len(run.result.queued))
+        except Exception as e:
+            logger.error(f"Crawl error on {shown(url)}: {text_of(e)}")
+            run.result.errors.append(f"{shown(url)}: {own_words(e)}")
 
-        try:
-            # Spawn worker pool
-            workers = [asyncio.create_task(worker()) for _ in range(self.concurrency)]
-            # Wait for completion or cancellation
-            await done_event.wait()
-            self._cancel = True
-            await asyncio.gather(*workers, return_exceptions=True)
-        finally:
-            if old_handler is not None:
-                signal.signal(signal.SIGINT, old_handler)
+    async def _read(self, url: str, run: _Run) -> Optional[ScrapeData]:
+        """The page, or None when it was refused or failed. The errors then say why."""
+        if not await self._robots_allows(url):
+            logger.info("Skipping robots.txt-disallowed URL: %s", shown(url))
+            run.result.errors.append(f"{shown(url)}: blocked by robots.txt")
+            return None
+        page = await self.scraper.scrape(url=url, **run.page_options)
+        failure = scrape_failure(page)
+        if failure:
+            _, message = failure
+            logger.warning("Crawl scrape failed for %s: %s", shown(url), message)
+            run.result.errors.append(f"{shown(url)}: {message}")
+            return None
+        return page
 
-        result.total_discovered = len(result.queued)
-        return result
+    def _note_where_it_landed(self, page: ScrapeData, depth: int, run: _Run) -> None:
+        """Count the address a redirect led to as read. From the start page it is the site to crawl."""
+        metadata = page.metadata or {}
+        if not metadata.get("redirected"):
+            return
+        landed = metadata["url"]
+        run.result.visited.add(self._normalize_url(landed))
+        if depth == 0:
+            parts = urlparse(landed)
+            run.host = parts.netloc
+            if not self.allow_backward and not parts.path.startswith(run.path_prefix):
+                run.path_prefix = parts.path.rstrip("/")
 
+    @staticmethod
+    async def _keep(page: ScrapeData, run: _Run) -> None:
+        run.result.pages.append(page)
+        run.result.completed += 1
+        if run.on_page:
+            answer = run.on_page(page)
+            if inspect.isawaitable(answer):
+                await answer
+
+    def _queue_links(self, links: List[str], depth: int, run: _Run) -> None:
+        for link in links:
+            normalized = self._normalize_url(link)
+            if normalized in run.result.visited or normalized in run.result.queued:
+                continue
+            if not self._should_follow(normalized, run.host, depth, base_path_prefix=run.path_prefix):
+                continue
+            if len(run.result.queued) >= self.max_pages * 2:
+                return
+            run.result.queued.add(normalized)
+            run.add(link, depth)
 
     def _normalize_url(self, url: str) -> str:
         """Normalize URL for deduplication: strip fragment, trailing slash, query sort."""

@@ -130,6 +130,8 @@ class TestJobStore:
         # Create a job with short TTL
         job_id = await job_store.create_job("crawl", {"url": "https://example.com"}, ttl=0)
 
+        await job_store.update_job(job_id, status="completed")
+
         # Expire it immediately
         await job_store._db.execute(
             "UPDATE jobs SET expires_at = ? WHERE id = ?",

@@ -297,6 +297,12 @@ The result goes to standard output and notes go to standard error. A command tha
 
 ## API Endpoints
 
+Fields are written in snake_case. A field Huginn does not know is refused with
+HTTP 422, and the error names it. `/v1/scrape`, `/v1/crawl`, `/v1/map`,
+`/v1/extract`, `/v1/search`, `/v1/batch/scrape` and their native routes also take
+camelCase names, as clients made for Firecrawl write them, and the `origin` field
+those clients add. A Firecrawl option that Huginn does not have is refused too.
+
 ### Canonical Suite Surface
 
 | Endpoint | Method | Description |
@@ -306,15 +312,15 @@ The result goes to standard output and notes go to standard error. A command tha
 | `/v1/search` | POST | Browser-rendered keyless search. `search_options` takes `country`, `language` and `tbs` (a time range). An engine that can keep to them goes first, and `metadata.ignored_filters` names each one the results do not keep to. When an automatic search finds nothing, look in `metadata.attempts` instead. All callers share one queue: an engine gets one search at a time, with a pause after each. The same search within some minutes is answered from memory (`metadata.cached`). When no engine has a turn in time the answer is `search_busy` with `retry_after_seconds`, never an empty list. `metadata.fit` of a result says whether it fits the question (`full`, `partial` or `none`), and the page of a result with `none` is not read. `browser_busy` means that every session of the local browser stayed taken |
 | `/v1/search/engines` | GET | Live health scores and circuit state of each search engine |
 | `/v1/scrape` | POST | Scrape one URL with formats/actions/screenshot. `max_chars` and `start_char` read a long page in parts, and `page_version` from the last part makes sure the page is still the same; `query` returns the introduction, the info table and the passages that fit a question, and leaves lists of sources and menus out unless the question asks for sources or nothing else fits. `link_text_only` leaves the addresses and titles of links and images out. PDFs are read as text. When Stack Exchange, PubMed or PMC refuses the browser, markdown comes from the site's own free API and `metadata.official_source` names it. A request with a proxy, cookies, headers, actions, element selectors or change tracking gets the refusal |
-| `/v1/crawl` | POST | Start a durable crawl job |
-| `/v1/crawl/{id}` | GET/DELETE | Poll or delete a crawl job |
-| `/v1/crawl/{id}/cancel` | POST | Cancel a crawl job |
+| `/v1/crawl` | POST | Start a crawl job. It returns at most `limit` pages of the site the start page led to. `webhook_url` gets a POST when the job ends. Webhooks go only to public addresses |
+| `/v1/crawl/{id}` | GET | Poll a crawl job. A crawl that read no page is `failed` with `error`. When some pages failed it is `completed` with `partial: true`, and `warnings` names each page that was not read |
+| `/v1/crawl/{id}`, `/v1/crawl/{id}/cancel` | DELETE, POST | Cancel a crawl job. One that is over keeps its result, and `status` says how it ended |
 | `/v1/map` | POST | List the pages of a site. `warnings` names sitemaps that could not be read. A site that cannot be read at all is an error |
 | `/v1/extract` | POST | Start structured extraction |
 | `/v1/extract/{id}` | GET | Poll an extraction job |
 | `/v1/evidence` | POST | Search, read the best pages, and return from each its introduction, its info table and the passages that fit a question, with its address. `chars_per_source` (500 to 20,000, default 2,500) is the size for one page. The introduction gets at most 40% of it. Links are given as their text, without addresses. To read on from a passage, send its `start_char` and the `page_version` to `/v1/scrape` with `link_text_only: true`. `urls` reads given pages instead of searching. When the engines fail or their results do not fit, Wikipedia, PubMed and Stack Exchange are searched instead, and `searched` says so. No model |
 | `/v1/batch/scrape` | POST | Start a durable batch scrape |
-| `/v1/batch/scrape/{id}` | GET/DELETE | Poll or delete a batch job |
+| `/v1/batch/scrape/{id}` | GET/DELETE | Poll or cancel a batch job. One that is over keeps its result |
 | `/v1/browser/sessions` | POST/GET | Create or list authenticated browser sessions |
 | `/v1/browser/sessions/{id}` | GET/DELETE | Read or close one browser session |
 | `/v1/browser/sessions/{id}/commands` | POST | Execute a typed StarSearch command. A `navigate` that turns into a file download returns `result.download.began`: the downloads that began in the tab right after the visit, each with `id` and `suggested_filename`. It shows what began, not which download the visit started: a script on the page can add to it. `suggested_filename` is text from a page. In a session with downloads off it is a 403 `downloads_disabled`. When StarSearch could not read what began it is a 409 `ambiguous_download` |
@@ -357,7 +363,7 @@ The result goes to standard output and notes go to standard error. A command tha
 | `/v1/watch/{url}/check` | POST | Manual check |
 | `/v1/watch/{url}` | DELETE | Stop watching |
 | `/v1/watches` | GET | List all watches |
-| `/v1/schedule` | POST/GET | Create or list cron and interval schedules |
+| `/v1/schedule` | POST/GET | Create or list cron and interval schedules. `job_type` is `sweep`, `distill` or `flock`, and `request` is the body of that job. Times are UTC. A schedule skips a turn while its last job still runs. `webhook_url` hears of each start, with the `job_id` |
 | `/v1/schedule/{id}` | GET/DELETE | Read or delete a schedule |
 | `/v1/schedule/{id}/pause`, `/v1/schedule/{id}/resume` | POST | Pause or resume a schedule |
 
@@ -366,7 +372,7 @@ The result goes to standard output and notes go to standard error. A command tha
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/v1/jobs` | GET | List jobs |
-| `/v1/jobs/{id}` | DELETE | Delete a job |
+| `/v1/jobs/{id}` | DELETE | Delete a job and its result, and stop it when it still runs. Without this, a job is deleted one hour after it ended |
 | `/v1/replay`, `/v1/replay/{id}`, `/v1/replay/stats` | GET | The log of past scrapes |
 | `/v1/replay/cleanup` | DELETE | Delete old entries of that log |
 | `/v1/circuit-breakers` | GET | Hosts Huginn has stopped asking for a while, and when it tries again |
