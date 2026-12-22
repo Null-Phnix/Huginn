@@ -51,8 +51,7 @@ async def test_it_is_asked_once_and_no_other_way_is_tried(daemon, browser, monke
 
 async def test_the_caller_is_told_what_is_wrong(daemon, browser, monkeypatch):
     monkeypatch.setattr(state, "_state", state.AppState(browser=browser))
-    caller = MagicMock(is_disconnected=AsyncMock(return_value=False))
-    answer = await scrape_router._do_scrape(caller, ScrapeRequest(url=PAGE), HuginnConfig())
+    answer = await scrape_router._do_scrape(ScrapeRequest(url=PAGE), HuginnConfig())
 
     assert (answer.success, answer.error_code) == (False, "ssl_error")
     assert answer.error == (
