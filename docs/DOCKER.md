@@ -8,6 +8,13 @@
 - The file system is read-only. Huginn writes to `/data`, its volume, and to
   `/tmp`, which is empty after each start.
 
+Only one server can use a data folder. A second one, in a container or not, ends
+with code 3 and names the database. This works through a lock on
+`huginn.db.lock` in that folder. The file stays when Huginn stops and holds
+nothing. After a crash the lock is free again. On a drive without file locks,
+such as some network drives, the log has a warning and you have to take care of
+it yourself. `huginn jobs` and the other commands work beside a running server.
+
 Chromium is not in the default image. In the compatibility image
 (`HUGINN_INSTALL_PLAYWRIGHT_BROWSER=1`) it runs without its own sandbox, so it
 needs no further rights. The container is what keeps it in.

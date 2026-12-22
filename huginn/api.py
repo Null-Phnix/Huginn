@@ -12,6 +12,7 @@ Run:
 """
 
 import logging
+import os
 import sqlite3
 from contextlib import asynccontextmanager
 from typing import Optional
@@ -24,6 +25,7 @@ from slowapi.errors import RateLimitExceeded
 from . import __version__, _branding
 from .browser import BrowserManager
 from .config import HuginnConfig
+from .data_lock import lock_database
 from .errors import HuginnRuntimeError, is_own_fault
 from .job_store import JobStore
 
@@ -53,6 +55,7 @@ logger = logging.getLogger(__name__)
 async def _start(state: AppState, config: HuginnConfig) -> None:
     try:
         config.ensure_data_dir()
+        state.data_lock = lock_database(config.db_path)  # Before anything is written.
         state.job_store = JobStore(config.db_path)
         await state.job_store.init()
         await end_interrupted_jobs()
@@ -108,6 +111,8 @@ async def _stop(state: AppState) -> None:
         await state.job_store.close()
     if state.replay_log:
         await state.replay_log.close()
+    if state.data_lock is not None:
+        os.close(state.data_lock)
 
     # Reset state for next run
     reset_state()

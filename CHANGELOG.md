@@ -84,6 +84,7 @@
 - **Bing gets the words that carry the question.** It could answer a whole question with pages about one word of it: "How many bones does an adult human have?" gave dictionary pages for "many". Names, numbers, quoted words and operators stay as they are. A short query, and one that is not clearly English, goes unchanged.
 
 ### Fixed
+- **A second server on the same data folder does not start.** It ended every running job of the first one, even when it could not start itself because the port was taken. It now ends with code 3 and says why. This also holds between a container and the host, and for `uvicorn --workers`, which never worked with Huginn. Commands such as `huginn jobs` still work beside a server.
 - When `huginn serve` cannot start it says why in one line and ends with code 3. It stayed up without answering, so Docker did not start it again.
 - `benchmarks/bench.py` saves its result. It crashed just before that. The README has new measured numbers: the old ones said less memory than the program printed.
 - Two requests at the same time could swap their `skip_tls_verification`, and one page could get the status of another. Each now keeps its own.

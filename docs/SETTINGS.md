@@ -11,7 +11,7 @@ Huginn reads these from the environment. `huginn serve` also reads a `.env` file
 | `HUGINN_API_KEY_FILE` | The same key from a file, and it wins over `HUGINN_API_KEY`. The file must be a regular file and not a link, and only its owner may read it (`0600`) |
 | `HUGINN_SECRET_OWNER_UID` | The user id that owns the key files, for the container. Leave it out for a direct install |
 | `HUGINN_CONTAINER_USER` | `0:0`, which is root. The user and group the container runs as, see [DOCKER.md](DOCKER.md) |
-| `HUGINN_DATA_DIR` | Where the data is kept. `~/.huginn` by default, `/data` in the container |
+| `HUGINN_DATA_DIR` | Where the data is kept. `~/.huginn` by default, `/data` in the container. Each server needs its own: a second one on the same database does not start |
 | `HUGINN_BROWSER_BACKEND` | `playwright` by default, `starsearch` in the container |
 | `HUGINN_STARSEARCH_TCP` | The address of StarSearch, normally `127.0.0.1:7676` |
 | `HUGINN_STARSEARCH_TOKEN_FILE` | The file with the token of StarSearch. The rules for the key file apply |

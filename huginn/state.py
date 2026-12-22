@@ -39,6 +39,7 @@ class AppState:
     browser_sessions: dict[str, dict[str, Any]] = field(default_factory=dict)
     browser_session_locks: dict[str, asyncio.Lock] = field(default_factory=dict)
     proxy_provider: Optional[Any] = None
+    data_lock: Optional[int] = None  # The open file that keeps a second server off the database.
 
 
 # Module-level singleton — populated by lifespan() in api.py
