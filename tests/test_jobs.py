@@ -673,22 +673,23 @@ async def test_paused_schedule_rests_until_it_is_resumed(client, site, clock):
     await soon(site.started.wait())
 
 
-@pytest.mark.parametrize("act", ["pause", "delete"])
-async def test_schedule_that_is_stopped_during_a_tick_does_not_fire(client, clock, monkeypatch, act):
+@pytest.mark.parametrize("acts", [["pause"], ["pause", "resume"], ["delete"]])
+async def test_schedule_that_is_stopped_during_a_tick_does_not_fire(client, clock, monkeypatch, acts):
     victim = await add_schedule(client)
     first = await add_schedule(client, job_type="flock", request={"urls": [HOME]})
     start_flock = scheduler._HANDLERS["flock"]
 
     async def stop_the_other(job_type, request):
         path = f"/v1/schedule/{victim['id']}"
-        await (client.post(f"{path}/pause") if act == "pause" else client.delete(path))
+        for act in acts:
+            await (client.delete(path) if act == "delete" else client.post(f"{path}/{act}"))
         return await start_flock(job_type, request)
 
     monkeypatch.setitem(scheduler._HANDLERS, "flock", stop_the_other)
     clock.ahead = real_time.timedelta(days=1)
     assert await get_state().scheduler.tick() == [first["id"]]
-    left = {schedule["id"]: schedule["next_run"] for schedule in (await client.get("/v1/schedule")).json()}
-    assert left.get(victim["id"]) is None
+    [job] = (await client.get("/v1/jobs")).json()["jobs"]
+    assert job["type"] == "flock"
 
 
 async def test_slow_webhook_does_not_hold_up_the_tick(client, clock, receiver, private_webhooks):

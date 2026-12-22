@@ -249,11 +249,11 @@ class JobStore:
         )
         await self._db.commit()
 
-    async def take_turn(self, schedule_id: str, next_run: Optional[datetime]) -> bool:
-        """Move a due schedule on to its next turn. False when it is paused or deleted by now."""
+    async def take_turn(self, schedule_id: str, turn: str, next_run: Optional[datetime]) -> bool:
+        """Move a schedule on from *turn*, its stored next run. False when it was paused, resumed or deleted since."""
         cursor = await self._db.execute(
-            "UPDATE schedules SET next_run = ? WHERE id = ? AND enabled = 1",
-            (next_run.isoformat() if next_run else None, schedule_id),
+            "UPDATE schedules SET next_run = ? WHERE id = ? AND enabled = 1 AND next_run = ?",
+            (next_run.isoformat() if next_run else None, schedule_id, turn),
         )
         await self._db.commit()
         return cursor.rowcount > 0
