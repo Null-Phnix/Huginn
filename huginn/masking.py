@@ -100,22 +100,34 @@ def _secrets_of(address: str) -> set[str]:
     return found
 
 
-def _secrets_of_webhook(address: str) -> set[str]:
-    """All that stands behind the site, the path of it, and each part of both. Any of them can be the key.
+def _forms_of_all(values: Iterable[str]) -> set[str]:
+    return set().union(*map(_forms, values))
 
-    With the mark before it a part is no word, so "/abcdefgh" and "=abcdefgh" go where "abcdefgh" can stay.
+
+def _secrets_of_webhook(address: str) -> Tuple[set[str], set[str]]:
+    """All that stands behind the site, the path of it, and each part of both, because any of them can be the key.
+
+    Then those of the parts that go from a page also when they look like a word, where they stand in an address.
     """
     _, path, query, fragment = cut(address)
     behind = path + query + fragment
+    parts = path.split("/")
     values = [value if sign else name for name, sign, value in _pairs(query) + _pairs(fragment)]
     whole = [text for one in (behind, path) for text in (one, one.rstrip("/"), one.strip("/"))]
-    parts = path.split("/")
-    marked = [mark + part for mark, found in (("/", parts), ("=", values)) for part in found if part.lower() not in _NO_KEYS]
-    return set().union(*map(_forms, [address if behind.strip("/") else "", *whole, *parts, *values, *marked]))
+    return (
+        _forms_of_all([address if behind.strip("/") else "", *whole, *parts, *values]),
+        _forms_of_all([*values, *(part for part in parts if part.lower() not in _NO_KEYS)]),
+    )
 
 
 def _looks_like_a_word(part: str) -> bool:
-    return len(part) < _LONGER_THAN_A_WORD and part[1:] == part[1:].lower() and not any(sign in "/?#=" or sign.isdigit() for sign in part)
+    return len(part) < _LONGER_THAN_A_WORD and part[1:] == part[1:].lower() and not any(sign in "/?#" or sign.isdigit() for sign in part)
+
+
+def _in_an_address(word: str) -> str:
+    """A pattern for a word that touches a mark of an address, as in "/word", "k=word", "%3Dword", "%253Dword" or "word/send"."""
+    code, word = "[0-9A-Fa-f]{2}", re.escape(word)
+    return rf"(?:(?<=[/=?&#:;@])|(?<=%{code})|(?<=%25{code})){word}|{word}(?=[/=&#@]|\\/|%{code})"
 
 
 def _ways_to_write(secret: str) -> set[str]:
@@ -171,8 +183,8 @@ class GivenAddresses:
     so it stays in the text.
 
     The path of a webhook goes too, when it has 8 characters or more with its first slash, and each such part
-    of it. In what a page says, a part without the slash or "=" before it stays when it looks like a word, because
-    "services" or "completed" is seldom a key.
+    of it. In what a page says, a part that looks like a word goes only where it touches a mark of an address,
+    because "completed" in a sentence is seldom a key.
 
     hide() is for what a user or a page wrote. The other methods know a record of Huginn. They keep its names
     and its own words, also when a secret is the same word.
@@ -183,9 +195,10 @@ class GivenAddresses:
         given = sorted(webhooks.union(address for address in addresses if isinstance(address, str)), key=len, reverse=True)
         self._shown = {address: without_path(address) if address in webhooks else _without_values(address) for address in given}
         named = set().union(*map(_secrets_of, given))
-        in_webhooks = set().union(*map(_secrets_of_webhook, webhooks))
+        in_webhooks, parts = (set().union(*found) for found in zip((set(), set()), *map(_secrets_of_webhook, webhooks)))
         self._in_logs = {secret: _core_of(secret) for secret in named | in_webhooks}
         self._cores = {secret: core for secret, core in self._in_logs.items() if secret in named or not _looks_like_a_word(secret)}
+        self._words = {word: _core_of(word) for word in parts if word not in self._cores}
         self._ways = functools.cache(_ways_to_write)  # For this object only, so that no secret stays in the memory.
         self._sites = sorted({site for address in given if (site := parts_of(address).netloc.rpartition("@")[2])})
         self._login = re.compile(rf"(?<=//|\\/)[^/?#\s\"'<>\\]+@(?=(?:{'|'.join(map(re.escape, self._sites))})(?![\w.-]))")
@@ -204,7 +217,7 @@ class GivenAddresses:
         if isinstance(found, list):
             return [self.hide(value) for value in found]
         if isinstance(found, str):
-            return self._without_secrets(self._shown.get(found, found), self._cores)
+            return self._without_secrets_of_a_page(self._shown.get(found, found))
         is_number = isinstance(found, (int, float)) and not isinstance(found, bool)
         return MASK if is_number and str(found) in self._cores else found
 
@@ -288,7 +301,7 @@ class GivenAddresses:
 
     def hide_in_name(self, text: str) -> str:
         """A name that the caller chose. An address in it loses all values, and a word of a webhook's path can stay."""
-        return self._without_secrets(self._with_shown_addresses(text), self._cores)
+        return self._without_secrets_of_a_page(self._with_shown_addresses(text))
 
     def _with_shown_addresses(self, text: str) -> str:
         for address, shown in self._shown.items():
@@ -307,13 +320,20 @@ class GivenAddresses:
             hidden[shown] = self.hide(value)
         return hidden
 
+    def _without_secrets_of_a_page(self, text: str) -> str:
+        text = self._without_secrets(text, self._cores)
+        ways = {way for word, core in self._words.items() if core in text for way in self._ways(word)}
+        for way in sorted(ways, key=len, reverse=True):
+            text = re.sub(_in_an_address(way), MASK, text)
+        return text
+
     def _without_secrets(self, text: str, cores: Dict[str, str]) -> str:
         """Plain searches first, because most texts hold no secret and a pattern of all ways to write them is slow."""
         if any(f"@{site}" in text for site in self._sites):
             text = self._login.sub("", text)
         ways = {way for secret, core in cores.items() if core in text for way in self._ways(secret)}
         for way in sorted(ways, key=len, reverse=True):
-            text = text.replace(way, way[0] + MASK if way[0] in "/=" else MASK)
+            text = text.replace(way, f"/{MASK}" if way.startswith("/") else MASK)
         return text
 
 
