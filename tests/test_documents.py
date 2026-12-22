@@ -136,7 +136,7 @@ class TestReaderMemory:
         monkeypatch.setattr(documents, "READER_MEMORY_MB", 300)
         file = small_file_with_much_text(100)
         assert len(file) < 1_000_000
-        with pytest.raises(DocumentError, match="PDF needs more than the 300 MB of memory"):
+        with pytest.raises(DocumentError, match="needs more memory than the 300 MB that Huginn gives a PDF"):
             await read_pdf(file, "u", timeout=100)
 
     @pytest.mark.parametrize(("before", "says"), [

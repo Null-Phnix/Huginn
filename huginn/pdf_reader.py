@@ -73,7 +73,7 @@ def main(megabytes: int) -> None:
     except (MemoryError, RuntimeError) as exc:
         if not _is_out_of_memory(exc):
             raise
-        answer = json.dumps({"error": f"PDF needs more than the {megabytes} MB of memory that a PDF may take"})
+        answer = json.dumps({"error": f"This PDF needs more memory than the {megabytes} MB that Huginn gives a PDF"})
     with answer_to:
         answer_to.write(answer)
 

@@ -7,7 +7,9 @@ until somebody says how to read it.
 import html
 import json
 import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import AsyncMock
 from urllib.parse import quote
 
 import pytest
@@ -157,7 +159,7 @@ WRITINGS = {
 }
 
 
-@pytest.mark.parametrize("name", ["token", "api_key", "apiKey", "X-Amz-Signature", "AWSAccessKeyId", "sig", "client_secret", "PHPSESSID", "code"])
+@pytest.mark.parametrize("name", ["token", "authorization", "api_key", "apiKey", "X-Amz-Signature", "AWSAccessKeyId", "sig", "client_secret", "PHPSESSID", "code"])
 async def test_value_of_a_secret_name_goes_wherever_the_page_has_it(client, site, name):  # noqa: F811
     url = f"{HOME}reset?{name}={quote(SECRET, safe='')}&lang=en"
     site.texts[url] = json.dumps(WRITINGS)
@@ -357,3 +359,87 @@ def test_webhook_of_a_request_that_is_nested_too_deep_is_kept():
         deep = [deep]
     webhook = {"webhook_url": "https://hooks.example/key"}
     assert GivenAddresses([f"{HOME}?token=long-secret"]).hide_request({"url": HOME, "schema": deep, **webhook}, keep_webhook=True) == webhook
+
+
+async def test_authorization_and_a_login_go_as_they_were_given_and_as_they_are_meant(client, site):  # noqa: F811
+    header, login = f"{HOME}a?authorization=Bearer%20header-secret", f"{HOME[:8]}ann:%61bcdefgh@{HOME[8:]}b"
+    site.texts[header] = "You sent Bearer header-secret, so header-secret works"
+    site.texts[f"{HOME}b"] = site.texts[login] = "The password %61bcdefgh is abcdefgh"
+    job = await ended(client, await start(client, "/v1/batch/scrape", urls=[header]))
+    assert job["data"][0]["data"]["markdown"] == "You sent ***, so *** works"
+    assert GivenAddresses([login]).hide(site.texts[login]) == "The password *** is ***"
+
+
+HOOK_WITH_SECRET = "https://hooks.example/send?token=long-secret"
+
+
+@pytest.mark.parametrize("names", [("webhook_url", "scrape_options"), ("webhookUrl", "scrapeOptions")])
+async def test_stored_request_keeps_the_words_of_huginn_and_no_secret_of_the_caller(client, config, names):  # noqa: F811
+    webhook, options = names
+    asked = {
+        "url": f"{HOME}?token=screenshot&key=interval_seconds", webhook: HOOK_WITH_SECRET, "exclude_paths": ["/long-secret"],
+        options: {
+            "formats": ["screenshot"], "headers": {"Authorization": "Bearer value"}, "cookies": {"interval_seconds": "value"},
+            "actions": [{"type": "screenshot"}, {"type": "click", "selector": "#screenshot"}, {"type": "type", "selector": "p", "text": "value"}],
+        },
+    }
+    job_id = await get_state().job_store.create_job("sweep", asked)
+    stored = json.loads(_request_of(config, job_id))
+    assert stored == {
+        "url": f"{HOME}?token=***&key=***", "webhook_url": HOOK_WITH_SECRET, "exclude_paths": ["/***"],
+        "scrape_options": {
+            "formats": ["screenshot"], "headers": {"Authorization": "***"}, "cookies": {"***": "***"},
+            "actions": [{"type": "screenshot"}, {"type": "click", "selector": "#***"}, {"type": "type", "selector": "p", "text": "***"}],
+        },
+    }
+    await get_state().job_store.update_job(job_id, status="completed")
+    assert json.loads(_request_of(config, job_id)) == {**stored, "webhook_url": "https://hooks.example/***"}
+
+
+def test_request_with_both_names_of_a_field_keeps_no_secret_of_either():
+    both = {"webhook_url": HOOK_WITH_SECRET, "webhookUrl": "https://other.example/other-secret", "scrape_options": {}, "scrapeOptions": {"headers": {"X": "value"}}}
+    shown = GivenAddresses.of_request(both).hide_request(both)
+    assert shown == {"webhook_url": "https://hooks.example/***", "scrape_options": {}}
+
+
+async def test_secret_of_a_webhook_goes_from_what_a_job_reads(client, site):  # noqa: F811
+    site.texts[HOME] = f"The word long-secret, and {HOOK}"
+    crawl = await start(client, "/v1/crawl", url=HOME, limit=1, webhook_url=HOOK_WITH_SECRET)
+    batch = await start(client, "/v1/batch/scrape", urls=[HOME], webhook_url=HOOK)
+    assert (await ended(client, crawl))["data"][0]["markdown"].startswith("The word ***")
+    assert (await ended(client, batch))["data"][0]["data"]["markdown"] == "The word long-secret, and ***"
+
+
+async def test_schedule_shows_no_secret_of_its_own_webhook_and_sends_none(client, site, monkeypatch):  # noqa: F811
+    sent = AsyncMock(return_value=True)
+    monkeypatch.setattr("huginn.webhook.send_webhook", sent)
+    request = {"url": f"{HOME}items/long-secret", "scrapeOptions": {"headers": {"X-Key": "HEADER-VALUE"}}}
+    body = {"name": "long-secret", "job_type": "crawl", "interval_seconds": 86400, "webhook_url": HOOK_WITH_SECRET, "request": request}
+    made = await client.post("/v1/schedule", json=body)
+    path = f"/v1/schedule/{made.json()['id']}"
+    schedules = get_state().scheduler
+    await get_state().job_store.update_schedule(made.json()["id"], next_run=datetime(2020, 1, 1, tzinfo=timezone.utc))
+    await schedules.tick()
+    await soon(schedules._webhooks.end())
+    assert sent.await_args.args[0] == HOOK_WITH_SECRET
+    for told in (made.text, (await client.get(path)).text, (await client.get("/v1/schedule")).text, str(sent.await_args.args[1])):
+        assert f"{HOME}items/***" in told and "long-secret" not in told and "HEADER-VALUE" not in told
+    assert site.read == [request["url"]]
+
+
+async def test_watch_shows_no_secret_of_its_webhook_or_in_its_selectors(client, site, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(watcher, "_watch_store", watcher.WatchStore())
+    page, selector = f"{HOME}items/long-secret?key=other-secret", 'a[href*="other-secret"]'
+    get_state().watcher.store = watcher.get_watch_store()
+    body = {"url": page, "webhook_url": HOOK_WITH_SECRET, "selectors": [selector]}
+    answers = [await client.post("/v1/watch", json=body)]
+    [entry] = (await client.get("/v1/watches")).json()["watches"]
+    at = f"/v1/watch/{quote(entry['url'], safe='')}"
+    answers += [await client.get(at)]
+    site.answers[page] = {"status_code": 500}
+    answers += [await client.post(f"{at}/check"), await client.get(at), await client.get("/v1/watches"), await client.post("/v1/watch", json=body)]
+    assert [answer.json()["success"] for answer in answers] == [True, True, False, True, True, False]
+    for answer in answers:
+        assert f"{HOME}items/***?key=***" in answer.text
+        assert "long-secret" not in answer.text and "other-secret" not in answer.text
+    assert (await watcher.get_watch_store().get(page)).selectors == [selector]
