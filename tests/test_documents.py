@@ -225,6 +225,9 @@ async def site():
     async def pdf(_):
         return web.Response(body=pdf_bytes("Alpha"), content_type="application/pdf")
 
+    async def scan(_):
+        return web.Response(body=pdf_bytes(""), content_type="application/pdf")
+
     async def redirect(request):
         raise web.HTTPFound("/r.pdf")
 
@@ -259,6 +262,7 @@ async def site():
         return web.Response(status=302)
 
     app = web.Application()
+    app.add_routes([web.get("/scan.pdf", scan)])
     app.add_routes([web.get("/r.pdf", pdf), web.get("/go", redirect), web.get("/loop", loop), web.get("/page", page)])
     app.add_routes([web.get("/down", down), web.get("/304", unchanged)])
     app.add_routes([web.get("/to-down", to_down), web.get("/to-nowhere", to_nowhere)])
@@ -498,6 +502,19 @@ class TestScraper:
         assert failed["status_code"] == 500
         direct.side_effect = DocumentFetchError("HTTP 404", 404)
         assert (await scrape(f"{site}/page")).metadata["status_code"] == 404
+
+    @pytest.mark.parametrize(("path", "text"), [("/r.pdf", "## Page 1\n\nAlpha"), ("/scan.pdf", None)])
+    async def test_pdf_with_cookies_is_read_as_every_pdf_and_a_scan_gives_no_text(self, scrape, site, path, text):
+        browser = scrape.browser
+        browser.backend = "playwright"
+        for name in ("new_context", "new_page", "extract_content", "to_markdown"):
+            setattr(browser, name, AsyncMock())
+        browser.new_page.return_value.evaluate.return_value = "application/pdf"
+        browser.extract_content.return_value = {"url": f"{site}{path}"}
+        browser.to_markdown.return_value = ""
+        browser.navigate, browser.last_status_code = AsyncMock(return_value=True), 200
+        page = await scrape(f"{site}{path}", cookies={"a": "b"})
+        assert (page.markdown or None) == text
 
     async def test_empty_error_page_keeps_its_status_when_the_fallback_fails(self, scrape, site):
         browser = scrape.browser

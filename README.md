@@ -56,13 +56,13 @@ Blackreach handles "go find me state space model papers from 2024." Huginn handl
 | **Evidence** | A question → quoted passages from several pages, each with its address. No model |
 | **Scrape** | URL or PDF → Markdown, HTML, links, screenshot, actions, and metadata |
 | **Crawl** | Entire sites recursively with depth limits, dedup, robots.txt respect |
-| **Map** | Site structure → sitemap-like URL lists with BFS graph (nodes + edges) |
+| **Map** | The pages of a site, from its sitemaps and its links, as a list or as a graph (nodes + edges) |
 | **Extract** | Structured data via LLM-guided templates (10 built-in schemas) |
-| **Research** | Multi-hop deep dives with ChromaDB vector memory persistence |
-| **Watch** | Page change detection with webhook notifications |
+| **Research** | Searches, reads and reports on a question in several rounds. Each quote is checked on its page, and the result is kept in a local ChromaDB memory. Needs a model |
+| **Watch** | Page change detection with webhook notifications. A bot check or an error page is no change. Watches end with the server |
 | **Batch/jobs** | Durable IDs, polling, cancellation, replay, and persisted state |
 | **Browser sessions** | Authenticated StarSearch lifecycle, named persistent profiles, typed commands, and file downloads. Needs StarSearch |
-| **Stream/cache** | SSE/NDJSON progress, success-only caching, and request tracing |
+| **Stream/cache** | SSE/NDJSON progress, success-only caching (in memory, at most 100 MB), and request tracing |
 
 ---
 
@@ -276,7 +276,10 @@ huginn scrape <url> --format markdown
 huginn crawl <url> --depth 3 --limit 50
 huginn map <url> --limit 5000
 huginn extract <url> --template product
-huginn watch add <url> --webhook https://myapp.com/hook
+huginn graph <url> --max-depth 2
+huginn batch urls.txt --operation scrape --concurrency 3
+huginn memory reports           # What past research found
+huginn watch add <url> --webhook https://myapp.com/hook   # Needs a running server
 huginn watch check <url>
 huginn search <query>
 huginn research "your research question"
@@ -284,7 +287,11 @@ huginn templates                # List all 10 extraction schemas
 huginn serve --port 7432
 huginn doctor                   # Check configured runtime and system health
 huginn config                   # Show current config
+eval "$(huginn completion --shell bash)"   # Or zsh, fish
 ```
+
+The result goes to standard output and notes go to standard error. A command that fails ends with 1.
+`huginn watch` talks to the server at `HUGINN_HOST` and `HUGINN_PORT`, with `HUGINN_API_KEY` when that is set. The other commands need no server.
 
 ---
 
@@ -302,7 +309,7 @@ huginn config                   # Show current config
 | `/v1/crawl` | POST | Start a durable crawl job |
 | `/v1/crawl/{id}` | GET/DELETE | Poll or delete a crawl job |
 | `/v1/crawl/{id}/cancel` | POST | Cancel a crawl job |
-| `/v1/map` | POST | List the URLs of a site |
+| `/v1/map` | POST | List the pages of a site. `warnings` names sitemaps that could not be read. A site that cannot be read at all is an error |
 | `/v1/extract` | POST | Start structured extraction |
 | `/v1/extract/{id}` | GET | Poll an extraction job |
 | `/v1/evidence` | POST | Search, read the best pages, and return from each its introduction, its info table and the passages that fit a question, with its address. `chars_per_source` (500 to 20,000, default 2,500) is the size for one page. The introduction gets at most 40% of it. Links are given as their text, without addresses. To read on from a passage, send its `start_char` and the `page_version` to `/v1/scrape` with `link_text_only: true`. `urls` reads given pages instead of searching. When the engines fail or their results do not fit, Wikipedia, PubMed and Stack Exchange are searched instead, and `searched` says so. No model |
@@ -325,10 +332,10 @@ huginn config                   # Show current config
 | `/v1/probe` | POST | Native scrape route behind `/v1/scrape` |
 | `/v1/sweep` | POST | Native crawl route with SSE/NDJSON support |
 | `/v1/flock` | POST | Native batch operation |
-| `/v1/distill` | POST | Structured LLM extraction with templates |
+| `/v1/distill` | POST | Structured LLM extraction with a `schema`, a `template` or a `prompt`. An answer of the model that cannot be used is a failed job |
 | `/v1/seek` | POST | Health-selected Bing or DuckDuckGo search through StarSearch |
 | `/v1/chart`, `/v1/graph` | POST | Site map and BFS graph |
-| `/v1/research` | POST | Deep multi-hop research with memory |
+| `/v1/research` | POST | Research in several rounds, kept in memory. `verified` says whether a quote stands on its page |
 
 ### Templates & Memory
 
@@ -336,16 +343,16 @@ huginn config                   # Show current config
 |----------|--------|-------------|
 | `/v1/templates` | GET | List all extraction templates |
 | `/v1/templates/{name}` | GET | Single template schema + field guides |
-| `/v1/memory/query` | GET | Semantic search over research memory |
+| `/v1/memory/query` | GET | Search the research memory by meaning. `type` is `finding`, `citation` or `report_summary` |
 | `/v1/memory/reports` | GET | List all research reports |
-| `/v1/memory/reports/{id}` | DELETE | Delete a report |
+| `/v1/memory/reports/{id}` | DELETE | Delete a report and its findings. 404 for an unknown one |
 | `/v1/memory/related` | GET | Find related topics |
 
 ### Watch & Schedule
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
-| `/v1/watch` | POST | Start page change detection |
+| `/v1/watch` | POST | Start page change detection. `selectors` limits it to parts of the page |
 | `/v1/watch/{url}` | GET | Watch status |
 | `/v1/watch/{url}/check` | POST | Manual check |
 | `/v1/watch/{url}` | DELETE | Stop watching |
@@ -425,6 +432,7 @@ fails when `pyproject.toml` and the lock differ.
 | `HUGINN_ALLOW_PLAYWRIGHT_FALLBACK` | `false` by default. With the StarSearch backend, `true` lets Playwright step in |
 | `HUGINN_LLM_PROVIDER`, `HUGINN_LLM_MODEL` | `openai` (default), `anthropic`, `google`, `xai` or `ollama`, and the model. Used by extraction, research and summaries |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY`, `XAI_API_KEY`, `OLLAMA_API_KEY` | The key of that provider |
+| `OLLAMA_BASE_URL` | `https://ollama.com/v1` by default. Set it to `http://127.0.0.1:11434` for a local Ollama, which needs no key |
 | `HUGINN_RATE_LIMIT`, `HUGINN_LOG_LEVEL` | `100/minute` and `INFO` |
 | `HUGINN_CORS_ORIGINS` | Empty by default; comma-separated trusted browser origins |
 | `HUGINN_PROXY_PROVIDER` | `direct` or `static`; direct means host egress |

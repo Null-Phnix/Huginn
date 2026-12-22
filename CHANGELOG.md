@@ -14,6 +14,9 @@
 - A caller that has no turn within 30 seconds gets `search_busy` with `retry_after_seconds`. `circuit_open` names a time too.
 - Settings: `HUGINN_SEARCH_GAP_SECONDS`, `HUGINN_SEARCH_WAIT_SECONDS`, `HUGINN_SEARCH_CACHE_SECONDS`, `HUGINN_SEARCH_BLOCK_PAUSE_SECONDS`.
 - The official APIs are told the exact version of Huginn in the `User-Agent` header. `HUGINN_API_CONTACT` adds a contact, and is empty unless you set it.
+- `DELETE /v1/memory/reports/{id}`, which the README named and which did not exist.
+- `/v1/map` has `warnings`: the sitemaps that could not be read.
+- `huginn doctor` also checks the key of the configured model, change tracking, webhook signatures and the server.
 
 ### Changed
 - **Passages for a question** (`/v1/evidence`, and `query` of `/v1/scrape`):
@@ -42,6 +45,16 @@
 - An engine is asked once in each turn. A failed page was asked for three times within two seconds before.
 - `/v1/research` waits for the same queue before it reads Bing.
 - **Brave is asked only by name.** It hides the addresses of its results on purpose, so it never gave one. The answer is now `links_hidden` in place of "no web results", and it does not count against the engine. Huginn does not follow the hidden links.
+- **Extraction fails when it found nothing.** An answer of the model that is no usable JSON, or that fills no field of the schema, is a failed job. It was a success with raw text or empty fields in it.
+- An unknown template, and a `target_length` other than `brief`, `standard` or `comprehensive`, are refused with 422. So is an unknown `type` in a memory search.
+- `merge_strategy` is gone from the templates. It never had an effect.
+- Default models: `gpt-6-luna`, `claude-haiku-5-5`, `gemini-3.6-flash`, `grok-4.20-0309-non-reasoning` and `gpt-oss:20b`. Some of the old ones have ended or will soon. `HUGINN_LLM_MODEL` names another.
+- Summaries use the configured provider and model too.
+- **The commands of `huginn` end with 1 when they fail**, and write only the result to standard output.
+- `huginn watch` talks to the running server, where the watches live. `--selector` can be given more than once.
+- `huginn screenshot` has no `--viewport` any more. It never had an effect: the picture is always of the full page.
+- `huginn_cli.py` prints JSON only, ends with 1 on a failure, and sends only what the API takes. `--start-urls` is gone, because the API has no such field.
+- The cache holds at most 100 MB and 10,000 pages. The oldest leave first, and an expired page leaves without anybody asking for it.
 
 ### Fixed
 - A very long introduction without a full stop no longer runs into the info table below it, and Chinese and Japanese sentences count as sentences when a text is cut.
@@ -60,6 +73,15 @@
 - **The official sources give pages that fit the question.** "How tall is Mount Everest?" gave Stack Overflow posts before the Wikipedia page. Now the kind of question decides who is asked: Wikipedia for all, Stack Exchange only for programming, PubMed only for medicine and life science. Each source keeps its own order and they take turns. Words that only ask ("on what date did") are not sent, and "sank" and "sinking" count as one word.
 - **An official source that fails is named.** Wikipedia answered HTTP 500 and the caller read that the official sources have nothing. Now the error names each failed source with its reason, `warnings` names it when other sources helped, and "have none" is said only when every source answered. A 5xx or 429 is tried once more after the time in `Retry-After`. A host that wants more than 5 seconds is left alone for that long.
 - **Search results that fit the question go first.** A page of results passes when 3 in 10 fit, and the other 7 were read as well. Each result now says how it fits in `metadata.fit` (`full`, `partial` or `none`). One that shares no word with the question is listed, and its page is not read. `/v1/evidence` names it in `skipped`.
+- **A watch reported a bot check as a change of the page.** A page that cannot be read is now an error, and the last good version stays. `selectors` had no effect and now limit the watch.
+- **Map gave sitemap files as pages.** It now follows sitemap indexes, keeps to the site by its host name, and gives an error when it could read nothing.
+- **Research works.** It searches, reads the pages, checks each quote on its page, asks follow-up questions in each round, and says so when there was no page or no model.
+- **The research memory works.** Listing reports always failed, and the same report was stored again each time.
+- `huginn extract`, `crawl`, `search`, `map`, `watch`, `memory` and `completion` failed whatever was asked. They work now, with the configured model and browser.
+- `huginn batch --concurrency` reads that many URLs at the same time. It had no effect.
+- The menu of `huginn` reaches memory, watch and graph, and comes back after `templates` and `config`.
+- The demo page sends what the API takes and reads its schedule list.
+- A PDF that the browser was sent to is read like every other PDF. For a scan, the words "no extractable text" are no longer given as its text.
 
 ### Security
 - Raised the locked packages with known vulnerabilities: aiohttp, black, certifi, filelock, mcp, multidict, oauthlib, opentelemetry-api, pyasn1, PyJWT, soupsieve and urllib3.

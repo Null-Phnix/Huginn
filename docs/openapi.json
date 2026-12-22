@@ -505,7 +505,7 @@
           "Map"
         ],
         "summary": "Chart Site",
-        "description": "Fast URL discovery \u2014 returns all links without full content extraction.",
+        "description": "The addresses of a site, from the links of the page and its sitemaps, without the content.\n\n`warnings` names what could not be read. When neither gave an address, `success` is false.",
         "operationId": "chart_site_v1_chart_post",
         "parameters": [
           {
@@ -565,7 +565,7 @@
           "Map"
         ],
         "summary": "Graph Site",
-        "description": "Map a site as a directed graph of pages and links.\n\nBFS crawl up to max_depth, returning nodes (pages with metadata)\nand edges (source -> target links). Useful for site architecture\nanalysis, link visualization, and audit.",
+        "description": "Map a site as a directed graph of pages and links.\n\nBFS crawl up to max_depth, returning nodes (pages with metadata)\nand edges (source -> target links). It stops when it knows `limit` pages.\nA page that is known and was not visited has no title and no status.",
         "operationId": "graph_site_v1_graph_post",
         "parameters": [
           {
@@ -742,7 +742,7 @@
           "Research"
         ],
         "summary": "Deep Research",
-        "description": "Conduct autonomous deep research on any topic.\n\nIteratively explores multiple sources, tracks beliefs with confidence\nscores, detects contradictions, and synthesizes a structured report.\n\nThis is Huginn's agentic research endpoint; quality depends on the\nconfigured model, source access, and evidence returned by the browser.",
+        "description": "Search, read and report on a question, over several rounds.\n\nEach finding carries the words of the page behind it. `verified` says that\nthose words do stand on the page, and `contradicts` names a claim that\ncannot be true as well. `warnings` says what could not be read. It needs a\nmodel, and is an error when no page or no answer came back.",
         "operationId": "deep_research_v1_research_post",
         "parameters": [
           {
@@ -1164,7 +1164,7 @@
           "Watch"
         ],
         "summary": "Watch Page",
-        "description": "Start watching a page for content changes.\n\nTakes an initial snapshot and returns the content hash.\nUse GET /v1/watch/{url} to check status,\nand DELETE /v1/watch/{url} to stop watching.",
+        "description": "Start watching a page for content changes.\n\nReads the page once and returns the content hash. A page that cannot be\nread is not watched. `selectors` limits the watch to the parts they match.\nUse GET /v1/watch/{url} to check status,\nand DELETE /v1/watch/{url} to stop watching.",
         "operationId": "watch_page_v1_watch_post",
         "parameters": [
           {
@@ -1338,7 +1338,7 @@
           "Watch"
         ],
         "summary": "Check Watch",
-        "description": "Manually trigger a check for a watched URL.\nReturns the new snapshot and any detected changes.",
+        "description": "Manually trigger a check for a watched URL.\nReturns the new content hash and the detected changes. When the page\ncannot be read, `success` is false and the last good version stays.",
         "operationId": "check_watch_v1_watch__url__check_post",
         "parameters": [
           {
@@ -1935,16 +1935,21 @@
             "schema": {
               "anyOf": [
                 {
+                  "enum": [
+                    "finding",
+                    "citation",
+                    "report_summary"
+                  ],
                   "type": "string"
                 },
                 {
                   "type": "null"
                 }
               ],
-              "description": "Filter by type: finding, citation, snippet, report_summary",
+              "description": "Only this type",
               "title": "Type"
             },
-            "description": "Filter by type: finding, citation, snippet, report_summary"
+            "description": "Only this type"
           },
           {
             "name": "authorization",
@@ -1991,7 +1996,7 @@
           "Memory"
         ],
         "summary": "Memory Reports",
-        "description": "List stored research reports.",
+        "description": "List stored research reports, the newest first.",
         "operationId": "memory_reports_v1_memory_reports_get",
         "parameters": [
           {
@@ -2004,6 +2009,63 @@
               "minimum": 1,
               "default": 10,
               "title": "N"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/memory/reports/{report_id}": {
+      "delete": {
+        "tags": [
+          "Memory"
+        ],
+        "summary": "Delete Memory Report",
+        "description": "Delete a report with its findings and citations. The id comes from the list of reports.",
+        "operationId": "delete_memory_report_v1_memory_reports__report_id__delete",
+        "parameters": [
+          {
+            "name": "report_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Report Id"
             }
           },
           {
@@ -5092,7 +5154,7 @@
             ],
             "title": "Prompt"
           },
-          "schema_": {
+          "schema": {
             "anyOf": [
               {
                 "additionalProperties": true,
@@ -5157,7 +5219,7 @@
             ],
             "title": "Prompt"
           },
-          "schema_": {
+          "schema": {
             "anyOf": [
               {
                 "additionalProperties": true,
@@ -5168,7 +5230,7 @@
               }
             ],
             "title": "Schema",
-            "description": "JSON schema for structured extraction"
+            "description": "JSON schema for structured extraction. `schema_` is accepted too"
           },
           "system_prompt": {
             "anyOf": [
@@ -5202,7 +5264,7 @@
           "format": {
             "type": "string",
             "title": "Format",
-            "description": "Output format: text, markdown, or json",
+            "description": "`text` without a schema gives `{\"text\": ...}`. Everything else gives a JSON object",
             "default": "markdown"
           },
           "mental_model": {
@@ -5957,6 +6019,7 @@
           "include_subdomains": {
             "type": "boolean",
             "title": "Include Subdomains",
+            "description": "Include subdomains. \"www.\" always belongs to the site",
             "default": false
           },
           "limit": {
@@ -5997,6 +6060,14 @@
             },
             "type": "array",
             "title": "Links"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings",
+            "description": "What could not be read, when the list is not whole"
           },
           "error": {
             "anyOf": [
@@ -6229,7 +6300,7 @@
             "maximum": 5.0,
             "minimum": 1.0,
             "title": "Depth",
-            "description": "Research depth (iterations)",
+            "description": "Rounds of searching and reading",
             "default": 3
           },
           "max_sources": {
@@ -6237,13 +6308,18 @@
             "maximum": 100.0,
             "minimum": 1.0,
             "title": "Max Sources",
-            "description": "Maximum sources to consult",
+            "description": "Most pages to read, the given ones included",
             "default": 20
           },
           "target_length": {
             "type": "string",
+            "enum": [
+              "brief",
+              "standard",
+              "comprehensive"
+            ],
             "title": "Target Length",
-            "description": "Target report length: brief, standard, or comprehensive",
+            "description": "About 500, 1500 or 4000 words",
             "default": "standard"
           },
           "background_questions": {
@@ -7777,7 +7853,7 @@
               }
             ],
             "title": "Selectors",
-            "description": "CSS selectors to monitor (default: whole page)"
+            "description": "CSS selectors of the parts to watch (default: the main content). Left out for a page that is already watched, its selectors stay; [] ends them"
           },
           "webhook_url": {
             "anyOf": [
@@ -7853,6 +7929,21 @@
               }
             ],
             "title": "Last Change"
+          },
+          "changes": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Changes",
+            "description": "What was added and removed, when the page changed"
           },
           "message": {
             "anyOf": [
@@ -7998,6 +8089,30 @@
               }
             ],
             "title": "Last Change"
+          },
+          "last_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Error",
+            "description": "Why the newest check could not read the page. Such a check is not a change"
+          },
+          "last_error_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Error At"
           },
           "latest_hash": {
             "anyOf": [

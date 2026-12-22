@@ -312,8 +312,12 @@ paths:
       tags:
       - Map
       summary: Chart Site
-      description: "Fast URL discovery \u2014 returns all links without full content\
-        \ extraction."
+      description: 'The addresses of a site, from the links of the page and its sitemaps,
+        without the content.
+
+
+        `warnings` names what could not be read. When neither gave an address, `success`
+        is false.'
       operationId: chart_site_v1_chart_post
       parameters:
       - name: authorization
@@ -353,9 +357,9 @@ paths:
 
         BFS crawl up to max_depth, returning nodes (pages with metadata)
 
-        and edges (source -> target links). Useful for site architecture
+        and edges (source -> target links). It stops when it knows `limit` pages.
 
-        analysis, link visualization, and audit.'
+        A page that is known and was not visited has no title and no status.'
       operationId: graph_site_v1_graph_post
       parameters:
       - name: authorization
@@ -460,17 +464,16 @@ paths:
       tags:
       - Research
       summary: Deep Research
-      description: 'Conduct autonomous deep research on any topic.
+      description: 'Search, read and report on a question, over several rounds.
 
 
-        Iteratively explores multiple sources, tracks beliefs with confidence
+        Each finding carries the words of the page behind it. `verified` says that
 
-        scores, detects contradictions, and synthesizes a structured report.
+        those words do stand on the page, and `contradicts` names a claim that
 
+        cannot be true as well. `warnings` says what could not be read. It needs a
 
-        This is Huginn''s agentic research endpoint; quality depends on the
-
-        configured model, source access, and evidence returned by the browser.'
+        model, and is an error when no page or no answer came back.'
       operationId: deep_research_v1_research_post
       parameters:
       - name: authorization
@@ -730,7 +733,9 @@ paths:
       description: 'Start watching a page for content changes.
 
 
-        Takes an initial snapshot and returns the content hash.
+        Reads the page once and returns the content hash. A page that cannot be
+
+        read is not watched. `selectors` limits the watch to the parts they match.
 
         Use GET /v1/watch/{url} to check status,
 
@@ -839,7 +844,9 @@ paths:
       summary: Check Watch
       description: 'Manually trigger a check for a watched URL.
 
-        Returns the new snapshot and any detected changes.'
+        Returns the new content hash and the detected changes. When the page
+
+        cannot be read, `success` is false and the last good version stays.'
       operationId: check_watch_v1_watch__url__check_post
       parameters:
       - name: url
@@ -1200,11 +1207,15 @@ paths:
         required: false
         schema:
           anyOf:
-          - type: string
+          - enum:
+            - finding
+            - citation
+            - report_summary
+            type: string
           - type: 'null'
-          description: 'Filter by type: finding, citation, snippet, report_summary'
+          description: Only this type
           title: Type
-        description: 'Filter by type: finding, citation, snippet, report_summary'
+        description: Only this type
       - name: authorization
         in: header
         required: false
@@ -1230,7 +1241,7 @@ paths:
       tags:
       - Memory
       summary: Memory Reports
-      description: List stored research reports.
+      description: List stored research reports, the newest first.
       operationId: memory_reports_v1_memory_reports_get
       parameters:
       - name: n
@@ -1242,6 +1253,41 @@ paths:
           minimum: 1
           default: 10
           title: N
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/memory/reports/{report_id}:
+    delete:
+      tags:
+      - Memory
+      summary: Delete Memory Report
+      description: Delete a report with its findings and citations. The id comes from
+        the list of reports.
+      operationId: delete_memory_report_v1_memory_reports__report_id__delete
+      parameters:
+      - name: report_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Report Id
       - name: authorization
         in: header
         required: false
@@ -3211,7 +3257,7 @@ components:
           - type: string
           - type: 'null'
           title: Prompt
-        schema_:
+        schema:
           anyOf:
           - additionalProperties: true
             type: object
@@ -3247,13 +3293,14 @@ components:
           - type: string
           - type: 'null'
           title: Prompt
-        schema_:
+        schema:
           anyOf:
           - additionalProperties: true
             type: object
           - type: 'null'
           title: Schema
-          description: JSON schema for structured extraction
+          description: JSON schema for structured extraction. `schema_` is accepted
+            too
         system_prompt:
           anyOf:
           - type: string
@@ -3273,7 +3320,8 @@ components:
         format:
           type: string
           title: Format
-          description: 'Output format: text, markdown, or json'
+          description: '`text` without a schema gives `{"text": ...}`. Everything
+            else gives a JSON object'
           default: markdown
         mental_model:
           type: boolean
@@ -3782,6 +3830,7 @@ components:
         include_subdomains:
           type: boolean
           title: Include Subdomains
+          description: Include subdomains. "www." always belongs to the site
           default: false
         limit:
           type: integer
@@ -3809,6 +3858,12 @@ components:
             type: string
           type: array
           title: Links
+        warnings:
+          items:
+            type: string
+          type: array
+          title: Warnings
+          description: What could not be read, when the list is not whole
         error:
           anyOf:
           - type: string
@@ -3966,19 +4021,23 @@ components:
           maximum: 5.0
           minimum: 1.0
           title: Depth
-          description: Research depth (iterations)
+          description: Rounds of searching and reading
           default: 3
         max_sources:
           type: integer
           maximum: 100.0
           minimum: 1.0
           title: Max Sources
-          description: Maximum sources to consult
+          description: Most pages to read, the given ones included
           default: 20
         target_length:
           type: string
+          enum:
+          - brief
+          - standard
+          - comprehensive
           title: Target Length
-          description: 'Target report length: brief, standard, or comprehensive'
+          description: About 500, 1500 or 4000 words
           default: standard
         background_questions:
           anyOf:
@@ -4949,7 +5008,9 @@ components:
             type: array
           - type: 'null'
           title: Selectors
-          description: 'CSS selectors to monitor (default: whole page)'
+          description: 'CSS selectors of the parts to watch (default: the main content).
+            Left out for a page that is already watched, its selectors stay; [] ends
+            them'
         webhook_url:
           anyOf:
           - type: string
@@ -4998,6 +5059,14 @@ components:
             format: date-time
           - type: 'null'
           title: Last Change
+        changes:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Changes
+          description: What was added and removed, when the page changed
         message:
           anyOf:
           - type: string
@@ -5084,6 +5153,19 @@ components:
             format: date-time
           - type: 'null'
           title: Last Change
+        last_error:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Last Error
+          description: Why the newest check could not read the page. Such a check
+            is not a change
+        last_error_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Error At
         latest_hash:
           anyOf:
           - type: string
