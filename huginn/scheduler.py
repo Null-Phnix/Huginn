@@ -259,7 +259,7 @@ class Scheduler:
                 "request": given.hide_request(schedule["request"]),
             }
             if error:
-                payload["error"] = error
+                payload["error"] = given.hide_in_log(error)
 
             if await send_webhook(url, payload, timeout=10.0):
                 logger.info("Schedule webhook fired")
