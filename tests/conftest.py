@@ -1,6 +1,7 @@
 """Test fixtures and shared utilities for Huginn tests."""
 
 import os
+import sys
 import tempfile
 from unittest.mock import AsyncMock, MagicMock
 
@@ -96,6 +97,17 @@ def own_search_queue(monkeypatch):
     """No pause between searches, and no answer left over from another test."""
     monkeypatch.setenv("HUGINN_SEARCH_GAP_SECONDS", "0")
     monkeypatch.setattr(search_queue, "SEARCH_QUEUE", search_queue.SearchQueue(SearchConfig(gap_seconds=0)))
+
+
+@pytest.fixture(autouse=True)
+def close_research_memory():
+    """Chroma keeps some 40 threads for each folder it opened, until the process ends. A machine
+    that limits the threads runs out of them, and then a test waits for ever."""
+    yield
+    if chroma := sys.modules.get("chromadb.api.shared_system_client"):
+        for system in chroma.SharedSystemClient._identifier_to_system.values():
+            system.stop()
+        chroma.SharedSystemClient.clear_system_cache()
 
 
 @pytest.fixture(autouse=True)
