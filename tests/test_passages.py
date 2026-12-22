@@ -86,6 +86,10 @@ class TestWhatStandsFirst:
         assert "highest peak" in text
         assert "ship" not in text
 
+    def test_row_of_a_table_that_was_taken_apart_is_not_the_introduction(self):
+        row = "Traffic of Mount Alba |Cable cars, buses. Closed in winter for all visitors."
+        assert "Cable cars" not in read(page(row, INTRO, BODY), "Is the path steep?")[0]
+
     def test_nothing_goes_in_when_no_word_is_found(self):
         text, info = read(page("\n".join(ROWS), INTRO, BODY), "volcano")
         assert text == ""

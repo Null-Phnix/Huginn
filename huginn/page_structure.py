@@ -136,6 +136,7 @@ class _Block:
             self.kind == "text"
             and self.link_share < _MOSTLY_LINKS
             and not _IMAGE_FIRST.match(self.text)
+            and "|" not in self.text  # A row of a table that was taken apart.
             and bool(_SENTENCE_END.search(self.text))
         )
 
@@ -262,26 +263,28 @@ def _mark_references(sections: list[_Section]) -> None:
 
 
 def _mark_links(blocks: list[_Block], names: Collection[str]) -> None:
-    """Mark link lists above the first text and below the last, and lists of the page's headings.
-
-    On a page that is mostly link lists they are the content, so they stay.
-    """
+    """Mark link lists above the first text and below the last, and lists of the page's headings."""
     body = [index for index, block in enumerate(blocks) if block.part is Part.BODY]
     first = next((index for index in body if blocks[index].is_prose or blocks[index].kind == "table"), len(blocks))
     last = max((index for index in body if blocks[index].is_long_prose), default=first)
-    # What follows the references is never the content, however much it is.
     back = next(
         (index for index in range(last, len(blocks)) if blocks[index].part is Part.REFERENCES), len(blocks)
     )
-    for block in blocks[back:]:
+    _mark_behind_sources(blocks[back:])
+    front = [block for block in blocks[:back] if block.part is Part.BODY]
+    menus = [block for block in blocks[:first] + blocks[last:back] if _is_link_list(block)]
+    # On a page that is mostly link lists they are the content, so they stay.
+    if 2 * sum(block.size for block in menus) > sum(block.size for block in front):
+        menus = []
+    for block in menus + [block for block in front if _lists_headings(block, names)]:
+        block.part = Part.LINKS
+
+
+def _mark_behind_sources(blocks: list[_Block]) -> None:
+    """Link lists and tables of links after the sources are never the content, however long they are."""
+    for block in blocks:
         if block.part is Part.BODY and block.kind in ("list", "table") and block.link_share >= _MOSTLY_LINKS:
             block.part = Part.LINKS
-    front = [block for block in blocks[:back] if block.part is Part.BODY]
-    around = [block for block in blocks[:first] + blocks[last:back] if _is_link_list(block)]
-    if 2 * sum(block.size for block in around) > sum(block.size for block in front):
-        around = []
-    for block in [*around, *(block for block in front if _lists_headings(block, names))]:
-        block.part = Part.LINKS
 
 
 def _lists_headings(block: _Block, names: Collection[str]) -> bool:
@@ -345,32 +348,29 @@ def _opening(sections: list[_Section]) -> list[_Section]:
 
 def _intro(opening: list[_Section], subject: set[str], info_rows: list[Row]) -> tuple[int, int] | None:
     """From the first paragraph about the page's subject to the end of its section."""
-    prose = [
-        (section, index)
-        for section in opening
-        for index, block in enumerate(section.blocks)
-        if block.is_prose and block.part is Part.BODY
-    ]
-    if not prose:
+    first = _first_paragraph([block for section in opening for block in section.blocks], subject, info_rows)
+    if not first:
         return None
+    section = next(section for section in opening if any(block is first for block in section.blocks))
+    end = first.end
+    for block in section.blocks:
+        if block.start > first.start:
+            if block.kind == "table" or block.part is not Part.BODY:
+                break
+            end = block.end
+    return first.start, end
+
+
+def _first_paragraph(blocks: list[_Block], subject: set[str], info_rows: list[Row]) -> _Block | None:
+    prose = [block for block in blocks if block.is_prose and block.part is Part.BODY]
     if info_rows:
         # Short lines above an info table are notices when there is text below it.
-        above = [place for place in prose if place[0].blocks[place[1]].start < info_rows[0].start]
-        if not any(section.blocks[index].is_long_prose for section, index in above):
+        above = [block for block in prose if block.start < info_rows[0].start]
+        if not any(block.is_long_prose for block in above):
             prose = prose[len(above) :] or prose
     # A short notice may stand above the text that says what the page is about.
-    for section, first in prose:
-        block = section.blocks[first]
-        if block.is_long_prose or subject & set(_WORD.findall(block.text.lower())):
-            break
-    else:
-        section, first = prose[0]
-    last = first
-    for block in section.blocks[first + 1 :]:
-        if block.kind == "table" or block.part is not Part.BODY:
-            break
-        last += 1
-    return section.blocks[first].start, section.blocks[last].end
+    about = (block for block in prose if block.is_long_prose or subject & set(_WORD.findall(block.text.lower())))
+    return next(about, prose[0] if prose else None)
 
 
 def read_structure(page: str, headings: list[tuple[int, int, str]], subject: set[str]) -> Structure:
