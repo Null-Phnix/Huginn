@@ -390,7 +390,7 @@ def daemon_answering(monkeypatch):
     return start
 
 
-# What StarSearch answers since its change 981, word for word.
+# What StarSearch answers to a visit that became a download, word for word.
 REFUSED_DOWNLOAD = {
     "ok": False,
     "error": "DownloadRefused",

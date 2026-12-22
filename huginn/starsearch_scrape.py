@@ -232,9 +232,9 @@ class StarSearchEmptyPageError(RuntimeError):
 
 
 # What the daemon answers when a visit became a download and not a page.
-# DownloadRefused: the session has downloads off, as every scrape's session has
-# (StarSearch change 981). AmbiguousDownload: the session has downloads on and
-# the daemon could not read which downloads began. Either way there is no page.
+# DownloadRefused: the session has downloads off, as every scrape's session has.
+# AmbiguousDownload: the session has downloads on and the daemon could not read
+# which downloads began. Either way there is no page.
 _DOWNLOAD_CATEGORIES = frozenset({"DownloadRefused", "AmbiguousDownload"})
 
 
@@ -657,7 +657,7 @@ async def _fetch_page(
             html, content_url, state = await read_document()
             for _ in range(EMPTY_CONTENT_RETRIES):
                 # A redirect (server or client side) can leave the page between
-                # documents for a moment (Scriptorium blackreach#2). A document in
+                # documents for a moment. A document in
                 # Chromium's viewer stays blank, so do not wait for one.
                 if state.content_type == PDF_CONTENT_TYPE or not await asyncio.to_thread(
                     _needs_another_look, html

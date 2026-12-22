@@ -387,7 +387,7 @@ async def test_an_old_starsearch_is_refused_when_the_session_opens(daemon, confi
     detail = response.json()["detail"]
     assert response.status_code == 502
     assert detail["code"] == "starsearch_downloads_unsupported"
-    assert "307c10d" in detail["message"]
+    assert "Update StarSearch" in detail["message"]
     assert [call["cmd"] for call in daemon.calls] == [
         "new_session",
         "list_downloads",
@@ -760,7 +760,7 @@ async def test_a_list_of_downloads_that_is_not_one_is_refused(daemon, config, li
 
 @pytest.mark.asyncio
 async def test_a_list_in_the_shape_from_before_ids_is_refused(daemon, config, monkeypatch):
-    """`files` with names is what change 949 gave. No merged daemon ever did."""
+    """`files` with names was an early shape. No released daemon gave it."""
     async with _client(config) as client:
         await _open(client, allow_downloads=True)
 

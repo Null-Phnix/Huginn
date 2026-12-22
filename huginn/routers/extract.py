@@ -61,7 +61,7 @@ async def _do_get_distill_status(job_id: str) -> DistillStatusResponse:
 
     # A failed job is not a success. Callers that only check `success` (the
     # MCP adapter, Firecrawl-style clients) used to get success: true with
-    # data: null (Scriptorium blackreach#1). Batch status already did this.
+    # data: null. Batch status already did this.
     return DistillStatusResponse(
         success=status != JobStatus.FAILED,
         status=status,

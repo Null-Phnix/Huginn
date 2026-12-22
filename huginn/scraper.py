@@ -330,7 +330,7 @@ def _counts_against_domain(result: Optional[ScrapeData]) -> bool:
     The breaker is per host, so it should only trip on signs that the *host*
     is unhealthy or pushing back: 429 and 5xx. A 403 bot wall or a 404 is
     about one page, and counting those let a few broken product URLs block
-    working pages on the same site (Scriptorium blackreach#3). Exceptions are
+    working pages on the same site. Exceptions are
     always counted by ``CircuitBreaker.call()``.
     """
     if result is None:

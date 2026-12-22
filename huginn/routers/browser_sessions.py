@@ -38,7 +38,6 @@ from ..models import (
 )
 from ..proxy import ProxyConfigurationError, ProxyEndpoint, ProxyUnavailable
 from ..session_downloads import (
-    STARSEARCH_DOWNLOADS_VERSION,
     PieceError,
     checked_began,
     checked_downloads,
@@ -179,8 +178,7 @@ def _starsearch_without_downloads() -> HTTPException:
     return _download_error(
         502,
         "starsearch_downloads_unsupported",
-        "This StarSearch daemon has no download commands. Update StarSearch to "
-        f"{STARSEARCH_DOWNLOADS_VERSION} or newer.",
+        "This StarSearch daemon has no download commands. Update StarSearch.",
         layer="starsearch",
     )
 
@@ -666,9 +664,8 @@ def _command_payload(session_id: str, req: BrowserSessionCommandRequest) -> dict
                 },
             )
         # Only the matching elements' outer HTML, instead of the whole page
-        # (which ran to millions of characters on shop pages, Scriptorium
-        # blackreach#2). Needs a StarSearch daemon that supports it; older
-        # daemons answer with the full page.
+        # (which ran to millions of characters on shop pages). Needs a
+        # StarSearch daemon that supports it; older daemons answer with the full page.
         payload["selector"] = req.selector
     return payload
 
