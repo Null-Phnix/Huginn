@@ -33,17 +33,20 @@ D = "www.example.com"
 
 
 async def _open(cb: CircuitBreaker, domain: str = D) -> None:
+    pause, cb.recovery_timeout = cb.recovery_timeout, 60  # A slow machine must not find it half open.
     for _ in range(cb.failure_threshold):
         await cb.record_failure(domain)
     assert cb.get_state(domain) == CircuitState.OPEN
+    cb.recovery_timeout = pause
 
 
 class TestIsOpenRecovers:
     async def test_is_open_moves_to_half_open_after_timeout(self):
-        cb = CircuitBreaker(failure_threshold=2, recovery_timeout=0.05)
+        cb = CircuitBreaker(failure_threshold=2, recovery_timeout=60)
         await _open(cb)
         assert cb.is_open(D)
 
+        cb.recovery_timeout = 0.05
         await asyncio.sleep(0.08)
 
         # The gate itself must let the probe through; nothing else will.
@@ -289,6 +292,7 @@ class TestIsOpenRecovers:
     async def test_old_probe_success_does_not_erase_new_failures(self):
         cb = CircuitBreaker(failure_threshold=2, recovery_timeout=0.05)
         task, release = await self._recovered_with_an_old_probe(cb, lambda: "page")
+        cb.recovery_timeout = 60
         await cb.record_failure(D)
         release.set()
         await task
