@@ -5,19 +5,24 @@ Everything above them is the real code: formats, selectors, bot checks,
 statuses, the circuit breaker and the Markdown.
 """
 
+import functools
+import inspect
+import socket
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from unittest.mock import MagicMock
-from urllib.parse import urlsplit
 
+import aiohttp
 import pytest
 
 from huginn import (
     circuit_breaker,
     documents,
     domain_rate_limiter,
+    security,
     selector_memory,
     starsearch_scrape,
 )
-from huginn.documents import FetchedFile
 
 EGRESS = {
     "gateway_enforced": True, "mode": "direct", "upstream_scheme": None, "upstream_identity": None, "resolution": "local_frozen",
@@ -43,9 +48,8 @@ class Site:
         self.moved: dict[str, str] = {}
         self.visits: list[str] = []
         self.downloads: list[str] = []
-        self.read: list[str] = []  # Where the downloads led to
 
-    async def load(self, addr, url, *, navigation, **_):
+    async def load(self, url, navigation):
         self.visits.append(url)
         url = self.moved.get(url, url)
         page = self.pages.get(url, (404, article("Not found", "This page does not exist.")))
@@ -55,31 +59,73 @@ class Site:
         navigation.update(final_url=url, status=status)
         return html, None, EGRESS
 
-    async def download(self, url, allow_private, max_bytes, *_):
-        await self._refuse_private(url, allow_private)
+    def download(self, url):
+        """The status, the headers and the body that a server gives."""
         self.downloads.append(url)
-        url = self.moved.get(url, url)
-        await self._refuse_private(url, allow_private)
-        self.read.append(url)
+        if url in self.moved:
+            return 301, {"Location": self.moved[url]}, b""
         answer = self.files.get(url) or self.pages.get(url) or (404, b"")
         if isinstance(answer, Exception):
             raise answer
         status, body = answer if isinstance(answer, tuple) else (200, answer)
-        return FetchedFile(url, status, body.encode() if isinstance(body, str) else body)
+        return status, {}, body.encode() if isinstance(body, str) else body
 
-    @staticmethod
-    async def _refuse_private(url, allow_private):
-        """The real check, for an address that needs no name server."""
-        if urlsplit(url).hostname.replace(".", "").isdigit():
-            await documents.resolve_public_url_target(url, allow_private=allow_private)
+
+def like(real, fake):
+    """*fake* behind the signature of *real*, of whose arguments it gets the ones that it names.
+
+    So a call that the real function would refuse is refused here too.
+    """
+    signature, wanted = inspect.signature(real), inspect.signature(fake).parameters
+
+    @functools.wraps(real)
+    async def call(*args, **more):
+        given = signature.bind(*args, **more)
+        given.apply_defaults()
+        return await fake(**{name: given.arguments[name] for name in wanted})
+
+    return call
+
+
+def _client_of(site):
+    """aiohttp.ClientSession, as documents.py uses it, with *site* in the place of the network."""
+
+    class Client:
+        def __init__(self, *, connector, trust_env):
+            self._connector = connector
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            await self._connector.close()
+
+        @asynccontextmanager
+        async def get(self, url, *, headers, allow_redirects):
+            assert not allow_redirects, "a redirect that nobody checks"
+            status, answered, body = site.download(url)
+
+            async def iter_chunked(size):
+                yield body
+
+            yield SimpleNamespace(status=status, headers=answered, content=SimpleNamespace(iter_chunked=iter_chunked))
+
+    return Client
+
+
+def _public_name(host, port, family, kind):
+    """socket.getaddrinfo, for which each name is a public server."""
+    return [(socket.AF_INET, kind, socket.IPPROTO_TCP, "", ("93.184.216.34", port))]
 
 
 @pytest.fixture
 def site(monkeypatch):
     found = Site()
     monkeypatch.setenv("HUGINN_STARSEARCH_TCP", "127.0.0.1:1")
-    monkeypatch.setattr(starsearch_scrape, "_fetch_page", found.load)
-    monkeypatch.setattr(documents, "_follow", found.download)
+    monkeypatch.setattr(starsearch_scrape, "_fetch_page", like(starsearch_scrape._fetch_page, found.load))
+    # Only for these two modules. Redirects and the check of each address stay the real ones.
+    monkeypatch.setattr(documents, "aiohttp", SimpleNamespace(**{**vars(aiohttp), "ClientSession": _client_of(found)}))
+    monkeypatch.setattr(security, "socket", SimpleNamespace(**{**vars(socket), "getaddrinfo": _public_name}))
     monkeypatch.setattr(circuit_breaker, "_cb_registry", {})
     monkeypatch.setattr(domain_rate_limiter, "_limiter", None)
     monkeypatch.setattr(selector_memory, "_selector_memory", None)

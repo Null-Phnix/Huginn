@@ -22,7 +22,13 @@ from huginn.job_store import JobStore
 from huginn.search_queue import SearchQueue
 from tests.stand_in_model import model  # noqa: F401 - a fixture
 from tests.stand_in_server import server  # noqa: F401 - a fixture
-from tests.stand_in_site import BOT_CHECK, article, browser, site  # noqa: F401 - site is a fixture
+from tests.stand_in_site import (  # noqa: F401 - site is a fixture
+    BOT_CHECK,
+    article,
+    browser,
+    like,
+    site,
+)
 from tests.test_research import WordsAsMeaning
 
 HOME = "https://shop.example/"
@@ -38,7 +44,7 @@ def run(site, model, monkeypatch, tmp_path):  # noqa: F811
     site.pages[WALL] = BOT_CHECK
     model.answer = lambda prompt: {"product_name": "Lamp", "price": "40 EUR"}
 
-    async def search(engine, query, limit, **_):
+    async def search(query):
         if query == "nothing":
             return []
         return [{"title": "Brass lamp", "link": LAMP, "snippet": "A brass lamp."}]
@@ -46,7 +52,7 @@ def run(site, model, monkeypatch, tmp_path):  # noqa: F811
     async def start():
         return browser()
 
-    monkeypatch.setattr(starsearch_scrape, "search_web", search)
+    monkeypatch.setattr(starsearch_scrape, "search_web", like(starsearch_scrape.search_web, search))
     monkeypatch.setattr(search_queue, "SEARCH_QUEUE", SearchQueue())
     monkeypatch.setattr(searcher, "SEARCH_ENGINE_HEALTH", searcher.SearchEngineHealthRegistry())
     monkeypatch.setattr(commands, "_get_browser", start)

@@ -16,7 +16,13 @@ from huginn.search_queue import SearchQueue
 from huginn.state import get_state, reset_state
 from tests.real_server import real_server
 from tests.stand_in_model import model  # noqa: F401 - a fixture
-from tests.stand_in_site import BOT_CHECK, article, browser, site  # noqa: F401 - site is a fixture
+from tests.stand_in_site import (  # noqa: F401 - site is a fixture
+    BOT_CHECK,
+    article,
+    browser,
+    like,
+    site,
+)
 
 QUESTION = "Why do cats purr"
 PURR = "https://cats.example/purr"
@@ -46,11 +52,11 @@ def web(site, model, monkeypatch):  # noqa: F811
     found = {QUESTION: [PURR, WALL], "Do cats purr in pain?": [PURR, VET]}
     asked = []
 
-    async def search(engine, query, limit, **_):
+    async def search(query):
         asked.append(query)
         return [{"title": "Cats purr", "link": url, "snippet": "Why cats purr"} for url in found.get(query, [VET])]
 
-    monkeypatch.setattr(starsearch_scrape, "search_web", search)
+    monkeypatch.setattr(starsearch_scrape, "search_web", like(starsearch_scrape.search_web, search))
     monkeypatch.setattr(search_queue, "SEARCH_QUEUE", SearchQueue(SearchConfig(gap_seconds=0)))
     monkeypatch.setattr(searcher, "SEARCH_ENGINE_HEALTH", searcher.SearchEngineHealthRegistry())
 
@@ -90,12 +96,12 @@ async def client(web, tmp_path, monkeypatch):
 async def test_research_ends_with_its_caller(client, site, model, monkeypatch):  # noqa: F811
     began, go_on = asyncio.Event(), asyncio.Event()
 
-    async def slow_search(engine, query, limit, **_):
+    async def slow_search():
         began.set()
         await go_on.wait()
         return [{"title": "Cats purr", "link": PURR, "snippet": "Why cats purr"}]
 
-    monkeypatch.setattr(starsearch_scrape, "search_web", slow_search)
+    monkeypatch.setattr(starsearch_scrape, "search_web", like(starsearch_scrape.search_web, slow_search))
     async with real_server(client._transport.app) as caller:
         # Not with httpx, whose requests all go to the stand-in for the model.
         _, writer = await asyncio.open_connection("127.0.0.1", caller.base_url.port)
@@ -139,6 +145,15 @@ async def test_research_reads_what_it_finds_and_asks_on(client, web, site):  # n
     assert f"- [Vet]({VET})" in done["report"]
     assert any("wall.example" in warning for warning in done["warnings"])
     assert any(warning.startswith("Contradiction:") for warning in done["warnings"])
+
+
+async def test_search_that_our_own_code_calls_wrongly_leaves_its_traceback_in_the_log(client, monkeypatch, caplog):
+    async def older(engine, query):
+        """It takes less than Searcher gives."""
+
+    monkeypatch.setattr(starsearch_scrape, "search_web", older)
+    assert not (await _research(client))["success"]
+    assert "Traceback" in caplog.text and "unexpected keyword argument" in caplog.text
 
 
 async def test_depth_one_is_one_search(client, web, model):  # noqa: F811

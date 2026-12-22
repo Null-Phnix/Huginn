@@ -8,8 +8,8 @@ from urllib.parse import quote
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from huginn import starsearch_scrape, webhook
 from huginn import watcher as watcher_module
-from huginn import webhook
 from huginn.api import create_app
 from huginn.state import get_state, reset_state
 from huginn.watcher import PageWatcher, WatchStore, compute_diff
@@ -91,6 +91,16 @@ async def test_failed_read_is_no_change_and_the_last_version_stays(client, site,
     assert (await _check(client))["message"] == "No changes detected"
     status = (await client.get(AT)).json()
     assert (status["change_count"], status["last_error"], status["snapshot_count"], sent) == (0, None, 2, [])
+
+
+async def test_mistake_in_our_own_code_leaves_its_traceback_in_the_log(client, site, monkeypatch, caplog):  # noqa: F811
+    async def older(url):
+        """It takes less than the scraper gives."""
+
+    monkeypatch.setattr(starsearch_scrape, "_fetch_page", older)
+    assert (await _watch(client))["success"] is False
+    assert "Traceback" in caplog.text and "unexpected keyword argument" in caplog.text
+    assert "Secret" not in caplog.text
 
 
 async def test_text_of_an_official_source_is_not_compared_with_the_page(client, site, sent, monkeypatch):  # noqa: F811
@@ -179,7 +189,7 @@ async def test_slow_receiver_is_told_and_nobody_waits_for_it(client, site, monke
     assert sorted(told) == [1, 2]
 
 
-async def test_change_is_seen_with_playwright_too(monkeypatch):
+async def test_change_is_seen_with_playwright_too(site, monkeypatch):  # noqa: F811
     """That path gives only the formats it was asked for."""
     pages = MagicMock(backend="playwright", allow_private_network=True, last_status_code=200)
     for name in ("new_context", "new_page", "navigate"):

@@ -56,6 +56,7 @@
 - A schedule that could never run is refused when it is made: a bad cron expression, an interval of 0, an unknown `job_type`, or a wrong or unknown field in `request`, which is named.
 - A crawl with a `limit` below 1 or a `max_depth` below 0 is refused. A `limit` of 0 used to mean 100.
 - An engine that answers with a bot check or HTTP 429 is left alone for 5 minutes at once, and twice as long each time it happens again, up to one hour. It was 30 seconds, after two failures.
+- When a search, a map or a page fails through a mistake in Huginn's own code, the log holds the traceback. The caller still gets only the kind of error.
 - An engine is asked once in each turn. A failed page was asked for three times within two seconds before.
 - `/v1/research` waits for the same queue before it reads Bing.
 - **Brave is asked only by name.** It hides the addresses of its results on purpose, so it never gave one. The answer is now `links_hidden` in place of "no web results", and it does not count against the engine. Huginn does not follow the hidden links.

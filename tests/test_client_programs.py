@@ -12,7 +12,7 @@ import huginn_cli
 from huginn import starsearch_scrape
 from tests.stand_in_model import model  # noqa: F401 - a fixture
 from tests.stand_in_server import server  # noqa: F401 - a fixture
-from tests.stand_in_site import article, site  # noqa: F401 - site is a fixture
+from tests.stand_in_site import article, like, site  # noqa: F401 - site is a fixture
 
 HOME = "https://shop.example/"
 
@@ -65,11 +65,11 @@ def test_distill(run, server):  # noqa: F811
 def test_seek(run, monkeypatch):
     asked = []
 
-    async def search(engine, query, limit, *, params=None, **_):
+    async def search(query, params):
         asked.append((query, params))
         return [{"title": "Brass lamp", "link": f"{HOME}a", "snippet": "A brass lamp."}]
 
-    monkeypatch.setattr(starsearch_scrape, "search_web", search)
+    monkeypatch.setattr(starsearch_scrape, "search_web", like(starsearch_scrape.search_web, search))
     found = run("seek", "brass lamp", "--recency-days", "7")
     assert found["data"][0]["metadata"]["url"] == f"{HOME}a"
     assert asked[0][0] == "brass lamp"
