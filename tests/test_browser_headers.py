@@ -5,10 +5,10 @@ from types import SimpleNamespace
 
 import pytest
 from aiohttp import web
-from playwright.async_api import Error
 
 from huginn.browser import BrowserManager
 from huginn.circuit_breaker import CircuitBreaker
+from huginn.errors import HuginnRuntimeError
 from huginn.scraper import Scraper
 
 pytestmark = pytest.mark.integration
@@ -68,8 +68,10 @@ async def read():
     manager.allow_private_network = True  # The sites are on this machine.
     try:
         await manager.start()
-    except Error as missing:
-        pytest.skip(f"no Chromium here: {str(missing).splitlines()[0]}")
+    except HuginnRuntimeError as missing:
+        if "has no Chromium here" not in str(missing):
+            raise
+        pytest.skip(str(missing))
 
     async def run(url, **options):
         options = {"render_mode": "full", "max_retries": 0, **options}

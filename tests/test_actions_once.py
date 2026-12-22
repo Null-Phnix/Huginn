@@ -6,12 +6,12 @@ import json
 import pytest
 from aiohttp import web
 from httpx import ASGITransport, AsyncClient
-from playwright.async_api import Error
 
 from huginn import cache, circuit_breaker, starsearch_scrape
 from huginn.api import create_app
 from huginn.browser import BrowserManager
 from huginn.config import HuginnConfig
+from huginn.errors import HuginnRuntimeError
 from huginn.job_store import JobStore
 from huginn.state import get_state, reset_state
 from tests.stand_in_site import like
@@ -104,8 +104,10 @@ async def browser():
     manager.allow_private_network = True  # The shop is on this machine.
     try:
         await manager.start()
-    except Error as missing:
-        pytest.skip(f"no Chromium here: {str(missing).splitlines()[0]}")
+    except HuginnRuntimeError as missing:
+        if "has no Chromium here" not in str(missing):
+            raise
+        pytest.skip(str(missing))
     yield manager
     await manager.stop()
 
