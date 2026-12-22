@@ -34,7 +34,13 @@ from .reading import fair_share
 from .scraper import Scraper
 from .search_filters import EngineFilters, SearchFilters, filters_for
 from .search_queue import EngineNotAskedError, Question, SearchBusyError, SearchQueue
-from .utils import build_egress_metadata, proxy_failure_likely, scrape_failure
+from .utils import (
+    _map_exception_to_error_code,
+    build_egress_metadata,
+    failure_code,
+    proxy_failure_likely,
+    scrape_failure,
+)
 from .web_address import own_words
 from .words import count_words, split_words
 
@@ -604,6 +610,21 @@ class Searcher:
         sem = asyncio.Semaphore(3)
 
         async def scrape_one(result: Dict) -> Optional[SearchResultItem]:
+            listed = {
+                "title": result.get("title", ""),
+                "url": result.get("link", ""),
+                "snippet": result.get("snippet", ""),
+                "fit": result.get("fit"),
+                "engine": result.get("engine", ""),
+                "render_mode": result.get("render_mode", "starsearch"),
+            }
+
+            def unread(error: Exception, **why: Any) -> SearchResultItem:
+                """The result as the engine listed it, with the reason that its page is missing."""
+                self._report_proxy_failure(error)
+                logger.warning(f"Failed to scrape {result.get('link', '')}: {text_of(error)}")
+                return SearchResultItem(metadata={**listed, "error": own_words(error), **why})
+
             async with sem:
                 try:
                     kwargs = {
@@ -617,7 +638,10 @@ class Searcher:
                     data = await self.scraper.scrape(**kwargs)
                     failure = scrape_failure(data)
                     if failure:
-                        raise HuginnRuntimeError(failure[1])
+                        status, message = failure
+                        page = (data.metadata or {}) if data else {}
+                        why = {name: page[name] for name in ("status_code", "blocked_by") if page.get(name)}
+                        return unread(HuginnRuntimeError(message), error_code=failure_code(data, status), **why)
                     self._report_proxy_success()
                     if self.proxy_provider is not None and self.proxy_lease is not None:
                         data.metadata = data.metadata or {}
@@ -627,31 +651,11 @@ class Searcher:
                     item = SearchResultItem(
                         markdown=data.markdown,
                         html=data.html,
-                        metadata={
-                            "title": result.get("title", ""),
-                            "url": result.get("link", ""),
-                            "snippet": result.get("snippet", ""),
-                            "fit": result.get("fit"),
-                            "engine": result.get("engine", ""),
-                            "render_mode": result.get("render_mode", "starsearch"),
-                            **(data.metadata or {}),
-                        }
+                        metadata={**listed, **(data.metadata or {})},
                     )
                     return item
                 except Exception as e:
-                    self._report_proxy_failure(e)
-                    logger.warning(f"Failed to scrape {result.get('link', '')}: {text_of(e)}")
-                    # Return just the search snippet
-                    return SearchResultItem(
-                        metadata={
-                            "title": result.get("title", ""),
-                            "url": result.get("link", ""),
-                            "snippet": result.get("snippet", ""),
-                            "fit": result.get("fit"),
-                            "engine": result.get("engine", ""),
-                            "render_mode": result.get("render_mode", "starsearch"),
-                        }
-                    )
+                    return unread(e, error_code=_map_exception_to_error_code(e))
 
         tasks = [scrape_one(r) for r in results]
         items = await asyncio.gather(*tasks, return_exceptions=True)

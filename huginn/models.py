@@ -589,7 +589,11 @@ class SearchResultItem(BaseModel):
     """Single search result with scraped content."""
     markdown: Optional[str] = None
     html: Optional[str] = None
-    metadata: Optional[Dict[str, Any]] = None
+    metadata: Optional[Dict[str, Any]] = Field(
+        None,
+        description="What the engine and the page say. When the page could not be read: error and error_code, "
+        "and status_code and blocked_by when they are known.",
+    )
 
 
 class SearchEngineError(BaseModel):

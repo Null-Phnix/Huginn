@@ -227,3 +227,38 @@ class TestLightMode:
         answer = await service(url=f"{site.url}/", render_mode="light")
         assert answer["error_code"] == "unsupported_option"
         assert site.asked == []
+
+
+class TestSearchResultWhosePageCannotBeRead:
+    @pytest.mark.parametrize(
+        ("page", "code", "more"),
+        [
+            ("<body><p>Please verify you are human</p></body>", "captcha_detected", {"blocked_by", "status_code"}),
+            (starsearch_scrape.StarSearchError("navigate", "NavigationFailed: x"), "navigation_failed", set()),
+        ],
+        ids=["bot check", "failed visit"],
+    )
+    async def test_item_says_why(self, service, monkeypatch, page, code, more):
+        async def one_result(*_, **__):
+            return [{"title": "A page", "link": PAGE, "snippet": "About fish"}]
+
+        monkeypatch.setattr(starsearch_scrape, "search_web", one_result)
+        service.html = page
+        answer = await service("/v1/search", query="page fish", limit=1)
+        [item] = answer["data"]
+        said = item["metadata"]
+        assert (said["title"], said["url"], said["snippet"]) == ("A page", PAGE, "About fish")
+        assert item["markdown"] is None
+        assert said["error_code"] == code
+        assert said["error"]
+        assert more <= said.keys()
+
+    async def test_item_that_was_read_has_no_error(self, service, monkeypatch):
+        async def one_result(*_, **__):
+            return [{"title": "A page", "link": PAGE, "snippet": "About fish"}]
+
+        monkeypatch.setattr(starsearch_scrape, "search_web", one_result)
+        service.html = "<main><h1>Fish</h1><p>Fish swim in the sea.</p></main>"
+        [item] = (await service("/v1/search", query="page fish", limit=1))["data"]
+        assert "Fish swim" in item["markdown"]
+        assert "error" not in item["metadata"]
