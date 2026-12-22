@@ -18,6 +18,11 @@ logger = logging.getLogger(__name__)
 
 # A job in one of these states can still change. In any other state it is over.
 _UNFINISHED = "status IN ('pending', 'running')"
+# Keeps a job that ends at the given moment for as long as it was created to be kept.
+_KEEP_FROM = (
+    "expires_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', "
+    "julianday(?) + julianday(expires_at) - julianday(created_at))"
+)
 _INTERRUPTED = "Interrupted: the service stopped while this job ran. Start it again."
 
 SCHEMA = """
@@ -116,14 +121,14 @@ class JobStore:
         A job that ends is kept from then on for the time it was created with.
         """
         sets = ["updated_at = ?"]
-        now = datetime.now(timezone.utc)
-        params: List[Any] = [now.isoformat()]
+        now = datetime.now(timezone.utc).isoformat()
+        params: List[Any] = [now]
         if status is not None:
             sets.append("status = ?")
             params.append(status)
             if status not in ("pending", "running"):
-                sets.append("expires_at = ?")
-                params.append((now + await self._time_to_keep(job_id)).isoformat())
+                sets.append(_KEEP_FROM)
+                params.append(now)
         if job_result is not None:
             sets.append("result_json = ?")
             params.append(json.dumps(job_result))
@@ -143,12 +148,6 @@ class JobStore:
         await self._db.commit()
         return cursor.rowcount > 0
 
-    async def _time_to_keep(self, job_id: str) -> timedelta:
-        job = await self.get_job(job_id)
-        if job is None:
-            return timedelta(0)
-        return datetime.fromisoformat(job["expires_at"]) - datetime.fromisoformat(job["created_at"])
-
     async def is_unfinished(self, job_id: str) -> bool:
         """Whether this job waits or runs. False for one that does not exist."""
         cursor = await self._db.execute(f"SELECT 1 FROM jobs WHERE id = ? AND {_UNFINISHED}", (job_id,))
@@ -160,12 +159,16 @@ class JobStore:
         Only the service may call this. Another process, such as the command
         line, opens the same database while the jobs of the service run.
         """
+        now = datetime.now(timezone.utc).isoformat()
+        # One statement, so that no caller can still read "running" in between.
         cursor = await self._db.execute(
-            f"SELECT id FROM jobs WHERE created_at < ? AND {_UNFINISHED}", (started_at.isoformat(),)
+            f"UPDATE jobs SET status = 'failed', error = ?, updated_at = ?, {_KEEP_FROM} "
+            f"WHERE created_at < ? AND {_UNFINISHED}",
+            (_INTERRUPTED, now, now, started_at.isoformat()),
         )
-        for row in await cursor.fetchall():
-            logger.warning("Job %s was interrupted when the service stopped", row["id"])
-            await self.update_job(row["id"], status="failed", error=_INTERRUPTED)
+        await self._db.commit()
+        if cursor.rowcount:
+            logger.warning("%s jobs were interrupted when the service stopped", cursor.rowcount)
 
     async def list_jobs(self, status: Optional[str] = None, limit: int = 50) -> List[dict]:
         """List jobs, optionally filtered by status."""

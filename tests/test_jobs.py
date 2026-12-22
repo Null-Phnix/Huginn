@@ -631,8 +631,8 @@ async def test_job_that_a_crash_cut_off_has_failed_after_the_restart(config, sit
         shutil.copy(config.db_path, tmp_path / "at-the-crash.db")
 
     config.db_path = str(tmp_path / "at-the-crash.db")
-    async with running(config) as client:
-        crawl = await ended(client, job)
+    async with served(config) as address, httpx.AsyncClient() as client:
+        crawl = (await client.get(address + job)).json()  # The first answer must be right.
         assert (crawl["status"], crawl["success"]) == ("failed", False)
         assert crawl["error"].startswith("Interrupted")
 
@@ -659,6 +659,9 @@ async def test_finished_job_is_deleted_when_its_time_is_up(client, site, clock):
     await tick()
     assert (await client.get(job)).json()["data"], "the hour starts when the job ends"
 
-    clock.ahead = real_time.timedelta(hours=4)
+    clock.ahead = real_time.timedelta(hours=2, minutes=58)
+    await tick()
+    assert (await client.get(job)).status_code == 200
+    clock.ahead = real_time.timedelta(hours=3, minutes=2)
     await tick()
     assert (await client.get(job)).status_code == 404
