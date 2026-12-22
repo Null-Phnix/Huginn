@@ -12,6 +12,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from croniter import CroniterError, croniter
 
+from .background import Background
 from .errors import HuginnValueError, text_of
 from .web_address import own_words
 
@@ -34,6 +35,14 @@ def _calculate_next_run(cron: Optional[str], interval_seconds: Optional[int]) ->
     raise HuginnValueError("Give a cron expression, or an interval_seconds above 0")
 
 
+def _next_turn(schedule: Dict[str, Any]) -> Optional[datetime]:
+    """When a schedule is due next, or None after its last turn: a cron can name a year."""
+    try:
+        return _calculate_next_run(schedule["cron"], schedule["interval_seconds"])
+    except HuginnValueError:
+        return None
+
+
 class Scheduler:
     """Background scheduler that fires recurring jobs."""
 
@@ -42,6 +51,7 @@ class Scheduler:
         self._running = False
         self._task: Optional[asyncio.Task] = None
         self._last_job: Dict[str, str] = {}  # The job each schedule started last.
+        self._webhooks = Background()
 
     # ─── Schedule CRUD ───────────────────────────────────────────────────────
 
@@ -94,7 +104,10 @@ class Scheduler:
         return await self.get_schedule(schedule_id)
 
     async def resume_schedule(self, schedule_id: str) -> Optional[Dict[str, Any]]:
-        """Resume a paused schedule — recalculates next_run and sets enabled=True."""
+        """Resume a paused schedule — recalculates next_run and sets enabled=True.
+
+        Raises HuginnValueError when it would never run again.
+        """
         schedule = await self.job_store.get_schedule(schedule_id)
         if not schedule:
             return None
@@ -134,11 +147,11 @@ class Scheduler:
         """Start the background scheduler loop."""
         if not self._running:
             self._running = True
-            self._task = asyncio.create_task(self._loop(interval, datetime.now(timezone.utc)))
+            self._task = asyncio.create_task(self._loop(interval))
             logger.info(f"Scheduler started (tick interval={interval}s)")
 
     async def stop(self) -> None:
-        """Stop the background scheduler loop."""
+        """Stop the background scheduler loop, and give the last webhooks time to arrive."""
         self._running = False
         if self._task:
             self._task.cancel()
@@ -146,6 +159,7 @@ class Scheduler:
                 await self._task
             except asyncio.CancelledError:
                 pass
+        await self._webhooks.end()
         logger.info("Scheduler stopped")
 
     async def tick(self) -> List[str]:
@@ -154,33 +168,34 @@ class Scheduler:
         now = datetime.now(timezone.utc)
         fired_ids = []
 
-        schedules = await self.job_store.list_schedules()
-        for row in schedules:
-            schedule = self._row_to_schedule(row)
-            if not schedule["enabled"]:
-                continue
-            if not schedule["next_run"]:
-                continue
-            if schedule["next_run"] <= now:
-                fired = await self._fire_schedule(schedule)
-                if fired:
+        for row in await self.job_store.list_schedules():
+            try:
+                schedule = self._row_to_schedule(row)
+                if not schedule["enabled"] or not schedule["next_run"] or schedule["next_run"] > now:
+                    continue
+                if await self._fire_schedule(schedule):
                     fired_ids.append(schedule["id"])
+            except Exception as e:  # The other schedules still have their turn.
+                logger.error(f"Schedule {row['id']} failed: {text_of(e)}", exc_info=True)
         return fired_ids
 
     async def _fire_schedule(self, schedule: Dict[str, Any]) -> bool:
-        """Start the job of a due schedule. False when it could not start, or its last job still runs."""
+        """Start the job of a due schedule.
+
+        False when it could not start, when its last job still runs, or when it
+        was paused or deleted since the tick began.
+        """
         schedule_id = schedule["id"]
-        next_run = _calculate_next_run(schedule["cron"], schedule["interval_seconds"])
+        # Before the start, so that one that cannot start waits for its next turn too.
+        if not await self.job_store.take_turn(schedule_id, _next_turn(schedule)):
+            return False
         last_job = self._last_job.get(schedule_id)
         if last_job and await self.job_store.is_unfinished(last_job):
             logger.warning(f"Schedule {schedule_id} skips a turn, because its job {last_job} still runs")
-            await self.job_store.update_schedule(schedule_id, next_run=next_run)
             return False
 
         logger.info(f"Firing schedule {schedule_id} ({schedule['name']})")
         fired_at = datetime.now(timezone.utc)
-        # Before the start, so that one that cannot start waits for its next turn too.
-        await self.job_store.update_schedule(schedule_id, last_run=fired_at, next_run=next_run)
         job_id = error = None
         try:
             job_id = await self._start_job(schedule["job_type"], schedule["request"])
@@ -188,8 +203,12 @@ class Scheduler:
         except Exception as e:
             logger.error(f"Error firing schedule {schedule_id}: {text_of(e)}", exc_info=True)
             error = own_words(e)
+        await self.job_store.update_schedule(schedule_id, last_run=fired_at)
         if schedule["webhook_url"]:
-            await self._fire_webhook(schedule["webhook_url"], schedule, fired_at, job_id=job_id, error=error)
+            # Beside the tick, so that a slow receiver does not hold up the other schedules.
+            self._webhooks.start(
+                self._fire_webhook(schedule["webhook_url"], schedule, fired_at, job_id=job_id, error=error)
+            )
         return error is None
 
     @staticmethod
@@ -230,12 +249,8 @@ class Scheduler:
         except Exception as e:
             logger.warning("Schedule webhook failed: %s", type(e).__name__)
 
-    async def _loop(self, interval: int, started_at: datetime) -> None:
+    async def _loop(self, interval: int) -> None:
         """Main scheduler loop."""
-        try:
-            await self.job_store.fail_interrupted_jobs(started_at)
-        except Exception as e:
-            logger.error(f"Interrupted jobs still count as running: {text_of(e)}", exc_info=True)
         while self._running:
             try:
                 fired = await self.tick()

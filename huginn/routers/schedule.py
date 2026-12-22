@@ -78,9 +78,11 @@ def create_schedule_router(config: HuginnConfig, verify_api_key) -> APIRouter:
 
     @router.post("/v1/schedule/{schedule_id}/resume", response_model=SuccessResponse, tags=["Schedule"])
     async def resume_schedule(schedule_id: str, auth=Depends(verify_api_key)):
-        """Resume a schedule."""
-        state = get_state()
-        await state.scheduler.resume_schedule(schedule_id)
+        """Resume a schedule. One that can never run again is a 400."""
+        try:
+            await get_state().scheduler.resume_schedule(schedule_id)
+        except HuginnValueError as e:
+            raise HTTPException(status_code=400, detail=own_words(e)) from e
         return {"success": True}
 
     return router

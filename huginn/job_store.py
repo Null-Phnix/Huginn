@@ -23,7 +23,7 @@ _KEEP_FROM = (
     "expires_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', "
     "julianday(?) + julianday(expires_at) - julianday(created_at))"
 )
-_INTERRUPTED = "Interrupted: the service stopped while this job ran. Start it again."
+INTERRUPTED = "Interrupted: the service stopped while this job ran. Start it again."
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -153,22 +153,23 @@ class JobStore:
         cursor = await self._db.execute(f"SELECT 1 FROM jobs WHERE id = ? AND {_UNFINISHED}", (job_id,))
         return await cursor.fetchone() is not None
 
-    async def fail_interrupted_jobs(self, started_at: datetime) -> None:
-        """End the jobs that ran when the service stopped. *started_at* is when it came back.
+    async def fail_interrupted_jobs(self) -> List[dict]:
+        """End the jobs that ran when the service stopped, and return the `id` and `request_json` of each.
 
-        Only the service may call this. Another process, such as the command
-        line, opens the same database while the jobs of the service run.
+        Only the service may call this, before it starts a job. Another process,
+        such as the command line, opens the same database while those jobs run.
         """
         now = datetime.now(timezone.utc).isoformat()
-        # One statement, so that no caller can still read "running" in between.
         cursor = await self._db.execute(
             f"UPDATE jobs SET status = 'failed', error = ?, updated_at = ?, {_KEEP_FROM} "
-            f"WHERE created_at < ? AND {_UNFINISHED}",
-            (_INTERRUPTED, now, now, started_at.isoformat()),
+            f"WHERE {_UNFINISHED} RETURNING id, request_json",
+            (INTERRUPTED, now, now),
         )
+        interrupted = [dict(row) for row in await cursor.fetchall()]
         await self._db.commit()
-        if cursor.rowcount:
-            logger.warning("%s jobs were interrupted when the service stopped", cursor.rowcount)
+        if interrupted:
+            logger.warning("%s jobs were interrupted when the service stopped", len(interrupted))
+        return interrupted
 
     async def list_jobs(self, status: Optional[str] = None, limit: int = 50) -> List[dict]:
         """List jobs, optionally filtered by status."""
@@ -247,6 +248,15 @@ class JobStore:
             f"UPDATE schedules SET {', '.join(sets)} WHERE id = ?", params
         )
         await self._db.commit()
+
+    async def take_turn(self, schedule_id: str, next_run: Optional[datetime]) -> bool:
+        """Move a due schedule on to its next turn. False when it is paused or deleted by now."""
+        cursor = await self._db.execute(
+            "UPDATE schedules SET next_run = ? WHERE id = ? AND enabled = 1",
+            (next_run.isoformat() if next_run else None, schedule_id),
+        )
+        await self._db.commit()
+        return cursor.rowcount > 0
 
     async def delete_schedule(self, schedule_id: str) -> bool:
         """Delete a schedule."""

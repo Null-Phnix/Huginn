@@ -42,7 +42,7 @@ from .replay_log import ReplayLog
 from .scheduler import Scheduler
 from .searcher import configure_search
 from .state import get_state, limiter, reset_state
-from .tasks import register_scheduler_handlers
+from .tasks import end_interrupted_jobs, register_scheduler_handlers, stop_jobs
 from .utils import make_verify_api_key
 
 logger = logging.getLogger(__name__)
@@ -65,6 +65,7 @@ async def lifespan(app: FastAPI):
     # Initialize job store
     state.job_store = JobStore(config.db_path)
     await state.job_store.init()
+    await end_interrupted_jobs()
 
     # Initialize replay log (shares the same data directory)
     state.replay_log = ReplayLog(config.db_path)
@@ -96,8 +97,8 @@ async def lifespan(app: FastAPI):
 
     # Cleanup
     logger.info("Shutting down Huginn...")
-    for task in state.crawl_tasks.values():
-        task.cancel()
+    await state.scheduler.stop()  # First, because it starts jobs.
+    await stop_jobs()
     # Stop all watch monitoring tasks
     if state.watcher:
         for url, task in list(state.watcher._monitor_tasks.items()):
@@ -113,8 +114,6 @@ async def lifespan(app: FastAPI):
     elif browser_session_drain["closed"]:
         logger.info("Closed tracked StarSearch browser sessions: %s", browser_session_drain)
     await state.browser.stop()
-    if state.scheduler:
-        await state.scheduler.stop()
     await state.job_store.close()
     if state.replay_log:
         await state.replay_log.close()
