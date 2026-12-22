@@ -354,8 +354,8 @@ class CrawlRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     url: str
-    max_depth: Optional[int] = Field(None)
-    limit: Optional[int] = None  # max pages
+    max_depth: Optional[int] = Field(None, ge=0, description="How many links away from the start page. 0 is the start page alone.")
+    limit: Optional[int] = Field(None, ge=1, description="The most pages to return.")
     allow_backward_crawling: bool = Field(False)
     allow_external_links: bool = Field(False)
     include_paths: Optional[List[str]] = Field(None)

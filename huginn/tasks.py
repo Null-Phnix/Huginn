@@ -199,7 +199,7 @@ async def _crawl(req: CrawlRequest) -> dict:
 
     crawler = Crawler(
         browser=_browser,
-        max_depth=req.max_depth or _config.crawl.max_depth,
+        max_depth=_config.crawl.max_depth if req.max_depth is None else req.max_depth,
         max_pages=req.limit or _config.crawl.max_pages,
         concurrency=req.max_concurrency or _config.crawl.concurrency,
         delay=_config.crawl.delay_between_requests,
@@ -428,7 +428,7 @@ async def stream_crawl(req: CrawlRequest):
 
     crawler = Crawler(
         browser=_browser,
-        max_depth=req.max_depth or _config.crawl.max_depth,
+        max_depth=_config.crawl.max_depth if req.max_depth is None else req.max_depth,
         max_pages=req.limit or _config.crawl.max_pages,
         concurrency=req.max_concurrency or _config.crawl.concurrency,
         delay=_config.crawl.delay_between_requests,
@@ -531,7 +531,7 @@ async def jsonl_stream_crawl(req: CrawlRequest):
 
     crawler = Crawler(
         browser=_browser,
-        max_depth=req.max_depth or _config.crawl.max_depth,
+        max_depth=_config.crawl.max_depth if req.max_depth is None else req.max_depth,
         max_pages=req.limit or _config.crawl.max_pages,
         concurrency=req.max_concurrency or _config.crawl.concurrency,
         delay=_config.crawl.delay_between_requests,

@@ -200,6 +200,20 @@ async def test_crawl_opens_no_more_pages_than_its_limit(client, site):
     assert (crawl["completed"], len(crawl["data"]), len(site.read)) == (3, 3, 3)
 
 
+async def test_depth_zero_is_the_start_page_alone(client, site):
+    site.link_home_to(3)
+    crawl = await ended(client, await start(client, "/v1/crawl", url=HOME, max_depth=0))
+    assert (crawl["status"], crawl["completed"], site.read) == ("completed", 1, [HOME])
+
+
+@pytest.mark.parametrize("wrong", [{"limit": 0}, {"limit": -1}, {"max_depth": -1}])
+async def test_crawl_that_could_read_nothing_is_refused(client, wrong):
+    """A limit of 0 used to mean the default of 100."""
+    answer = await client.post("/v1/crawl", json={"url": HOME, **wrong})
+    assert answer.status_code == 422
+    assert answer.json()["detail"][0]["loc"] == ["body", *wrong]
+
+
 async def test_failed_page_leaves_its_place_to_another_and_is_named(client, site):
     site.link_home_to(3)
     site.answers[f"{HOME}0"] = {"status_code": 404, "error": "HTTP 404"}
