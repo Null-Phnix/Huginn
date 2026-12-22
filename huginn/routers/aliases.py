@@ -44,7 +44,7 @@ def create_aliases_router(config: HuginnConfig, verify_api_key) -> APIRouter:
     async def scrape_alias(request: Request, req: ScrapeRequest, auth=Depends(verify_api_key)):
         """Firecrawl-compatible alias for /v1/probe."""
         from .scrape import _do_scrape
-        return await _do_scrape(request, req, config)
+        return await while_caller_waits(request, _do_scrape(req, config))
 
     # ─── Crawl aliases ─────────────────────────────────────────────────────
 

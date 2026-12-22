@@ -3,20 +3,22 @@
 import asyncio
 import json
 import time
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from huginn import browser_places, scraper, starsearch_scrape
+from huginn import browser_places, cache, evidence, scraper, starsearch_scrape
 from huginn.api import create_app
 from huginn.browser_places import BrowserBusyError, PagePlaces, shared_places
 from huginn.circuit_breaker import CircuitBreaker
 from huginn.config import SearchConfig
 from huginn.domain_rate_limiter import DomainLimitConfig, DomainRateLimiter
 from huginn.errors import StarSearchError
+from huginn.evidence import Candidate
 from huginn.models import ErrorCode, SearchRequest
 from huginn.routers import search as search_router
+from huginn.routers.evidence import _Pages
 from huginn.search_queue import SearchQueue
 from huginn.searcher import SearchEngineHealthRegistry, Searcher
 from huginn.state import get_state, reset_state
@@ -25,6 +27,7 @@ from tests.real_server import real_server
 from tests.test_starsearch_scrape import egress
 
 PAGE = "https://cats.example/purr"
+_REAL_CACHE = cache.get_cached_scrape_result
 FULL = StarSearchError("new_session", "CapacityExceeded")
 RESULT = [{"title": "Cats purr", "link": PAGE, "snippet": "Why cats purr."}]
 
@@ -40,6 +43,8 @@ class Daemon:
         self.asked_for = []  # What came with each new_session.
         self.stuck = None  # An event: a visit that began has no answer before it.
         self.began = asyncio.Event()
+        self.waits_for = {}  # An event for an address: it loads after that.
+        self.urls = []
 
     async def _stand_in_line(self, message):
         until = time.monotonic() + message.get("wait_s", 0)
@@ -50,6 +55,13 @@ class Daemon:
         self.began.set()
         if self.stuck:
             await self.stuck.wait()
+            return
+        self.urls.append(message["url"])
+        if message["url"] in self.waits_for:
+            try:
+                await asyncio.wait_for(self.waits_for[message["url"]].wait(), message["timeout_s"])
+            except asyncio.TimeoutError:
+                message["too_late"] = True
             return
         await asyncio.sleep(message["timeout_s"] if self.never_loads else self.visit_takes)
 
@@ -70,7 +82,7 @@ class Daemon:
             self.open -= 1
         if command == "navigate":
             self.visited += 1
-            if self.never_loads:
+            if self.never_loads or message.get("too_late"):
                 return {"ok": False, "error": "NavigationTimeout"}
             return {"ok": True, "result": {"url": message["url"], "status": 200}}
         if command == "get_content":
@@ -186,8 +198,8 @@ def taken_turns():
     return limiter
 
 
-async def until(happened):
-    async with asyncio.timeout(5):
+async def until(happened, seconds=5):
+    async with asyncio.timeout(seconds):
         while not happened():
             await asyncio.sleep(0.01)
 
@@ -205,17 +217,48 @@ async def service(daemon, monkeypatch):
 
 
 class TestCaller:
-    async def test_nothing_is_asked_for_a_caller_who_left(self, service, daemon):
+    @pytest.mark.parametrize(
+        ("path", "body"),
+        [
+            ("/v1/scrape", {"url": "https://left.example/", "timeout": 60000}),
+            ("/v1/probe", {"url": "https://left.example/", "timeout": 60000}),
+            ("/v1/evidence", {"query": "do cats purr", "urls": [f"https://left.example/{n}" for n in range(8)]}),
+        ],
+    )
+    async def test_nothing_is_asked_for_a_caller_who_left(self, service, daemon, path, body):
+        log = get_state().replay_log = AsyncMock()
         daemon.stuck = asyncio.Event()
-        asking = asyncio.create_task(service.post("/v1/scrape", json={"url": "https://left.example/", "timeout": 60000}))
+        asking = asyncio.create_task(service.post(path, json=body))
         await daemon.began.wait()
         asking.cancel()
         await asyncio.sleep(1)  # Longer than it takes to notice.
+        asked = len(daemon.asked_for)
+        assert {call.kwargs["status"] for call in log.log_scrape.call_args_list} == {"cancelled"}
         daemon.never_loads = True
         daemon.stuck.set()
         await asyncio.sleep(1)  # Longer than the pause before another try.
         assert daemon.open == 0
-        assert len(daemon.asked_for) == 1
+        assert len(daemon.asked_for) == asked
+
+    async def test_slow_page_of_an_evidence_answer_is_kept_for_the_next_caller(self, service, daemon, monkeypatch):
+        """And one that never comes ends with its own time."""
+        monkeypatch.setattr("huginn.cache.get_cached_scrape_result", _REAL_CACHE)
+        monkeypatch.setattr("huginn.evidence.SLOW_AFTER", 0.1)
+        await cache.invalidate_cache()
+        daemon.waits_for["https://slow.example/"] = asyncio.Event()
+        daemon.waits_for["https://never.example/"] = asyncio.Event()
+        pages = [Candidate(f"https://{name}.example/", "Cats purr") for name in ("slow", "never", "one", "two")]
+        monkeypatch.setattr("huginn.routers.evidence._find_pages", AsyncMock(return_value=_Pages(pages, searched="web")))
+        body = {"query": "do cats purr", "max_sources": 2, "timeout_per_page": 5000}
+        answer = (await service.post("/v1/evidence", json=body)).json()
+        assert [source["url"] for source in answer["sources"]] == ["https://one.example/", "https://two.example/"]
+        await asyncio.sleep(1)  # Longer than it takes to notice that the caller has its answer.
+        daemon.waits_for["https://slow.example/"].set()
+        await until(lambda: len(evidence._left_running) == 1)
+        [source] = (await service.post("/v1/evidence", json={**body, "urls": ["https://slow.example/"]})).json()["sources"]
+        assert source["cached"] is True
+        assert daemon.urls.count("https://slow.example/") == 1
+        await until(lambda: daemon.open == 0, 8)
 
     @pytest.mark.parametrize("path", ["/v1/search", "/v1/seek", "/v1/evidence"])
     async def test_search_ends_with_its_caller(self, service, daemon, monkeypatch, path):

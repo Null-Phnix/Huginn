@@ -196,10 +196,14 @@ def create_evidence_router(config: HuginnConfig, verify_api_key) -> APIRouter:
                 timeout=req.timeout_per_page,
                 max_retries=0,
             )
-            return await _do_scrape(request, page, config)
+            return await _do_scrape(page, config)
 
+        per_site = pages.per_site if req.urls is None else None
         with shared_places() as reader:
-            sources, skipped = await gather(pages.candidates, fetch, wanted, per_site=pages.per_site if req.urls is None else None)
+            # The check is not in fetch(): a slow page that gather() leaves running is for the next caller.
+            sources, skipped = await while_caller_waits(
+                request, gather(pages.candidates, fetch, wanted, per_site=per_site)
+            )
         skipped = pages.not_read + skipped
         if not sources:
             return _no_evidence(req, pages, skipped, reader.refused)

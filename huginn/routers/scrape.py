@@ -118,7 +118,7 @@ def _is_cacheable(req: ScrapeRequest) -> bool:
     ))
 
 
-async def _do_scrape(request: Request, req: ScrapeRequest, config: HuginnConfig) -> ScrapeResponse:
+async def _do_scrape(req: ScrapeRequest, config: HuginnConfig) -> ScrapeResponse:
     """Core scrape logic — shared by /v1/probe and /v1/scrape alias."""
     state = get_state()
     if not state.browser:
@@ -175,7 +175,7 @@ async def _do_scrape(request: Request, req: ScrapeRequest, config: HuginnConfig)
     try:
         proxy_lease = proxy_provider.acquire(session_key=domain)
         proxy_dict = proxy_lease.as_browser_proxy()
-        data = await while_caller_waits(request, scraper.scrape(
+        data = await scraper.scrape(
             url=req.url,
             formats=formats,
             headers=req.headers,
@@ -197,7 +197,7 @@ async def _do_scrape(request: Request, req: ScrapeRequest, config: HuginnConfig)
             cookies=req.cookies,
             location=req.location.model_dump(exclude_none=True) if req.location else None,
             timeout_covers_turn=True,
-        ))
+        )
         failure = scrape_failure(data)
         if failure:
             status, message = failure
@@ -243,6 +243,9 @@ async def _do_scrape(request: Request, req: ScrapeRequest, config: HuginnConfig)
         if not response.success:
             _replay_status, _replay_error = "error", response.error
         return response
+    except asyncio.CancelledError:
+        _replay_status, _replay_error = "cancelled", "The caller left before the answer was there"
+        raise
     except CBCircuitOpen:
         _replay_status = "blocked"
         _replay_error = "circuit_open"
@@ -304,6 +307,6 @@ def create_scrape_router(config: HuginnConfig, verify_api_key) -> APIRouter:
     @limiter.limit("100/minute")
     async def scrape(request: Request, req: ScrapeRequest, auth=Depends(verify_api_key)):
         """Scrape a single URL and return content in requested formats."""
-        return await _do_scrape(request, req, config)
+        return await while_caller_waits(request, _do_scrape(req, config))
 
     return router
