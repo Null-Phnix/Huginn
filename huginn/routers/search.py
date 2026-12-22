@@ -20,6 +20,7 @@ from ..searcher import SEARCH_ENGINE_HEALTH, Searcher
 from ..state import get_state, limiter
 from ..utils import get_proxy_provider, scrape_options_kwargs
 from ..web_address import own_words, own_words_and_place
+from .caller import while_caller_waits
 
 logger = logging.getLogger(__name__)
 
@@ -112,7 +113,7 @@ def create_search_router(config: HuginnConfig, verify_api_key) -> APIRouter:
     @limiter.limit("30/minute")
     async def search(request: Request, req: SearchRequest, auth=Depends(verify_api_key)):
         """Search the web and scrape results."""
-        return await _do_search(req)
+        return await while_caller_waits(request, _do_search(req))
 
     @router.get(
         "/v1/search/engines",

@@ -30,6 +30,7 @@ from ..models import (
 from ..state import limiter
 from ..utils import get_proxy_provider
 from ..web_address import own_words, web_parts, without_credentials
+from .caller import while_caller_waits
 from .scrape import _do_scrape
 from .search import _do_search
 
@@ -184,7 +185,7 @@ def create_evidence_router(config: HuginnConfig, verify_api_key) -> APIRouter:
         if req.urls is not None:
             wanted, pages = len(req.urls), _Pages([Candidate(url) for url in dict.fromkeys(req.urls)])
         else:
-            wanted, pages = req.max_sources, await _find_pages(req, config)
+            wanted, pages = req.max_sources, await while_caller_waits(request, _find_pages(req, config))
             if not pages.candidates:
                 return _answer(
                     req,
@@ -207,13 +208,17 @@ def create_evidence_router(config: HuginnConfig, verify_api_key) -> APIRouter:
                 timeout=req.timeout_per_page,
                 max_retries=0,
             )
-            answer = await _do_scrape(request, page, config)
+            answer = await _do_scrape(page, config)
             if answer.error_code == ErrorCode.TIMEOUT and answer._site_was_asked:
                 note_timeout(url, req.timeout_per_page)
             return answer
 
+        per_site = pages.per_site if req.urls is None else None
         with shared_places() as reader:
-            sources, skipped = await gather(pages.candidates, fetch, wanted, per_site=pages.per_site if req.urls is None else None)
+            # The check is not in fetch(): a slow page that gather() leaves running is for the next caller.
+            sources, skipped = await while_caller_waits(
+                request, gather(pages.candidates, fetch, wanted, per_site=per_site)
+            )
         skipped = pages.not_read + skipped
         if not sources:
             return _no_evidence(req, pages, skipped, reader.refused)

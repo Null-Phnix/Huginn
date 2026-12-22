@@ -1,6 +1,7 @@
 """/v1/research and /v1/memory, with a stand-in for the web, the search engines and the model."""
 
 import asyncio
+import json
 import re
 
 import pytest
@@ -13,6 +14,7 @@ from huginn.config import HuginnConfig, SearchConfig
 from huginn.researcher import ResearchReport
 from huginn.search_queue import SearchQueue
 from huginn.state import get_state, reset_state
+from tests.real_server import real_server
 from tests.stand_in_model import model  # noqa: F401 - a fixture
 from tests.stand_in_site import (  # noqa: F401 - site is a fixture
     BOT_CHECK,
@@ -89,6 +91,33 @@ async def client(web, tmp_path, monkeypatch):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1") as client:
         yield client
     reset_state()
+
+
+async def test_research_ends_with_its_caller(client, site, model, monkeypatch):  # noqa: F811
+    began, go_on = asyncio.Event(), asyncio.Event()
+
+    async def slow_search():
+        began.set()
+        await go_on.wait()
+        return [{"title": "Cats purr", "link": PURR, "snippet": "Why cats purr"}]
+
+    monkeypatch.setattr(starsearch_scrape, "search_web", like(starsearch_scrape.search_web, slow_search))
+    async with real_server(client._transport.app) as caller:
+        # Not with httpx, whose requests all go to the stand-in for the model.
+        _, writer = await asyncio.open_connection("127.0.0.1", caller.base_url.port)
+        body = json.dumps({"query": QUESTION})
+        writer.write(
+            "POST /v1/research HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n"
+            f"Content-Length: {len(body)}\r\n\r\n{body}".encode()
+        )
+        await began.wait()
+        asked = len(model.asked)
+        writer.close()
+        await asyncio.sleep(1)  # Longer than it takes to notice.
+        go_on.set()
+        await asyncio.sleep(0.5)
+    assert site.visits == []
+    assert len(model.asked) == asked
 
 
 async def _research(client, **more):

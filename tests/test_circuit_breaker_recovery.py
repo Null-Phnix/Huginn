@@ -123,6 +123,25 @@ class TestIsOpenRecovers:
         await asyncio.sleep(0.08)
         assert not cb.is_open(D)
 
+    async def test_caller_who_leaves_gives_the_probe_back_at_once(self):
+        cb = CircuitBreaker(failure_threshold=2, recovery_timeout=0.05)
+        await _open(cb)
+        await asyncio.sleep(0.08)
+        began = asyncio.Event()
+
+        async def hang():
+            began.set()
+            await asyncio.Event().wait()
+
+        probe = asyncio.create_task(cb.call(D, hang))
+        await began.wait()
+        cb.recovery_timeout = 60  # So no time that runs out can free it.
+        assert cb.is_open(D)
+        probe.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await probe
+        assert not cb.is_open(D)
+
     async def test_late_failure_does_not_extend_open_window(self):
         """Failures from calls that started before the circuit opened must not push recovery out."""
         cb = CircuitBreaker(failure_threshold=2, recovery_timeout=0.1)

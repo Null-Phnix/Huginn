@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [1.4.0] - 2026-12-22
 
 ### Added
 - Browser sessions have the command `press`, with `key` and an optional `selector`. It presses a real key, so Enter sends a form. An older StarSearch cannot, and the error `starsearch_press_unsupported` says so.
@@ -82,7 +82,8 @@
 - `/v1/research` with `urls` reads those pages and searches nothing. `warnings` says how many were not read because of `max_sources`.
 - Ollama's cloud is not asked for JSON mode, which it does not support. A local Ollama is.
 - The cache holds at most 100 MB and 10,000 pages. The oldest leave first, and an expired page leaves without anybody asking for it.
-- **Bing gets the words that carry the question.** It could answer a whole question with pages about one word of it: "How many bones does an adult human have?" gave dictionary pages for "many". Names, numbers, quoted words and operators stay as they are. A short query, and one that is not clearly English, goes unchanged.
+- **Bing gets the words that carry the question.** It could answer a whole question with pages about one word of it: "How many bones does an adult human have?" gave dictionary pages for "many". Names, numbers, quoted words and operators stay as they are. A short query, one that would lose most of its words ("What is it like to be a bat?"), and one that is not clearly English, goes unchanged.
+- **One rule for the forms of a word.** Passages now know "depth", "deepest" and "sank" as search already did. The answer is found on more of the saved pages, and on a few short answers (2,500 characters) it is not found any more.
 
 ### Fixed
 - **A second server on the same data folder does not start.** It ended every running job of the first one, even when it could not start itself because the port was taken. It now ends with code 3 and says why. This also holds between a container and the host, and for `uvicorn --workers`, which never worked with Huginn. Commands such as `huginn jobs` still work beside a server.
@@ -109,7 +110,7 @@
 - **Bundled MCP server**: `sweep` and `distill` failed as soon as they looked at their job. `jobs` can read one job. The installed `huginn-mcp` command starts.
 - The OpenAPI files describe the answer of every route.
 - A very long introduction without a full stop no longer runs into the info table below it, and Chinese and Japanese sentences count as sentences when a text is cut.
-- **One slow page held up an answer**: `/v1/evidence` read its pages in groups, so a page that failed was replaced only when the whole group was done. It is now replaced at once. When a page has not loaded after 8 seconds, one more is opened beside it, and the first to give evidence are taken. A page that was left is named in `skipped`, and loads on into the cache.
+- **One slow page held up an answer**: `/v1/evidence` read its pages in groups, so a page that failed was replaced only when the whole group was done. It is now replaced at once. When a page has not loaded after 8 seconds, one more is opened beside it, and the first to give evidence are taken. A page that was left is named in `skipped`, and loads on into the cache until its own `timeout_per_page` is over.
 - The status of a page is the one the site sent. A missing page or a bot check no longer counts as a success.
 - Links and images in the Markdown have full addresses. Tables used only for layout become text.
 - Two pages whose addresses differ only in upper and lower case no longer share a cache entry.
@@ -134,18 +135,22 @@
 - The demo page sends what the API takes and reads its schedule list.
 - A PDF that the browser was sent to is read like every other PDF. For a scan, the words "no extractable text" are no longer given as its text.
 - **Questions in Chinese, Japanese and Thai find their passages.** A sentence without spaces counted as one word, so `/v1/evidence` and `query` found nothing on such pages.
-- **Warnings, titles and author lines inside the text stay.** Every `<aside>` and `<header>` was removed. In the main part of a page only menus go now, and with `only_main_content: false` or `include_tags` none is removed.
+- **Warnings, titles and author lines inside the text stay.** Every `<aside>` and `<header>` was removed. In the main part of a page only menus go now, and boxes with a form or a button and no paragraph, such as a cart. With `only_main_content: false` or `include_tags` none is removed.
 - **`render_mode: light` does what it is asked.** It goes through the proxy that is set, keeps to `include_tags` and `exclude_tags`, gives full addresses, and reads short pages. It never opens a browser: a page with no text is `empty_content`, an HTTP error keeps its status, and actions, cookies, `wait_for`, `scroll`, `mobile`, `block_ads` and screenshots are refused with `unsupported_option`.
-- **A search without results pauses no engine.** Two such searches by anyone paused both engines for 30 seconds. Now only an engine that refuses, fails or shows a page that cannot be read is paused. When Bing says it has nothing and DuckDuckGo then finds results that fit, that still counts against Bing, because it can answer a visitor it distrusts that way.
+- **A search without results pauses no engine.** Two such searches by anyone paused both engines for 30 seconds. Now only an engine that refuses, fails or shows a page that cannot be read is paused. When one engine has nothing, or nothing that fits, and another then finds results that fit, that counts once against the first one, however many callers shared its answer.
 - **A search result says why its page is missing.** The item of a page that was blocked or could not be read looked like one that nobody had tried. Its `metadata` now has `error` and `error_code`, and `status_code` and `blocked_by` when they are known.
 - **The row with the year of your question comes back whole.** With `query` and in `/v1/evidence`, a table row or list item that begins with a number of the question, such as `2026` in a list of winners, was often pushed out by text that repeats the other words. "Score" now finds "scored" too.
-- **The `press` action sends a form with Enter.** It reported success and nothing happened. Enter in a field now sends its form as a browser does, and the answer holds the page that follows. When StarSearch can press a real key, Huginn uses that. A key that did nothing, and a form that could not be sent, is named in `warnings`.
+- **The `press` action sends a form with Enter.** It reported success and nothing happened. Enter in a field now sends its form as a browser does, and the answer holds the page that follows, also when a script on the page sends the form or opens the next page. With a StarSearch that can press real keys, Tab, Escape, Backspace and the arrows work too. A key that did nothing, and a form that could not be sent, is named in `warnings`.
 - **A CSS selector that is not valid is refused as `bad_request`.** It visited the site three times and could make Huginn leave the whole host alone. Now `include_tags` and `exclude_tags` are checked before the visit, and `wait_for` and actions cost one visit. An element that does not appear no longer counts against the host either.
 - **A timeout of the browser is a `timeout`.** It was reported as `navigation_failed`.
 - **`wait_for: "load"` works.** It waited for an element with the name `load` and failed.
 - **A command comes with the text that introduces it.** With `query` and in `/v1/evidence`, a code block right after a chosen passage was often left out, because it holds hardly a word of the question.
 - `timeout` is for the whole scrape: every try, the waits between them and the wait for a free browser. It counted for each try, so 4 seconds could become 13. `/v1/scrape` and `/v1/evidence` also count the polite wait for the site, and stop when the caller hangs up.
 - A Huginn that stops in the middle of a page no longer holds a browser session for an hour. While every session is taken, a scrape or a search now waits in StarSearch's own line.
+- `wait_for: "load"` waits for the page to load in the Playwright browser. It was taken for a CSS selector there.
+- A search or a research run stops when its caller hangs up. It used to go on and visit pages for nobody. Callers that share the same search still get their answer.
+- **A scrape clicks, types, presses and selects at most once.** When something failed after such an action, the page was opened again, or in a second browser, and the action was repeated. One request could order three times. Now there is no other try from then on. The error says that the actions may have been done, and `retryable` is `false`, in `/v1/scrape` and in the `metadata` of a search result. A failure before the first such action is tried again as before.
+- A page that the Playwright browser lost while reading is an error. It was a success with no text when the site had answered 200.
 
 ### Removed
 - **`failure_rate_5m` in the circuit breaker's numbers.** It was always 0, because nothing was ever counted for it.
@@ -164,8 +169,9 @@
   This now also holds for streams, schedules, Playwright and its actions. A failed job is logged with the lines of code it passed through, and without the text of the error.
 - A PDF is fetched only from public addresses, checked again at each redirect, and read in a separate process with a time limit.
 - On Python older than 3.11.5, pip installs a `soupsieve` with known faults, because no fixed version runs there.
-- A public page can no longer lead Huginn to a private address. Each redirect is checked in light mode and for a PDF. Without StarSearch, every connection of the browser is checked too: redirects, frames, scripts, workers, WebSockets and WebRTC. `browser.allow_private_network` still turns this off.
+- A public page can no longer lead Huginn to a private address. Each redirect is checked in light mode and for a PDF. Without StarSearch, every connection of the browser is checked too: redirects, frames, scripts, workers, WebSockets and WebRTC. A site with one dead address still opens at once through the next one. `browser.allow_private_network` still turns this off.
 - In light mode, the headers of a request go only to the site it names. A redirect to another site no longer gets them, whatever they are called.
+- In the Playwright browser too, the headers of a request go only to the site it names. Pictures, scripts and frames of other sites, and a redirect to one, used to get them.
 
 ## [1.2.0] - 2026-05-06
 

@@ -43,6 +43,7 @@ from .llm import (  # noqa: E402, F401
 from .metrics import MetricsMiddleware
 from .proxy import build_proxy_provider
 from .replay_log import ReplayLog
+from .routers.caller import CallerLeftError, answer_nobody
 from .scheduler import Scheduler
 from .searcher import configure_search
 from .state import AppState, get_state, limiter, reset_state
@@ -207,6 +208,7 @@ def create_app(config: Optional[HuginnConfig] = None) -> FastAPI:
     # Rate limiting
     app.state.limiter = limiter
     app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+    app.add_exception_handler(CallerLeftError, answer_nobody)
 
     # Create verify_api_key dependency bound to this app's config
     verify_api_key = make_verify_api_key(config)

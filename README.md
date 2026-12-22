@@ -1,6 +1,6 @@
 # Huginn
 
-[![Version](https://img.shields.io/badge/version-1.3.0-7c3aed?style=flat-square&labelColor=07061a)](https://github.com/Null-Phnix/Huginn)
+[![Version](https://img.shields.io/badge/version-1.4.0-7c3aed?style=flat-square&labelColor=07061a)](https://github.com/Null-Phnix/Huginn)
 [![Python](https://img.shields.io/badge/python-3.10%2B-4ade80?style=flat-square&labelColor=07061a)](https://www.python.org/)
 [![Tests](https://github.com/Null-Phnix/Huginn/actions/workflows/tests.yml/badge.svg)](https://github.com/Null-Phnix/Huginn/actions/workflows/tests.yml)
 [![License](https://img.shields.io/badge/license-MIT-facc15?style=flat-square&labelColor=07061a)](LICENSE)

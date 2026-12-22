@@ -2,7 +2,7 @@
 
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 
 from ..config import HuginnConfig
 from ..models import (
@@ -14,6 +14,7 @@ from ..models import (
 from ..state import get_state
 from ..utils import _map_exception_to_error_code
 from ..web_address import own_words
+from .caller import CallerLeftError, while_caller_waits
 
 logger = logging.getLogger(__name__)
 
@@ -22,7 +23,7 @@ def create_research_router(config: HuginnConfig, verify_api_key) -> APIRouter:
     router = APIRouter()
 
     @router.post("/v1/research", response_model=ResearchResponse, tags=["Research"])
-    async def deep_research(req: ResearchRequest, auth=Depends(verify_api_key)):
+    async def deep_research(request: Request, req: ResearchRequest, auth=Depends(verify_api_key)):
         """
         Search, read and report on a question, over several rounds.
 
@@ -47,7 +48,7 @@ def create_research_router(config: HuginnConfig, verify_api_key) -> APIRouter:
                 memory=memory,
             )
 
-            result = await researcher.research(
+            research = researcher.research(
                 query=req.query,
                 depth=req.depth,
                 max_sources=req.max_sources,
@@ -55,6 +56,7 @@ def create_research_router(config: HuginnConfig, verify_api_key) -> APIRouter:
                 background_questions=req.background_questions,
                 urls=req.urls,
             )
+            result = await while_caller_waits(request, research)
 
             return ResearchResponse(
                 success=True,
@@ -83,6 +85,8 @@ def create_research_router(config: HuginnConfig, verify_api_key) -> APIRouter:
                 warnings=result.warnings,
             )
 
+        except CallerLeftError:
+            raise
         except Exception as e:
             logger.error(f"Deep research failed: {own_words(e)}")
             return ResearchResponse(

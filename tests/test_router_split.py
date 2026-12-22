@@ -281,7 +281,8 @@ class TestRouterFactories:
             endpoint = next(
                 route.endpoint for route in router.routes if route.path == "/v1/research"
             )
-            response = await endpoint(ResearchRequest(query="test"), auth=True)
+            waiting = SimpleNamespace(is_disconnected=AsyncMock(return_value=False))
+            response = await endpoint(waiting, ResearchRequest(query="test"), auth=True)
         finally:
             reset_state()
 

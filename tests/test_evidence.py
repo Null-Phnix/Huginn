@@ -229,7 +229,7 @@ async def ask(monkeypatch):
             data=[SearchResultItem(metadata={"url": f"https://{n}.example/{n}", "title": n}) for n in "abc"],
         )
 
-    async def scrape(request, req, config):
+    async def scrape(req, config):
         asked["pages"].append(req)
         if req.url == asked.get("broken"):
             return ScrapeResponse(success=False, error="Invalid URL")
@@ -297,8 +297,8 @@ class TestRoute:
         monkeypatch.setattr(evidence_module, "_too_slow", {})
         read_page, slow = evidence_router._do_scrape, "https://a.example/a"
 
-        async def scrape(request, req, config):
-            answer = await read_page(request, req, config)
+        async def scrape(req, config):
+            answer = await read_page(req, config)
             code = UnreadablePageError.because(StarSearchTimeoutError("navigate", "NavigationTimeout"), slow).code
             return ScrapeResponse(success=False, error="Timed out", error_code=code) if req.url == slow else answer
 
@@ -467,7 +467,7 @@ class TestWithoutWebSearch:
     def paused(self, ask, monkeypatch):
         ask.asked["found"] = PAUSED
 
-        async def scrape(request, req, config):
+        async def scrape(req, config):
             name = unquote(req.url.rsplit("/", 1)[-1]).replace("_", " ")
             answer = page(req.url, f"All about {name}.")
             answer.data.metadata["title"] = name
@@ -539,7 +539,7 @@ async def test_a_long_answer_page_gives_its_answer_at_the_default_size(ask, monk
     """At 2,500 characters this page came back without the command."""
     markdown = (Path(__file__).parent / "fixtures/passages/so_delete_remote_branch.md").read_text(encoding="utf-8")
 
-    async def scrape(request, req, config):
+    async def scrape(req, config):
         found = page(req.url, markdown)
         found.data.metadata = {"url": req.url, "title": "How do I delete a Git branch locally and remotely?"}
         return await _page_response(req, found.data)

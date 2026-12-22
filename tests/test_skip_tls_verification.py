@@ -101,8 +101,7 @@ def browser(chromium, monkeypatch):
 
 
 async def _ask(url, **options):
-    caller = MagicMock(is_disconnected=AsyncMock(return_value=False))
-    return await scrape_router._do_scrape(caller, ScrapeRequest(url=url, **options), HuginnConfig())
+    return await scrape_router._do_scrape(ScrapeRequest(url=url, **options), HuginnConfig())
 
 
 def test_the_check_is_on_unless_the_caller_turns_it_off():

@@ -119,6 +119,28 @@ class TestHeadersAndSideBoxes:
         service.html = "<article><header><a href=/a>Ann</a><a href=/b>Bob</a></header><p>Body.</p></article>"
         assert "Bob" in (await service(url=PAGE))["data"]["markdown"]
 
+    async def test_title_stays_beside_links_and_buttons(self, service):
+        service.html = "<main><header><h1>The title</h1><a href=/a>Ann</a><a href=/b>Bob</a><button>Share</button></header><p>Body.</p></main>"
+        text = (await service(url=PAGE))["data"]["markdown"]
+        assert "The title" in text and "Bob" in text
+
+    @pytest.mark.parametrize(
+        ("box", "stays"),
+        [
+            ("<header><a href=/>Shop</a> Free delivery over 50 euro <button>Cart (0)</button></header>", False),
+            ("<aside><h3>Newsletter</h3><form><input><button>Subscribe</button></form></aside>", False),
+            ("<aside><p>Warning: this deletes your data.</p><button>Close</button></aside>", True),
+            ("<aside><a href=/x>all your files</a>, <a href=/y>the backups</a> are gone after this step</aside>", True),
+            ("<aside>At first, <a href=/x>back up all your files</a> and <a href=/y>your settings</a>.</aside>", True),
+            ("<aside><a href=/x>Ten ways to cook an egg</a> | <a href=/y>Mayor resigns</a> | more</aside>", False),
+        ],
+        ids=["cart", "sign-up", "warning with a button", "note with links", "note that is 7 parts of 10 links", "links with a little text"],
+    )
+    async def test_box_in_the_main_part_stays_when_it_has_text_to_read(self, service, box, stays):
+        service.html = f"<main><h1>The title</h1><p>Body.</p>{box}</main>"
+        text = (await service(url=PAGE))["data"]["markdown"]
+        assert (text.replace("#", "").split() != ["The", "title", "Body."]) is stays
+
     async def test_page_that_marks_no_main_part_loses_its_header_and_side_box(self, service):
         service.html = f"<body>{SITE_HEADER}{RELATED}<div>Body.</div></body>"
         assert (await service(url=PAGE))["data"]["markdown"] == "Body."
@@ -328,6 +350,8 @@ class TestWordsSentToTheSearchEngine:
             ("Which foods are not safe for dogs or cats?", "foods not safe for dogs or cats"),
             ("Who wrote The Lord of the Rings and when?", "wrote The Lord of the Rings"),
             ("How do I write a will in Ohio?", "write a will Ohio"),
+            ("What is the capital of Australia?", "capital Australia"),
+            ("How do I undo a commit in git?", "undo commit git"),
         ],
     )
     async def test_bing_gets_the_words_that_carry_the_question(self, service, question, sent):
@@ -338,13 +362,17 @@ class TestWordsSentToTheSearchEngine:
         "question",
         [
             "how tall is Everest",
+            "What is it like to be a bat?",
+            "What is it that makes us who we are?",
+            "What is the difference between who and whom?",
+            "Where do we come from and where are we going?",
             "How I Met Your Mother Schauspieler und Rollen in der letzten Staffel",
             "Was ist der höchste Berg in den Alpen und wie hoch ist er?",
             "Quel est le plus haut sommet de France et qui y est monté ?",
             "富士山の高さは何メートルですか",
         ],
     )
-    async def test_short_query_and_other_languages_go_unchanged(self, service, question):
+    async def test_query_goes_unchanged_when_short_or_foreign_or_made_of_small_words(self, service, question):
         await service("/v1/search", query=question, search_options={"engine": "bing"}, scrape_results=False)
         assert parse_qs(urlsplit(service.visits[0]).query)["q"] == [question]
 

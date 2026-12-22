@@ -298,7 +298,7 @@ async def test_log_of_a_scrape_has_no_secret(monkeypatch, caplog, outcome):
     monkeypatch.setenv("HUGINN_STARSEARCH_TCP", "127.0.0.1:1")
     answer = {"side_effect": outcome} if isinstance(outcome, Exception) else {"return_value": outcome}
     monkeypatch.setattr("huginn.starsearch_scrape.scrape", AsyncMock(**answer))
-    browser = MagicMock(backend="playwright", allow_playwright_fallback=True, allow_private_network=True)
+    browser = MagicMock(backend="playwright", last_status_code=None, allow_playwright_fallback=True, allow_private_network=True)
     browser.new_context = AsyncMock(side_effect=OSError(SIGNED))
     with caplog.at_level(logging.DEBUG, logger="huginn"):
         await Scraper(browser, CircuitBreaker()).scrape(SIGNED, max_retries=0, render_mode="full")

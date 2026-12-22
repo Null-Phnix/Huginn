@@ -4,6 +4,7 @@ A page can lead the browser on with a redirect, a frame, a script, a worker or a
 WebSocket. Playwright shows a route handler only the first step of a redirect, and only
 the name of a host. Here each connection passes, whatever asked for it. Its name is
 looked up once and checked, and the connection goes to the address that was checked.
+A plain HTTP request costs about 15 ms more this way, because each opens a connection.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ import asyncio
 import base64
 import hmac
 import logging
+import re
 import secrets
 import ssl
 from typing import Optional
@@ -24,6 +26,8 @@ logger = logging.getLogger(__name__)
 
 _MAX_HEAD_BYTES = 256 * 1024
 _CONNECT_SECONDS = 15.0
+_NEXT_ADDRESS_SECONDS = 0.3
+_HEAD_END = re.compile(rb"\r?\n\r?\n")
 _USER = "huginn"
 _HOP_HEADERS = (b"connection:", b"proxy-connection:", b"proxy-authorization:", b"keep-alive:")
 _Streams = tuple[asyncio.StreamReader, asyncio.StreamWriter]
@@ -94,10 +98,9 @@ class GuardedProxy:
                 writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
             else:
                 remote_writer.write(self._request_head(head, method, target))
-            ways = [
-                asyncio.ensure_future(_copy(reader, remote_writer)),
-                asyncio.ensure_future(_copy(remote_reader, writer)),
-            ]
+            there = _copy(reader, remote_writer) if is_tunnel else _copy_body(head, reader, remote_writer)
+            back = _copy(remote_reader, writer) if is_tunnel else _copy_answer(remote_reader, writer)
+            ways = [asyncio.ensure_future(there), asyncio.ensure_future(back)]
             try:
                 await asyncio.wait(ways, return_when=asyncio.FIRST_COMPLETED)
             finally:
@@ -144,13 +147,7 @@ class GuardedProxy:
             await validate_public_url(url)
             return await self._open_upstream(url, is_tunnel)
         target = await resolve_public_url_target(url)
-        failure: Optional[OSError] = None
-        for _, address in target.addresses:
-            try:
-                return await asyncio.open_connection(address, target.port)
-            except OSError as exc:
-                failure = exc
-        raise failure or OSError("No address to connect to")
+        return await _open_first([address for _, address in target.addresses], target.port)
 
     async def _open_upstream(self, url: str, is_tunnel: bool) -> _Streams:
         proxy, site = urlsplit(self._upstream["server"]), urlsplit(url)
@@ -199,6 +196,66 @@ class GuardedProxy:
 
 def _login_line(name: str, password: str) -> bytes:
     return b"Proxy-Authorization: Basic " + base64.b64encode(f"{name}:{password}".encode())
+
+
+async def _open_first(addresses: list[str], port: int) -> _Streams:
+    """A connection to the first address that answers. One that is slow or dead does not hold up the next."""
+    waiting, tries = list(addresses), set()
+    failure: BaseException = OSError("No address to connect to")
+    try:
+        while waiting or tries:
+            if waiting:
+                tries.add(asyncio.ensure_future(asyncio.open_connection(waiting.pop(0), port)))
+            pause = _NEXT_ADDRESS_SECONDS if waiting else None
+            done, _ = await asyncio.wait(tries, timeout=pause, return_when=asyncio.FIRST_COMPLETED)
+            for one in done:
+                tries.discard(one)
+                if one.exception() is None:
+                    return one.result()
+                failure = one.exception()
+        raise failure
+    finally:
+        for one in tries:
+            one.cancel()
+            one.add_done_callback(_hang_up)
+
+
+def _hang_up(late: asyncio.Future) -> None:
+    if not late.cancelled() and late.exception() is None:
+        late.result()[1].close()
+
+
+async def _copy_body(head: bytes, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    """Pass on the body of one request, and nothing after it.
+
+    What follows on the same connection is another request with the guard's login
+    in it. The visit ends then, and the browser asks again on a new connection.
+    """
+    length = re.search(rb"\r\ncontent-length:[ \t]*(\d+)", head, re.IGNORECASE)
+    left = int(length.group(1)) if length else 0
+    while left and (data := await reader.read(min(left, 64 * 1024))):
+        writer.write(data)
+        await writer.drain()
+        left -= len(data)
+    await reader.read(1)
+
+
+async def _copy_answer(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    """Pass on the answer, and tell the browser that the connection ends with it, whatever the site says."""
+    data, is_interim = b"", True
+    while is_interim:
+        while not (end := _HEAD_END.search(data)):
+            more = await reader.read(64 * 1024)
+            if not more or len(data) > _MAX_HEAD_BYTES:
+                raise EOFError("The site gave no HTTP answer")
+            data += more
+        head, data = data[: end.start()], data[end.end() :]
+        is_interim = re.match(rb"HTTP/\S+ 1(?!01)\d\d", head) is not None
+        lines = [line for line in re.split(rb"\r?\n", head) if not line.lower().startswith(_HOP_HEADERS)]
+        writer.write(b"\r\n".join([*lines, *([] if is_interim else [b"Connection: close"]), b"", b""]))
+    writer.write(data)
+    await writer.drain()
+    await _copy(reader, writer)
 
 
 async def _copy(source: asyncio.StreamReader, sink: asyncio.StreamWriter) -> None:

@@ -11,7 +11,7 @@ import re
 import time
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Union
 from urllib.parse import urlparse
 
 from . import official
@@ -39,6 +39,12 @@ from .errors import (
     text_of,
 )
 from .models import OutputFormat, ScrapeData
+from .page_actions import (
+    ActionsMayBeDoneError,
+    Progress,
+    can_change_something,
+    with_warning,
+)
 from .pdf import extract_pdf_text
 from .security import refuse_credentials, validate_public_url
 from .selector_memory import SelectorMemory, get_selector_memory
@@ -305,6 +311,7 @@ class _Request:
     cookies: Optional[Dict[str, str]]
     location: Optional[Dict[str, Any]]
     until: float  # The end of its time (time.monotonic).
+    progress: Progress
 
     @property
     def can_go_around_the_browser(self) -> bool:
@@ -617,6 +624,8 @@ class Scraper:
                 }
             )
 
+        progress = Progress()
+
         async def scrape_in_time() -> ScrapeData:
             reading = self._scrape_impl(
                 url, formats, headers,
@@ -624,15 +633,36 @@ class Scraper:
                 only_main_content, int(budget * 1000), proxy, max_retries, scroll,
                 render_mode, skip_tls_verification, summary, mobile,
                 block_ads, remove_base64_images, change_tracking,
-                cookies, location,
+                cookies, location, progress,
             )
             try:
                 return await asyncio.wait_for(reading, budget)
             except asyncio.TimeoutError as exc:
                 raise asyncio.TimeoutError(f"No answer within {timeout} ms") from exc
 
-        # 3. Wrap the actual scrape in the circuit breaker. A host that redirected
-        # did answer, so a refusal after that belongs to the host it led to.
+        try:
+            result = await self._ask_host(url, domain, cb, rl, scrape_in_time, include_tags)
+        except Exception as exc:
+            if progress.may_have_acted:
+                timed_out = isinstance(exc, asyncio.TimeoutError)
+                why = f"Request timed out after {timeout}ms" if timed_out else own_words(exc, url)
+                raise ActionsMayBeDoneError(why, exc) from exc
+            raise
+        if progress.may_have_acted and (failure := scrape_failure(result)):
+            result.metadata.update(error=with_warning(failure[1]), retryable=False)
+        return result
+
+    async def _ask_host(
+        self,
+        url: str,
+        domain: str,
+        cb: CircuitBreaker,
+        rl: DomainRateLimiter,
+        scrape_in_time: Callable[[], Awaitable[ScrapeData]],
+        include_tags: Optional[List[str]],
+    ) -> ScrapeData:
+        """Read the page through the circuit breaker, and remember how its host answered."""
+        # A host that redirected did answer, so a refusal after that belongs to the host it led to.
         try:
             result = await cb.call(
                 domain,
@@ -720,6 +750,7 @@ class Scraper:
         change_tracking: bool = False,
         cookies: Optional[Dict[str, str]] = None,
         location: Optional[Dict[str, Any]] = None,
+        progress: Optional[Progress] = None,
     ) -> ScrapeData:
         """Try the ways to the page in their order. Called through the circuit breaker."""
         request = _Request(
@@ -743,6 +774,7 @@ class Scraper:
             cookies=cookies,
             location=location,
             until=time.monotonic() + timeout / 1000,
+            progress=progress or Progress(),
         )
         mode = _render_mode(render_mode)
         only_starsearch = self._must_use_starsearch(mode)
@@ -827,6 +859,8 @@ class Scraper:
             logger.info(f"Scraped {shown(url)} via StarSearch (anti-detect)")
             return await self._finished(request, page, backend="starsearch")
         except StarSearchEmptyPageError as empty:
+            if request.progress.may_have_acted:
+                raise
             return await self._read_empty_page_as_pdf(request, empty, missed, only_starsearch)
         except InvalidSelectorError:
             raise  # It is as wrong in another browser.
@@ -843,7 +877,7 @@ class Scraper:
         except Exception as e:
             # After a refusal no other browser asks the same host.
             refused = page is not None and (page.metadata or {}).get("status_code") == 429
-            if only_starsearch or refused:
+            if only_starsearch or refused or request.progress.may_have_acted:
                 raise
             if text_of(e) == "StarSearch TCP is not configured":
                 logger.warning("StarSearch is not configured (set HUGINN_STARSEARCH_TCP); using Playwright")
@@ -874,6 +908,7 @@ class Scraper:
             proxy=request.proxy,
             locale=request.locale or "en-US",
             allow_private_network=self._allow_private,
+            progress=request.progress,
         )
 
     async def _read_blocked_page_officially(self, request: _Request, page: ScrapeData) -> Optional[ScrapeData]:
@@ -929,7 +964,7 @@ class Scraper:
             context, answered = None, 0
             try:
                 context = await self._new_context(request, proxy)
-                page = await self._open_page(context, request)
+                page = await self._open_page(context, request, proxy)
                 arrived = await self.browser.navigate(page, request.url)
                 # Read now: another request may put its own there during the next wait.
                 answered, landed = self.browser.last_status_code, getattr(self.browser, "last_url", None)
@@ -955,9 +990,12 @@ class Scraper:
                 )
                 timed_out = isinstance(e, asyncio.TimeoutError)
                 final = error_type in ("captcha", "paywall", "client_error") and not timed_out
-                if final or attempt == request.max_retries:
+                if final or attempt == request.max_retries or request.progress.may_have_acted:
                     said = "Request timed out" if timed_out else own_words(e, request.url)
-                    status = 408 if timed_out else answered or status
+                    if timed_out:
+                        status = 408
+                    elif answered and answered >= 400:
+                        status = answered  # The site's own word, and not a guess from the error.
                     return ScrapeData(
                         metadata={"url": request.url, "error": said, "status_code": status, "error_type": error_type}
                     )
@@ -989,7 +1027,7 @@ class Scraper:
             options["locale"] = request.locale
         return await self.browser.new_context(**options)
 
-    async def _open_page(self, context: Any, request: _Request) -> Any:
+    async def _open_page(self, context: Any, request: _Request, proxy: Optional[Dict[str, str]]) -> Any:
         """A page with the cookies, headers, timeout and ad blocking of the request, before it goes anywhere."""
         page = await self.browser.new_page(context)
         if request.cookies:
@@ -1009,7 +1047,7 @@ class Scraper:
                 if asyncio.iscoroutine(route_call):
                     await route_call
         if request.headers:
-            await context.set_extra_http_headers(request.headers)
+            await self.browser.send_headers_to_one_site(page, request.url, request.headers, proxy)
         # set_default_timeout is sync in Playwright; suppress mock coroutine warning
         result = page.set_default_timeout(request.timeout)
         if asyncio.iscoroutine(result):
@@ -1068,8 +1106,9 @@ class Scraper:
         if request.wait_for:
             strategy, value = parse_wait_for(request.wait_for)
             await self.browser.smart_wait(page, strategy, value, timeout_ms=request.timeout)
-        if request.actions:
-            await self.browser.execute_actions(page, request.actions)
+        for action in request.actions or []:
+            request.progress.may_have_acted |= can_change_something(action)
+            await self.browser.execute_actions(page, [action])
         if request.scroll:
             await self.browser.auto_scroll(page)
 

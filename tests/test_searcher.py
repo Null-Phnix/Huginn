@@ -2,6 +2,7 @@
 Tests for Huginn Searcher — Search engine configuration, result parsing.
 """
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -600,7 +601,7 @@ async def test_engine_that_answers_another_question_is_passed_over(monkeypatch):
     searcher, results = await _search(monkeypatch, {"duckduckgo": JUNK, "bing": GOOD})
     assert results[0].metadata["engine"] == "bing"
     assert searcher.last_metadata.attempts[0].error.code == "irrelevant_results"
-    assert searcher.last_metadata.engines["duckduckgo"].consecutive_failures == 0
+    assert searcher.last_metadata.engines["duckduckgo"].consecutive_failures == 1
     assert searcher.last_metadata.low_relevance is False
 
 
@@ -694,18 +695,26 @@ async def test_page_that_does_not_say_there_are_no_results_counts_against_the_en
     assert metadata.engines["duckduckgo"].status == "healthy"
 
 
-async def test_bing_that_has_no_results_where_another_engine_has_them_is_doubted(search_pages):
-    found = (
-        '<div class="result results_links web-result"><a class="result__a" href="https://journal.example/1">'
-        "Melatonin and sleep onset</a></div>"
-    )
-    search_pages.health.record_failure("duckduckgo", 0, "timeout")  # So Bing goes first.
-    metadata = await search_pages("melatonin sleep", bing=NOTHING, duckduckgo=found)
-    assert [attempt.status for attempt in metadata.attempts] == ["empty", "success"]
-    bing = metadata.engines["bing"]
-    assert (bing.attempts, bing.consecutive_failures, bing.last_error_code) == (1, 1, "empty_results")
-    metadata = await search_pages("melatonin onset", bing=NOTHING, duckduckgo=found)
-    assert [attempt.engine for attempt in metadata.attempts] == ["duckduckgo"]
+FOUND = {
+    "bing": '<ol id="b_results"><li class="b_algo"><h2><a href="https://journal.example/1">Melatonin and sleep onset</a></h2></li></ol>',
+    "duckduckgo": '<div class="result results_links web-result"><a class="result__a" href="https://journal.example/1">'
+    "Melatonin and sleep onset</a></div>",
+}
+UNRELATED = {name: page.replace("Melatonin and sleep onset", "Cheap flights to Rome") for name, page in FOUND.items()}
+
+
+@pytest.mark.parametrize(("poor", "good"), [("bing", "duckduckgo"), ("duckduckgo", "bing")])
+@pytest.mark.parametrize("code", ["empty_results", "irrelevant_results"])
+async def test_engine_with_a_poor_answer_where_another_one_fits_is_blamed(search_pages, poor, good, code):
+    search_pages.health.record_failure(good, 0, "timeout")  # So the other one goes first.
+    pages = {poor: NOTHING if code == "empty_results" else UNRELATED[poor], good: FOUND[good]}
+    # Two callers with one question share the search, and it is still one poor answer.
+    metadata, _ = await asyncio.gather(*(search_pages("melatonin sleep", **pages) for _ in range(2)))
+    assert [attempt.engine for attempt in metadata.attempts] == [poor, good]
+    blamed = search_pages.health.snapshot()[poor]
+    assert (blamed.attempts, blamed.consecutive_failures, blamed.last_error_code) == (1, 1, code)
+    metadata = await search_pages("melatonin onset", **pages)
+    assert [attempt.engine for attempt in metadata.attempts] == [good]
 
 
 def test_broken_address_does_not_lose_the_other_results():

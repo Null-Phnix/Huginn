@@ -18,12 +18,13 @@ from urllib.parse import urlparse
 
 from bs4 import BeautifulSoup
 from playwright.async_api import Browser, BrowserContext, Page, async_playwright
+from playwright.async_api import Error as PlaywrightError
 from pydantic import BaseModel, Field
 
 from .config import BrowserConfig
 from .errors import HuginnRuntimeError, StarSearchError, certificate_refusal, text_of
 from .guarded_proxy import GuardedProxy
-from .web_address import own_words, shown
+from .web_address import origin, own_words, shown
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +73,7 @@ class WaitStrategy(str, Enum):
     SELECTOR = "selector"
     NETWORK_IDLE = "networkidle"
     DOM_CONTENT_LOADED = "domcontentloaded"
+    LOAD = "load"
 
 
 def parse_wait_for(wait_for: Optional[Union[int, float, str]]) -> Tuple[WaitStrategy, Union[int, str]]:
@@ -82,6 +84,7 @@ def parse_wait_for(wait_for: Optional[Union[int, float, str]]) -> Tuple[WaitStra
         "css.selector" — wait for element: (SELECTOR, "css.selector")
         "networkidle" / "network-idle" / "network_idle" — wait for network idle: (NETWORK_IDLE, 5000)
         "domcontentloaded" — wait for DOM ready: (DOM_CONTENT_LOADED, 0)
+        "load" — wait until the page and what it shows are loaded: (LOAD, 0)
         None — default timeout: (TIMEOUT, 3000)
     """
     if wait_for is None:
@@ -93,6 +96,8 @@ def parse_wait_for(wait_for: Optional[Union[int, float, str]]) -> Tuple[WaitStra
             return (WaitStrategy.NETWORK_IDLE, 5000)
         if wait_for == "domcontentloaded":
             return (WaitStrategy.DOM_CONTENT_LOADED, 0)
+        if wait_for == "load":
+            return (WaitStrategy.LOAD, 0)
         # Otherwise treat as CSS selector
         return (WaitStrategy.SELECTOR, wait_for)
     return (WaitStrategy.TIMEOUT, 3000)
@@ -473,6 +478,58 @@ class BrowserManager:
 
         return page
 
+    async def send_headers_to_one_site(
+        self, page: Page, url: str, headers: Dict[str, str], proxy: Optional[Dict[str, str]] = None
+    ) -> None:
+        """Add *headers* to what the page asks of the site of *url*, and to nothing else.
+
+        They can hold a secret. Playwright's own ways would also give them to every
+        other site the page loads from, or that a redirect leads to. A frame of
+        another site and a worker ask without them. *proxy* is that of the context.
+        """
+        site = origin(url)
+        names = {name.lower() for name in headers}
+        login = (proxy or {}) if self.allow_private_network else await self._guard(proxy)
+        session = await page.context.new_cdp_session(page)
+        answering: set[asyncio.Task] = set()
+        logged_in: set[str] = set()
+
+        async def answer(command: str, reply: Dict[str, Any]) -> None:
+            try:
+                await session.send(command, reply)
+            except PlaywrightError:
+                pass  # The page was closed, or it no longer wants this request.
+
+        def reply_with(command: str, **reply: Any) -> None:
+            task = asyncio.ensure_future(answer(command, reply))
+            answering.add(task)
+            task.add_done_callback(answering.discard)
+
+        def pass_on(paused: Dict[str, Any]) -> None:
+            request = paused["request"]
+            changed = {}
+            if origin(request["url"]) == site:
+                kept = {name: value for name, value in request["headers"].items() if name.lower() not in names}
+                changed["headers"] = [{"name": name, "value": value} for name, value in {**kept, **headers}.items()]
+            reply_with("Fetch.continueRequest", requestId=paused["requestId"], **changed)
+
+        def log_in(asked: Dict[str, Any]) -> None:
+            """Playwright is not asked for the login of the proxy once somebody else looks at the requests."""
+            request_id, response = asked["requestId"], {"response": "Default"}
+            by_proxy = asked["authChallenge"].get("source") == "Proxy"
+            if by_proxy and login.get("username") and request_id not in logged_in:
+                logged_in.add(request_id)  # A login that is refused is not tried again.
+                response = {
+                    "response": "ProvideCredentials",
+                    "username": login["username"],
+                    "password": login.get("password") or "",
+                }
+            reply_with("Fetch.continueWithAuth", requestId=request_id, authChallengeResponse=response)
+
+        session.on("Fetch.requestPaused", pass_on)
+        session.on("Fetch.authRequired", log_in)
+        await session.send("Fetch.enable", {"handleAuthRequests": True})
+
     # ── navigation ────────────────────────────────────────────────────────
 
     async def navigate(self, page: Page, url: str, wait_until: str = "domcontentloaded") -> bool:
@@ -532,11 +589,11 @@ class BrowserManager:
                 await page.wait_for_selector(value, timeout=timeout_ms)
             except Exception as e:
                 logger.warning(f"Selector wait failed for '{value}': {own_words(e)}")
-        elif strategy == WaitStrategy.NETWORK_IDLE:
+        elif strategy in (WaitStrategy.NETWORK_IDLE, WaitStrategy.LOAD):
             try:
-                await page.wait_for_load_state("networkidle", timeout=timeout_ms)
+                await page.wait_for_load_state(strategy.value, timeout=timeout_ms)
             except Exception:
-                pass  # networkidle can timeout on complex pages, that's ok
+                pass  # A complex page may never get there, and it can be read all the same.
         elif strategy == WaitStrategy.DOM_CONTENT_LOADED:
             try:
                 await page.wait_for_load_state("domcontentloaded")

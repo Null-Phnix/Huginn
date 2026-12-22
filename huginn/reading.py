@@ -15,7 +15,7 @@ from typing import Any
 from .errors import HuginnValueError
 from .link_text import LinkText
 from .page_structure import Part, Row, Structure, read_structure, without_addresses
-from .words import count_words, split_words
+from .words import count_words, split_words, stem, stemmed_words
 
 # The start of a line that opens or closes a code block, or is a heading.
 _MARKED_LINE = re.compile(r"^ {0,3}(`{3,}|~{3,}|#{1,6}(?=[ \t]))(.*)", re.MULTILINE)
@@ -23,9 +23,6 @@ _WORD = re.compile(r"\w+")
 # A heading is repeated with every passage under it, so a huge one is cut.
 _HEADING_CHARS = 200
 _WORD_END = re.compile(r"\W")
-# The past of a verb that ends in "e". Other verbs in "ed" stay as they are: cutting
-# those too loses answers that tests/fixtures/passages holds.
-_PAST_OF_E = re.compile(r"\w[aeiou][crsvz]ed$")
 # Where a long text may be cut, best first. A PDF breaks its lines anywhere, so
 # a sentence end is better than a line break, unless a list or table line follows.
 _BREAKS = (
@@ -210,20 +207,9 @@ def _row_edge(page: str, start: int, end: int) -> int:
     return line if is_row and line > start else end
 
 
-def _stem(word: str) -> str:
-    """One name for "task" and "tasks", and for "score" and "scored"."""
-    if len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
-        return word[:-1]
-    return word[:-1] if _PAST_OF_E.search(word) else word
-
-
-def _words(text: str) -> list[str]:
-    return [_stem(word) for word in split_words(text)]
-
-
 def content_words(text: str) -> set[str]:
     """The words of a question that say what it is about."""
-    return {_stem(word) for word in split_words(text) if word not in _STOP_WORDS}
+    return {stem(word) for word in split_words(text) if word not in _STOP_WORDS}
 
 
 def _asked_words(query: str) -> set[str]:
@@ -256,7 +242,7 @@ def _scores(passages: list[_Passage], markdown: str, query: str) -> list[float]:
     counts, sizes = [], []
     for passage in passages:
         # A heading says what its passage is about, so its words count for each part.
-        words = _words(f"{passage.heading} {_whole_words(markdown, passage)}")
+        words = stemmed_words(f"{passage.heading} {_whole_words(markdown, passage)}")
         counts.append(count_words(terms, words))
         sizes.append(len(words))
     average = sum(sizes) / len(sizes)
@@ -476,7 +462,7 @@ def _fill(
     matching = [
         passage
         for passage in found
-        if count_words(wanted, _words(f"{passage.heading} {page[passage.start : passage.end]}"))
+        if count_words(wanted, stemmed_words(f"{passage.heading} {page[passage.start : passage.end]}"))
     ]
     waiting = []
     for passage in matching:

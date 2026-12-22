@@ -31,6 +31,13 @@ PAGES = {
     "script sends": BUTTON.format("").replace(
         "<form", "<form onsubmit=\"event.preventDefault(); document.querySelector('p').textContent = 'Script sent it'\""
     ),
+    "script stops the event": BUTTON.format("").replace("<form", "<form onsubmit='event.stopPropagation()'"),
+    "script sends it by itself": BUTTON.format("").replace("<form", "<form onsubmit='event.preventDefault(); this.submit()'"),
+    "script stops the event and the answer opens elsewhere": BUTTON.format("").replace(
+        "<form", "<form target=_blank onsubmit='event.stopPropagation()'"
+    ),
+    "script goes on": "<input name=q onkeydown=\"location.href = '/found?by=script'\">",
+    "field with a name of the form's own": "<form action='/found'><input name=q value=fish><input type=hidden name=elements></form>",
     "no form": "<input name=q>",
 }
 
@@ -51,7 +58,7 @@ async def site():
         return web.Response(text=f"<title>Ask</title><main><p>Start</p>{html}</main>", content_type="text/html")
 
     async def found(request):
-        await asyncio.sleep(0.3)  # An answer that takes a moment.
+        await asyncio.sleep(1)  # An answer that takes a moment.
         return web.Response(text=f"<title>Found</title><main><p>Found {request.query_string}</p></main>", content_type="text/html")
 
     ended = asyncio.Event()
@@ -78,13 +85,7 @@ async def chromium():
 
 
 @pytest.fixture
-def features():
-    """What the daemon can do beyond the oldest one."""
-    return []
-
-
-@pytest.fixture
-async def scrape(chromium, monkeypatch, features):
+async def scrape(chromium, monkeypatch):
     async def carry_out(page, asked):
         name = asked.get("cmd")
         if name == "new_session":
@@ -93,7 +94,7 @@ async def scrape(chromium, monkeypatch, features):
             answer = await page.goto(asked["url"], timeout=asked["timeout_s"] * 1000)
             return {"url": page.url, "status": answer.status}
         if name == "status":
-            return {"features": features}
+            return {"features": run.features}
         if name == "press_key":
             await page.focus(asked["selector"])
             await page.keyboard.press(asked["key"])
@@ -138,13 +139,13 @@ async def scrape(chromium, monkeypatch, features):
         async def run(url, **options):
             return (await client.post("/v1/scrape", json={"url": url, **options}, timeout=60)).json()
 
+        run.features = []  # A daemon from before press_key.
         yield run
     server.close()
     reset_state()
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("features", [[], ["press_key"]], ids=["events", "real key"])
 @pytest.mark.parametrize(
     ("page", "text"),
     [
@@ -153,9 +154,15 @@ async def scrape(chromium, monkeypatch, features):
         ("no button", "Found q=fish"),
         ("script answers", "Script saw Enter"),
         ("script sends", "Script sent it"),
+        ("script stops the event", "Found q=fish&go=yes"),
+        ("script sends it by itself", "Found q=fish"),
+        ("script goes on", "Found by=script"),
+        ("field with a name of the form's own", "Found q=fish&elements="),
     ],
 )
-async def test_enter_does_what_it_does_for_a_visitor(scrape, site, page, text):
+@pytest.mark.parametrize("features", [[], ["press_key"]], ids=["older daemon", "real key"])
+async def test_enter_does_what_it_does_for_a_visitor(scrape, site, page, text, features):
+    scrape.features = features
     answer = await scrape(f"{site.url}?page={page}", actions=[press("Enter")])
     assert answer["success"], answer
     assert text in answer["data"]["markdown"]
@@ -171,12 +178,29 @@ async def test_enter_does_what_it_does_for_a_visitor(scrape, site, page, text):
         ("empty field", "Enter", "did not send the form"),
         ("no form", "Enter", "did nothing with the key"),
         ("no form", "Tab", "did nothing with the key"),
+        ("script stops the event and the answer opens elsewhere", "Enter", "no new page had opened"),
     ],
 )
 async def test_key_that_did_nothing_is_said(scrape, site, page, key, warning):
     answer = await scrape(f"{site.url}?page={page}", actions=[press(key)])
     assert "Start" in answer["data"]["markdown"]
     assert any(warning in line for line in answer["warnings"]), answer["warnings"]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("page", ["two fields and no button", "button switched off", "empty field"])
+async def test_form_that_a_real_enter_cannot_send_is_said(scrape, site, page):
+    scrape.features = ["press_key"]
+    answer = await scrape(f"{site.url}?page={page}", actions=[press("Enter")])
+    assert "Start" in answer["data"]["markdown"]
+    assert any("did not send the form" in line for line in answer["warnings"]), answer["warnings"]
+
+
+@pytest.mark.integration
+async def test_real_key_does_what_the_key_does(scrape, site):
+    scrape.features = ["press_key"]
+    answer = await scrape(f"{site.url}?page=no button", actions=[press("ArrowRight"), press("Backspace"), press("Enter")])
+    assert "Found q=ish" in answer["data"]["markdown"]
 
 
 @pytest.mark.integration

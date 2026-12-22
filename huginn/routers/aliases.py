@@ -29,6 +29,7 @@ from ..models import (
     SearchResponse,
 )
 from ..state import get_state, limiter
+from .caller import while_caller_waits
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +44,7 @@ def create_aliases_router(config: HuginnConfig, verify_api_key) -> APIRouter:
     async def scrape_alias(request: Request, req: ScrapeRequest, auth=Depends(verify_api_key)):
         """Firecrawl-compatible alias for /v1/probe."""
         from .scrape import _do_scrape
-        return await _do_scrape(request, req, config)
+        return await while_caller_waits(request, _do_scrape(req, config))
 
     # ─── Crawl aliases ─────────────────────────────────────────────────────
 
@@ -104,7 +105,7 @@ def create_aliases_router(config: HuginnConfig, verify_api_key) -> APIRouter:
     async def search_alias(request: Request, req: SearchRequest, auth=Depends(verify_api_key)):
         """Firecrawl-compatible alias for /v1/seek."""
         from .search import _do_search
-        return await _do_search(req)
+        return await while_caller_waits(request, _do_search(req))
 
     # ─── Batch scrape alias ────────────────────────────────────────────────
 
