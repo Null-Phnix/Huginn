@@ -32,6 +32,7 @@ _SHORTEST_SECRET = 8  # A shorter one stands in too many ordinary words.
 _LONGER_THAN_A_WORD = 16
 # Parts of the path of many webhooks, and no key. Links of ordinary pages have them too, so "/services" stays there.
 _NO_KEYS = frozenset("services webhook webhooks workflow workflows triggers incoming callback callbacks integrations".split())
+_MARKS = "/=?&#:;@"  # What parts an address.
 _LEVELS = 3  # Of addresses in an address. Without an end, a long one could give thousands of long secrets to search for.
 # What the name of a secret holds, as a whole word or anywhere in it.
 _SECRET_WORDS = frozenset("key sig auth oauth session sid code pass pwd jwt hmac otp pin ticket bearer cookie saml".split())
@@ -104,6 +105,11 @@ def _forms_of_all(values: Iterable[str]) -> set[str]:
     return set().union(*map(_forms, values))
 
 
+def _pieces(text: str) -> list[str]:
+    """What stands between the marks of a part of an address, without the names of values, as "a" and "key" in "/a;v=key"."""
+    return [piece for piece, name in re.findall(rf"([^{_MARKS}]+)(=(?=[^=&]))?", unquote(text)) if not name]
+
+
 def _secrets_of_webhook(address: str) -> Tuple[set[str], set[str]]:
     """All that stands behind the site, the path of it, and each part of both, because any of them can be the key.
 
@@ -115,19 +121,29 @@ def _secrets_of_webhook(address: str) -> Tuple[set[str], set[str]]:
     values = [value if sign else name for name, sign, value in _pairs(query) + _pairs(fragment)]
     whole = [text for one in (behind, path) for text in (one, one.rstrip("/"), one.strip("/"))]
     return (
-        _forms_of_all([address if behind.strip("/") else "", *whole, *parts, *values]),
-        _forms_of_all([*values, *(part for part in parts if part.lower() not in _NO_KEYS)]),
+        _forms_of_all([address if behind.strip("/") else "", *whole, *parts, *values, *_pieces(path), *_pieces(query), *_pieces(fragment)]),
+        _forms_of_all([*values, *_pieces(query), *_pieces(fragment), *(piece for piece in _pieces(path) if piece.lower() not in _NO_KEYS)]),
     )
 
 
 def _looks_like_a_word(part: str) -> bool:
-    return len(part) < _LONGER_THAN_A_WORD and part[1:] == part[1:].lower() and not any(sign in "/?#" or sign.isdigit() for sign in part)
+    return len(part) < _LONGER_THAN_A_WORD and part[1:] == part[1:].lower() and not any(sign in _MARKS or sign.isdigit() for sign in part)
 
 
-def _in_an_address(word: str) -> str:
-    """A pattern for a word that touches a mark of an address, as in "/word", "k=word", "%3Dword", "%253Dword" or "word/send"."""
-    code, word = "[0-9A-Fa-f]{2}", re.escape(word)
-    return rf"(?:(?<=[/=?&#:;@])|(?<=%{code})|(?<=%25{code})){word}|{word}(?=[/=&#@]|\\/|%{code})"
+def _is_in_an_address(word: re.Match[str]) -> bool:
+    """Whether a word touches a mark of an address, as in "/word", "k=word", "%252Fword", "&#x2F;word" or "word?wait=1".
+
+    A "?", ":" or ";" behind it is one only when more follows, because a sentence has them too.
+    """
+    before = _as_meant(word.string[max(0, word.start() - 16) : word.start()])
+    behind = _as_meant(word.string[word.end() : word.end() + 16])
+    return before[-1:] in {*_MARKS} or re.match(r"[/=&#@]|[?:;][\w/=&%]", behind) is not None
+
+
+def _as_meant(text: str) -> str:
+    """A few characters of a page without the codes of JSON, an address and HTML."""
+    text = re.sub(r"\\+u00([0-9A-Fa-f]{2})", lambda code: chr(int(code[1], 16)), text)
+    return html.unescape(unquote(unquote(text))).replace("\\/", "/")
 
 
 def _ways_to_write(secret: str) -> set[str]:
@@ -324,7 +340,7 @@ class GivenAddresses:
         text = self._without_secrets(text, self._cores)
         ways = {way for word, core in self._words.items() if core in text for way in self._ways(word)}
         for way in sorted(ways, key=len, reverse=True):
-            text = re.sub(_in_an_address(way), MASK, text)
+            text = re.sub(re.escape(way), lambda found: MASK if _is_in_an_address(found) else found[0], text)
         return text
 
     def _without_secrets(self, text: str, cores: Dict[str, str]) -> str:
