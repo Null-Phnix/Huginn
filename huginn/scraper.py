@@ -10,6 +10,7 @@ import logging
 import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Dict, List, Optional, Union
 from urllib.parse import urlparse
@@ -253,6 +254,37 @@ def detect_render_mode(
 
 DEFAULT_MAX_RETRIES = 2  # Total attempts = max_retries + 1
 RETRY_BACKOFFS = [1, 2, 4, 8, 16, 32]  # Seconds: exponential up to 32s
+
+
+@dataclass(frozen=True)
+class _Request:
+    """What the caller asked of one page."""
+
+    url: str
+    formats: List[OutputFormat]
+    headers: Optional[Dict[str, str]]
+    wait_for: Optional[Union[int, str]]
+    actions: Optional[List[dict]]
+    include_tags: Optional[List[str]]
+    exclude_tags: Optional[List[str]]
+    only_main_content: bool
+    timeout: int
+    proxy: Optional[Dict[str, str]]
+    max_retries: int
+    scroll: bool
+    skip_tls_verification: bool
+    mobile: bool
+    block_ads: bool
+    remove_base64_images: bool
+    change_tracking: bool
+    cookies: Optional[Dict[str, str]]
+    location: Optional[Dict[str, Any]]
+
+    @property
+    def locale(self) -> Optional[str]:
+        """The first language asked for."""
+        languages = (self.location or {}).get("languages") or []
+        return str(languages[0]) if languages else None
 
 
 def classify_error(error: Exception) -> tuple:
@@ -607,6 +639,27 @@ class Scraper:
         location: Optional[Dict[str, Any]] = None,
     ) -> ScrapeData:
         """Internal implementation — wrapped by circuit breaker."""
+        request = _Request(
+            url=url,
+            formats=formats,
+            headers=headers,
+            wait_for=wait_for,
+            actions=actions,
+            include_tags=include_tags,
+            exclude_tags=exclude_tags,
+            only_main_content=only_main_content,
+            timeout=timeout,
+            proxy=proxy,
+            max_retries=max_retries,
+            scroll=scroll,
+            skip_tls_verification=skip_tls_verification,
+            mobile=mobile,
+            block_ads=block_ads,
+            remove_base64_images=remove_base64_images,
+            change_tracking=change_tracking,
+            cookies=cookies,
+            location=location,
+        )
 
         try:
             mode = RenderMode(render_mode)
@@ -780,234 +833,52 @@ class Scraper:
         if starsearch_enforced:
             raise HuginnRuntimeError("StarSearch production path could not serve the request")
 
-        last_error = None
-        pdf_text: Optional[str] = None  # extracted if page is PDF
-        # Firecrawl parity: skip TLS certificate verification.
-        # Stored on BrowserManager so new_context() can read it via getattr()
-        # without needing the param threaded through every call site.
-        self.browser.ignore_https_errors = skip_tls_verification
-        # Firecrawl parity: mobile device emulation. When mobile=True,
-        # pass the iPhone 13 device descriptor to Playwright's
-        # new_context() so the browser uses mobile viewport / UA / touch.
-        device = _MOBILE_DEVICE if mobile else None
-        for attempt in range(max_retries + 1):
+        return await self._read_with_playwright(request, failed_download, empty_status)
+
+    async def _read_with_playwright(
+        self, request: _Request, failed_download: Optional[DocumentFetchError], empty_status: Optional[int]
+    ) -> ScrapeData:
+        """Read the page in Playwright's browser, and try again after an error that may pass.
+
+        *failed_download* and *empty_status* are what earlier ways to the page met.
+        They are named when this one cannot reach it either.
+        """
+        # BrowserManager.new_context() reads it from there.
+        self.browser.ignore_https_errors = request.skip_tls_verification
+        proxy = request.proxy
+        for attempt in range(request.max_retries + 1):
             context = None
             try:
-                context_kwargs: Dict[str, Any] = {"proxy": proxy, "device": device}
-                languages = (location or {}).get("languages") or []
-                if languages:
-                    context_kwargs["locale"] = str(languages[0])
-                context = await self.browser.new_context(**context_kwargs)
-                page = await self.browser.new_page(context)
-
-                if cookies:
-                    parsed_url = urlparse(url)
-                    cookie_url = f"{parsed_url.scheme}://{parsed_url.netloc}"
-                    await context.add_cookies([
-                        {"name": name, "value": value, "url": cookie_url}
-                        for name, value in cookies.items()
-                    ])
-
-                # Firecrawl parity: block ad network requests at the network
-                # layer. Each ad domain gets a route handler that aborts the
-                # request before it reaches the page — saves bandwidth + speeds
-                # up the scrape. We register synchronously here so the routes
-                # are active before any subresource loads.
-                if block_ads:
-                    async def _abort_route(route):
-                        await route.abort()
-                    for pattern in _AD_DOMAINS:
-                        # MagicMock-based tests don't await page.route(); in real
-                        # Playwright the call returns a coroutine, so we await it.
-                        route_call = page.route(pattern, _abort_route)
-                        if asyncio.iscoroutine(route_call):
-                            await route_call
-
-                # Set extra headers if provided
-                if headers:
-                    await context.set_extra_http_headers(headers)
-
-                # Navigate to URL
-                # set_default_timeout is sync in Playwright; suppress mock coroutine warning
-                result = page.set_default_timeout(timeout)
-                if asyncio.iscoroutine(result):
-                    await result
-                success = await self.browser.navigate(page, url)
-                if not success:
-                    # Keep a real HTTP error status (404, 403, ...) when the server answered;
-                    # 500 "Navigation failed" only means no response at all.
-                    status = getattr(self.browser, "last_status_code", 0)
-                    if isinstance(status, int) and status >= 400:
-                        landed = getattr(self.browser, "last_url", None)
-                        known = web_parts(landed) is not None
-                        landed = without_credentials(landed) if known else None
-                        return ScrapeData(metadata={
-                            "url": landed if known else url,
-                            "source_url": url,
-                            "redirected": landed != url if known else None,
-                            "status_code": status,
-                            "error": f"HTTP {status}",
-                            "backend": "playwright",
-                        })
-                    reason = f"Navigation failed. {failed_download}" if failed_download else "Navigation failed"
-                    status = (failed_download and failed_download.status) or empty_status or 500
-                    return ScrapeData(metadata={"url": url, "status_code": status, "error": reason, "backend": "playwright"})
-
-                # Check if response is a PDF -- use PDF extractor instead
-                try:
-                    content_type = ""
-                    try:
-                        resp_obj = await page.evaluate("() => document.contentType || ''")
-                        content_type = resp_obj or ""
-                    except Exception:
-                        pass
-
-                    if url.lower().endswith(".pdf") or "application/pdf" in content_type:
-                        logger.info(f"PDF detected for {shown(url)}, using PDF extractor")
-                        async with self._client_through(proxy) as pdf_client:
-                            pdf_resp = await pdf_client.get(url)
-                        if pdf_resp.status_code == 200:
-                            pdf_text = await extract_pdf_text(pdf_resp.content)
-                            return ScrapeData(
-                                markdown=pdf_text,
-                                metadata={
-                                    "url": url,
-                                    "title": url.split("/")[-1],
-                                    "status_code": pdf_resp.status_code,
-                                    "content_type": "pdf",
-                                },
-                            )
-                except Exception as e:
-                    logger.warning(f"PDF extraction attempt failed for {shown(url)}: {own_words(e)}")
-                    # Fall through to normal HTML extraction
-
-                # Smart wait: selector, networkIdle, domContentLoaded, or timeout
-                if wait_for:
-                    strategy, value = parse_wait_for(wait_for)
-                    await self.browser.smart_wait(page, strategy, value, timeout_ms=timeout)
-
-                # Execute pre-extraction actions
-                if actions:
-                    await self.browser.execute_actions(page, actions)
-
-                # Auto-scroll for dynamic content
-                if scroll:
-                    await self.browser.auto_scroll(page)
-
-                # Extract content
-                content = await self.browser.extract_content(page)
-
-                # Get actual HTTP status from the navigation response
-                status_code = self.browser.last_status_code or 200
-                current_url = content.get("url", url)
-
-                result = ScrapeData(metadata={
-                    "url": current_url,
-                    "title": content.get("title", ""),
-                    "description": content.get("description", ""),
-                    "language": content.get("language", "en"),
-                    "status_code": status_code,
-                })
-
-                # Extract in requested formats
-                for fmt in formats:
-                    if fmt == OutputFormat.MARKDOWN:
-                        result.markdown = await self.browser.to_markdown(page, content)
-                    elif fmt == OutputFormat.HTML:
-                        result.html = await self.browser.to_html(page, only_main=only_main_content)
-                    elif fmt == OutputFormat.RAW_HTML:
-                        result.raw_html = await page.content()
-                    elif fmt == OutputFormat.SCREENSHOT:
-                        result.screenshot = await self.browser.take_screenshot(page)
-                    elif fmt == OutputFormat.LINKS:
-                        result.links = await self.browser.get_links(page, base_url=url)
-                    elif fmt == OutputFormat.METADATA:
-                        # Already collected in metadata
-                        pass
-                    elif fmt == OutputFormat.PDF:
-                        result.pdf_text = pdf_text
-
-                # Apply include/exclude tag filtering on HTML
-                if include_tags or exclude_tags:
-                    result = await self._filter_tags(page, result, include_tags, exclude_tags)
-
-                # Truncate very long content to prevent memory issues
-                if result.markdown and len(result.markdown) > 500_000:
-                    logger.warning(f"Truncating large markdown content ({len(result.markdown)} chars)")
-                    result.markdown = result.markdown[:500_000]
-
-                return await self._postprocess_result(
-                    url, result, remove_base64_images, change_tracking, backend="playwright"
-                )
-
-            except asyncio.TimeoutError as e:
-                error_type, status = classify_error(e)
-                last_error = e
-                logger.warning(f"Scrape attempt {attempt + 1}/{max_retries + 1} failed for {shown(url)}: {error_type} ({status})")
-                if attempt < max_retries:
-                    backoff = RETRY_BACKOFFS[min(attempt, len(RETRY_BACKOFFS) - 1)]
-                    # Rotate proxy if pool available
-                    if self._proxy_pool:
-                        proxy = self._proxy_pool[attempt % len(self._proxy_pool)]
-                        logger.info(f"Rotating to proxy {proxy.get('server', 'unknown')} for retry")
-                    logger.info(f"Retrying in {backoff}s...")
-                    await asyncio.sleep(backoff)
-                    continue
-                return ScrapeData(metadata={"url": url, "error": "Request timed out", "status_code": 408, "error_type": error_type})
-
+                context = await self._new_context(request, proxy)
+                page = await self._open_page(context, request)
+                if not await self.browser.navigate(page, request.url):
+                    return self._failed_navigation(request.url, failed_download, empty_status)
+                if pdf := await self._pdf_in_viewer(page, request.url, proxy):
+                    return pdf
+                await self._act_on_page(page, request)
+                result = await self._formats_of_page(page, request)
+                return await self._finished(request, result, backend="playwright")
             except Exception as e:
                 error_type, status = classify_error(e)
-                last_error = e
-                logger.warning(f"Scrape attempt {attempt + 1}/{max_retries + 1} failed for {shown(url)}: {error_type} ({status})")
-                # Don't retry captcha, paywall, or client errors
-                if error_type in ("captcha", "paywall", "client_error"):
-                    resolved_status = self.browser.last_status_code if self.browser.last_status_code else status
-                    return ScrapeData(
-                        metadata={
-                            "url": url,
-                            "error": own_words(e, url),
-                            "status_code": resolved_status,
-                            "error_type": error_type,
-                        }
-                    )
-                if error_type == "rate_limited":
-                    resolved_status = self.browser.last_status_code if self.browser.last_status_code else status
-                    # Rate limited: still retry, but with longer backoff and proxy rotation
-                    if attempt < max_retries:
-                        backoff = RETRY_BACKOFFS[min(attempt + 1, len(RETRY_BACKOFFS) - 1)]
-                        if self._proxy_pool:
-                            proxy = self._proxy_pool[attempt % len(self._proxy_pool)]
-                            logger.info(f"Rate-limited; rotating to proxy {proxy.get('server', 'unknown')} and waiting {backoff}s")
-                        logger.info(f"Rate-limited; retrying in {backoff}s...")
-                        await asyncio.sleep(backoff)
-                        continue
-                    return ScrapeData(
-                        metadata={
-                            "url": url,
-                            "error": own_words(e, url),
-                            "status_code": resolved_status,
-                            "error_type": error_type,
-                        }
-                    )
-                if attempt < max_retries:
-                    backoff = RETRY_BACKOFFS[min(attempt, len(RETRY_BACKOFFS) - 1)]
-                    if self._proxy_pool:
-                        proxy = self._proxy_pool[attempt % len(self._proxy_pool)]
-                        logger.info(f"Rotating to proxy {proxy.get('server', 'unknown')} for retry")
-                    logger.info(f"Retrying in {backoff}s...")
-                    await asyncio.sleep(backoff)
-                    continue
-                # All retries exhausted
-                resolved_status = self.browser.last_status_code if self.browser.last_status_code else status
-                return ScrapeData(
-                    metadata={
-                        "url": url,
-                        "error": own_words(e, url),
-                        "status_code": resolved_status,
-                        "error_type": error_type,
-                    }
+                logger.warning(
+                    f"Scrape attempt {attempt + 1}/{request.max_retries + 1} failed for {shown(request.url)}: {error_type} ({status})"
                 )
-
+                timed_out = isinstance(e, asyncio.TimeoutError)
+                final = error_type in ("captcha", "paywall", "client_error") and not timed_out
+                if final or attempt == request.max_retries:
+                    said = "Request timed out" if timed_out else own_words(e, request.url)
+                    status = 408 if timed_out else self.browser.last_status_code or status
+                    return ScrapeData(
+                        metadata={"url": request.url, "error": said, "status_code": status, "error_type": error_type}
+                    )
+                if self._proxy_pool:
+                    proxy = self._proxy_pool[attempt % len(self._proxy_pool)]
+                    logger.info(f"Rotating to proxy {proxy.get('server', 'unknown')} for retry")
+                # A host that wants fewer requests gets a longer pause.
+                pause = attempt + 1 if error_type == "rate_limited" and not timed_out else attempt
+                backoff = RETRY_BACKOFFS[min(pause, len(RETRY_BACKOFFS) - 1)]
+                logger.info(f"Retrying in {backoff}s...")
+                await asyncio.sleep(backoff)
             finally:
                 if context:
                     try:
@@ -1015,8 +886,134 @@ class Scraper:
                     except Exception:
                         pass
 
-        # Should never reach here, but guard
-        return ScrapeData(metadata={"url": url, "error": own_words(last_error, url) if last_error else "Nothing was tried", "status_code": 500})
+        # Only a negative number of retries leads here.
+        return ScrapeData(metadata={"url": request.url, "error": "Nothing was tried", "status_code": 500})
+
+    async def _new_context(self, request: _Request, proxy: Optional[Dict[str, str]]) -> Any:
+        options: Dict[str, Any] = {"proxy": proxy, "device": _MOBILE_DEVICE if request.mobile else None}
+        if request.locale:
+            options["locale"] = request.locale
+        return await self.browser.new_context(**options)
+
+    async def _open_page(self, context: Any, request: _Request) -> Any:
+        """A page with the cookies, headers, timeout and ad blocking of the request, before it goes anywhere."""
+        page = await self.browser.new_page(context)
+        if request.cookies:
+            parsed_url = urlparse(request.url)
+            cookie_url = f"{parsed_url.scheme}://{parsed_url.netloc}"
+            await context.add_cookies([
+                {"name": name, "value": value, "url": cookie_url}
+                for name, value in request.cookies.items()
+            ])
+        if request.block_ads:
+            async def _abort_route(route):
+                await route.abort()
+            for pattern in _AD_DOMAINS:
+                # MagicMock-based tests don't await page.route(); in real
+                # Playwright the call returns a coroutine, so we await it.
+                route_call = page.route(pattern, _abort_route)
+                if asyncio.iscoroutine(route_call):
+                    await route_call
+        if request.headers:
+            await context.set_extra_http_headers(request.headers)
+        # set_default_timeout is sync in Playwright; suppress mock coroutine warning
+        result = page.set_default_timeout(request.timeout)
+        if asyncio.iscoroutine(result):
+            await result
+        return page
+
+    def _failed_navigation(
+        self, url: str, failed_download: Optional[DocumentFetchError], empty_status: Optional[int]
+    ) -> ScrapeData:
+        """The answer when the browser did not get the page: the site's own HTTP error when there is one."""
+        status = getattr(self.browser, "last_status_code", 0)
+        if isinstance(status, int) and status >= 400:
+            landed = getattr(self.browser, "last_url", None)
+            known = web_parts(landed) is not None
+            landed = without_credentials(landed) if known else None
+            return ScrapeData(metadata={
+                "url": landed if known else url,
+                "source_url": url,
+                "redirected": landed != url if known else None,
+                "status_code": status,
+                "error": f"HTTP {status}",
+                "backend": "playwright",
+            })
+        reason = f"Navigation failed. {failed_download}" if failed_download else "Navigation failed"
+        # 500 only means that nobody answered at all.
+        status = (failed_download and failed_download.status) or empty_status or 500
+        return ScrapeData(metadata={"url": url, "status_code": status, "error": reason, "backend": "playwright"})
+
+    async def _pdf_in_viewer(self, page: Any, url: str, proxy: Optional[Dict[str, str]]) -> Optional[ScrapeData]:
+        """The text of the PDF that the browser shows, or None when it is a page or cannot be read."""
+        try:
+            try:
+                content_type = await page.evaluate("() => document.contentType || ''") or ""
+            except Exception:
+                content_type = ""
+            if not (url.lower().endswith(".pdf") or "application/pdf" in content_type):
+                return None
+            logger.info(f"PDF detected for {shown(url)}, using PDF extractor")
+            async with self._client_through(proxy) as pdf_client:
+                pdf_resp = await pdf_client.get(url)
+            if pdf_resp.status_code != 200:
+                return None
+            return ScrapeData(
+                markdown=await extract_pdf_text(pdf_resp.content),
+                metadata={
+                    "url": url,
+                    "title": url.split("/")[-1],
+                    "status_code": pdf_resp.status_code,
+                    "content_type": "pdf",
+                },
+            )
+        except Exception as e:
+            logger.warning(f"PDF extraction attempt failed for {shown(url)}: {own_words(e)}")
+            return None
+
+    async def _act_on_page(self, page: Any, request: _Request) -> None:
+        """Wait, act and scroll as the caller asked, before the page is read."""
+        if request.wait_for:
+            strategy, value = parse_wait_for(request.wait_for)
+            await self.browser.smart_wait(page, strategy, value, timeout_ms=request.timeout)
+        if request.actions:
+            await self.browser.execute_actions(page, request.actions)
+        if request.scroll:
+            await self.browser.auto_scroll(page)
+
+    async def _formats_of_page(self, page: Any, request: _Request) -> ScrapeData:
+        content = await self.browser.extract_content(page)
+        result = ScrapeData(metadata={
+            "url": content.get("url", request.url),
+            "title": content.get("title", ""),
+            "description": content.get("description", ""),
+            "language": content.get("language", "en"),
+            "status_code": self.browser.last_status_code or 200,
+        })
+        for fmt in request.formats:
+            if fmt == OutputFormat.MARKDOWN:
+                result.markdown = await self.browser.to_markdown(page, content)
+            elif fmt == OutputFormat.HTML:
+                result.html = await self.browser.to_html(page, only_main=request.only_main_content)
+            elif fmt == OutputFormat.RAW_HTML:
+                result.raw_html = await page.content()
+            elif fmt == OutputFormat.SCREENSHOT:
+                result.screenshot = await self.browser.take_screenshot(page)
+            elif fmt == OutputFormat.LINKS:
+                result.links = await self.browser.get_links(page, base_url=request.url)
+        if request.include_tags or request.exclude_tags:
+            result = await self._filter_tags(page, result, request.include_tags, request.exclude_tags)
+        # Truncate very long content to prevent memory issues
+        if result.markdown and len(result.markdown) > 500_000:
+            logger.warning(f"Truncating large markdown content ({len(result.markdown)} chars)")
+            result.markdown = result.markdown[:500_000]
+        return result
+
+    async def _finished(self, request: _Request, page: ScrapeData, backend: str) -> ScrapeData:
+        """The page with the changes to its text that the caller asked for."""
+        return await self._postprocess_result(
+            request.url, page, request.remove_base64_images, request.change_tracking, backend=backend
+        )
 
     async def _postprocess_result(
         self,
