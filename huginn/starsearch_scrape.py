@@ -639,7 +639,7 @@ async def _fetch_page(
             raise HuginnValueError("StarSearch does not know this kind of action")
         return None
 
-    sid = None
+    sid, time_is_up = None, False
     try:
         hs = await send(_handshake("huginn"))
         if not hs.get("compatible"):
@@ -805,15 +805,24 @@ async def _fetch_page(
                 blank=blank,
             )
         return html, captured, egress
+    except asyncio.CancelledError:
+        time_is_up = True
+        raise
     finally:
         leaving = asyncio.create_task(_leave(reader, writer, sid, answers_due, timeout + 15))
         _LEAVING.add(leaving)
         leaving.add_done_callback(_LEAVING.discard)
-        if not asyncio.current_task().cancelling():
+        if not time_is_up:
             await asyncio.shield(leaving)
 
 
 _LEAVING: set[asyncio.Task] = set()  # The event loop alone would forget a running task.
+
+
+async def _skip_lines(reader: asyncio.StreamReader, count: int) -> None:
+    for _ in range(count):
+        if not await reader.readline():
+            return
 
 
 async def _leave(
@@ -827,10 +836,7 @@ async def _leave(
     try:
         if sid:
             writer.write((json.dumps({"v": 1, "cmd": "close_session", "sid": sid}) + "\n").encode())
-            async with asyncio.timeout(timeout):
-                for _ in range(answers_due + 1):
-                    if not await reader.readline():
-                        break
+            await asyncio.wait_for(_skip_lines(reader, answers_due + 1), timeout)
     except Exception:
         pass
     writer.close()

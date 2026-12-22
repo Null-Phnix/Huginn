@@ -584,9 +584,8 @@ class Scraper:
         # 1. Rate limit: acquire token (waits if bucket empty)
         budget = max(1.0, timeout / 1000)
         try:
-            async with asyncio.timeout(budget if timeout_covers_turn else None):
-                wait_time = await rl.acquire_or_wait(domain)
-        except TimeoutError as exc:
+            wait_time = await asyncio.wait_for(rl.acquire_or_wait(domain), budget if timeout_covers_turn else None)
+        except asyncio.TimeoutError as exc:
             raise TurnTimeoutError(domain, timeout) from exc
         if timeout_covers_turn:
             budget = max(1.0, budget - wait_time)
@@ -606,20 +605,18 @@ class Scraper:
             )
 
         async def scrape_in_time() -> ScrapeData:
+            reading = self._scrape_impl(
+                url, formats, headers,
+                wait_for, actions, include_tags, exclude_tags,
+                only_main_content, int(budget * 1000), proxy, max_retries, scroll,
+                render_mode, skip_tls_verification, summary, mobile,
+                block_ads, remove_base64_images, change_tracking,
+                cookies, location,
+            )
             try:
-                async with asyncio.timeout(budget) as clock:
-                    return await self._scrape_impl(
-                        url, formats, headers,
-                        wait_for, actions, include_tags, exclude_tags,
-                        only_main_content, int(budget * 1000), proxy, max_retries, scroll,
-                        render_mode, skip_tls_verification, summary, mobile,
-                        block_ads, remove_base64_images, change_tracking,
-                        cookies, location,
-                    )
-            except TimeoutError as exc:
-                if clock.expired():
-                    raise asyncio.TimeoutError(f"No answer within {timeout} ms") from exc
-                raise
+                return await asyncio.wait_for(reading, budget)
+            except asyncio.TimeoutError as exc:
+                raise asyncio.TimeoutError(f"No answer within {timeout} ms") from exc
 
         # 3. Wrap the actual scrape in the circuit breaker. A host that redirected
         # did answer, so a refusal after that belongs to the host it led to.
