@@ -22,7 +22,8 @@ classifiers = [
 
 dependencies = [
     "anyio>=4.14.2",
-    "mcp>=1.0.0",
+    # Version 2 renamed FastMCP, which server.py uses. 1.30.0 has the security fixes.
+    "mcp>=1.30.0,<2",
     "httpx>=0.27.0",
 ]
 

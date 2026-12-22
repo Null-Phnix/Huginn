@@ -1,6 +1,6 @@
 ---
 name: Feature Request
-about: Suggest a new feature or enhancement for Blackreach
+about: Suggest a new feature or enhancement for Huginn
 labels: enhancement
 ---
 

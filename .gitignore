@@ -61,5 +61,5 @@ portfolio/
 .coverage
 Blackreach/
 
-# orphaned cache written by the external Fenrir price-watch tool (ran with this repo as CWD)
+# Cache of another tool that was once run in this folder
 fenrir_cache.db

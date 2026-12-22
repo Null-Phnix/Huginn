@@ -6,7 +6,7 @@ readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.10"
 authors = [
-    {name = "Phnix", email = "your@email.com"}
+    {name = "Phnix"}
 ]
 keywords = ["web-scraping", "huginn", "firecrawl", "async"]
 classifiers = [

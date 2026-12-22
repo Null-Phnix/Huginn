@@ -220,7 +220,7 @@ class TestApiVersionConsistency:
     """The FastAPI app's version + /health version must match huginn.__version__.
 
     This guards against the recurring 'hardcoded 1.1.0' drift that the
-    Nüwa pass found (api.py, health endpoint, health_detailed endpoint).
+    1.2.0 code review found (api.py, health endpoint, health_detailed endpoint).
     """
 
     def test_app_version_matches_package_version(self):

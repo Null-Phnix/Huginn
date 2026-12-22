@@ -1,6 +1,6 @@
 ---
 name: Bug Report
-about: Report a bug or unexpected behavior in Blackreach
+about: Report a bug or unexpected behavior in Huginn
 labels: bug
 ---
 
@@ -10,9 +10,9 @@ A clear and concise description of what the bug is.
 
 ## Steps to Reproduce
 
-1. Command run: `blackreach run "..."`
-2. Configuration used (provider, model, headless mode, etc.)
-3. What happened at step N
+1. The request or command, such as the `curl` line or `huginn scrape <url>`
+2. The settings that differ from the default
+3. What happened
 
 ## Expected Behavior
 
@@ -20,22 +20,20 @@ What you expected to happen.
 
 ## Actual Behavior
 
-What actually happened. Include the full error message and traceback if applicable.
+What happened. Include `error` and `error_code` from the answer, or the traceback.
 
 ## System Information
 
-- **OS**: (e.g., Ubuntu 22.04, macOS 14, Windows 11)
-- **Python version**: (e.g., 3.11.8)
-- **Blackreach version**: (run `blackreach --version`)
-- **LLM provider and model**: (e.g., Ollama / qwen2.5:7b, OpenAI / gpt-4o)
+- **OS**: (e.g., Ubuntu 24.04)
+- **Python version**: (e.g., 3.12.8)
+- **Huginn version**: (run `huginn --version`)
+- **Browser backend**: Playwright or StarSearch
+- **LLM provider and model**: only for extraction and research
 
-## Relevant Logs
+## Logs
 
-Run with `--verbose` to capture detailed logs and paste the relevant section here:
-
-```
-blackreach run --verbose "your goal here"
-```
+Start the server with `huginn serve --log-level DEBUG` and paste the part that
+matters. Take keys, tokens and private addresses out first.
 
 <details>
 <summary>Log output</summary>
@@ -48,4 +46,4 @@ paste log here
 
 ## Additional Context
 
-Any other context about the problem — e.g., which website you were targeting, whether it happens every time or intermittently, etc.
+Whether it happens every time, on which site, and anything else that helps.

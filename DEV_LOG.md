@@ -432,8 +432,8 @@ Run with `pytest -m network` to include them. 286 pass, 6 deselected.
 ### Dev logs
 
 The user asked me to write first-person dev logs. I wasn't doing it. I created:
-- `/mnt/AI_Projects/Blackreach/DEV_LOG.md`
-- `/mnt/AI_Projects/BlackCrawl/DEV_LOG.md`
+- `Blackreach/DEV_LOG.md`
+- `BlackCrawl/DEV_LOG.md`
 
 Both are written in first person, include code snippets, and explain *why* decisions were made. Committed to git so they persist.
 

@@ -12,11 +12,11 @@
 
 ## Testing Checklist
 
-- [ ] I have run the full unit test suite: `pytest tests/ -q --tb=short`
+- [ ] I have run the full unit test suite: `uv run pytest --timeout=30 -q --ignore=tests/test_integration.py`
 - [ ] All existing tests pass
 - [ ] I have added tests for any new code paths
-- [ ] Code is formatted with `black blackreach/ tests/`
-- [ ] Code passes `ruff check blackreach/`
+- [ ] Code passes `uv run ruff check .`
+- [ ] After an API change: `uv run python scripts/generate_openapi.py` was run and its files are committed
 
 ## Does This Break Anything?
 

@@ -1,5 +1,5 @@
 """
-Regression tests for Scriptorium blackreach#3: a domain circuit breaker that
+Regression tests: a domain circuit breaker that
 opened never recovered, tripped too easily, and could not be seen or cleared.
 
 - Every request path gates on ``is_open()``, which used to only read the state.
@@ -130,7 +130,7 @@ class TestIsOpenRecovers:
         assert not cb.is_open(D)
 
     async def test_straggler_failure_does_not_reopen_half_open(self):
-        """Anubis review: a request that started before the half-open window
+        """A request that started before the half-open window
         and fails late must not reopen the circuit. Only the probe decides."""
         cb = CircuitBreaker(failure_threshold=2, recovery_timeout=0.05)
         await _open(cb)

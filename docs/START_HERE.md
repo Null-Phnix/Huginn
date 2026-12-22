@@ -1,47 +1,31 @@
-# Start Here — Huginn
+# Start here
 
-Huginn is the deterministic data plane in the local Blackreach web-tool
-suite. It owns search, scrape, crawl, extraction, batch work, caching, durable
-jobs, and authenticated browser-session policy. StarSearch owns browser
-execution; Blackreach owns goal-driven browsing; `blackreach-mcp` is the one
-adapter agents should register.
+Huginn is a self-hosted web service: search, scrape, crawl, extraction, batch
+work, caching, durable jobs and browser sessions, over HTTP.
 
-## Production start
+It is one part of a suite. StarSearch runs the browsers, Blackreach does
+goal-driven browsing, and `blackreach-mcp` is the adapter for agents.
+**StarSearch and `blackreach-mcp` are not public yet.** Huginn runs without
+them. The README lists
+[what works without StarSearch](../README.md#without-starsearch).
 
-Install StarSearch and the local secret files first, following the complete
-[`WEB_TOOL_SUITE.md`](https://github.com/Null-Phnix/Blackreach/blob/main/docs/WEB_TOOL_SUITE.md)
-runbook. Then:
+## Which page to read
 
-```bash
-cd /mnt/WorkDrive/AI_Projects/BlackCrawl
-docker compose up -d --build
-curl --fail http://127.0.0.1:7432/health/ready
-```
+| You want to | Read |
+|---|---|
+| Run it in a few minutes, without StarSearch | [QUICKSTART.md](QUICKSTART.md) |
+| Run the Compose service with StarSearch | [README, "With StarSearch"](../README.md#with-starsearch) |
+| See every endpoint and field | [openapi.yaml](openapi.yaml), or `/docs` on a running server |
+| Connect an agent over MCP | [mcp_server/README.md](../mcp_server/README.md) |
+| Call it from Python | [sdk/python/README.md](../sdk/python/README.md) |
+| Change the code | [CONTRIBUTING.md](../CONTRIBUTING.md) |
+| Understand the whole suite | [WEB_TOOL_SUITE.md](https://github.com/Null-Phnix/Blackreach/blob/main/docs/WEB_TOOL_SUITE.md) in Blackreach |
 
-The production Compose profile binds loopback, requires bearer auth for
-data-bearing routes, persists `/data/huginn.db`, selects StarSearch, and fails
-closed instead of silently launching Playwright.
+## Older pages
 
-## Development
-
-```bash
-cd /mnt/WorkDrive/AI_Projects/BlackCrawl
-python -m venv .venv
-.venv/bin/pip install -e ".[dev]"
-.venv/bin/pytest -q
-```
-
-Use Playwright only when deliberately testing the compatibility backend. It
-is not the production browser path and it does not provide proxy egress.
-
-## Agent access
-
-Do not register `mcp_server/server.py` beside the suite adapter. Build and
-register only:
-
-```text
-/mnt/WorkDrive/AI_Projects/blackreach-mcp/dist/index.js
-```
-
-That keeps MCP schemas, job IDs, errors, screenshots, sessions, and agent
-browsing consistent across Hermes, Claude, and Codex.
+Huginn started from the Blackreach code, and some pages still describe that
+program: `ARCHITECTURE.md`, `ROADMAP.md`, `ROADMAP_TO_V4.md`,
+`AUTONOMOUS_TASKS.md`, `beta-0.0.4-plan.md`, the session summary and
+`development-notes/` here, and `examples/` in the root. `plans/`,
+`UPGRADE_PLAN.md` and `v1.1-alpha-implementation.md` are finished plans for
+Huginn 1.1. None of them is needed to run Huginn.

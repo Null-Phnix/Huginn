@@ -1,89 +1,84 @@
-# Blackreach Quick Start Guide
+# Quick start
 
-Get up and running in under 5 minutes.
+This runs Huginn on one machine with Playwright. It needs no StarSearch, no
+Docker and no model key.
 
 ## 1. Install
 
-```bash
-pip install blackreach
-playwright install chromium
-```
-
-## 2. Start Ollama (Free, Local AI)
+You need Python 3.11.5 or newer and [uv](https://docs.astral.sh/uv/).
 
 ```bash
-# Install from https://ollama.ai, then:
-ollama pull qwen2.5:7b
-ollama serve
+git clone https://github.com/Null-Phnix/Huginn.git
+cd Huginn
+uv sync --locked
+uv run playwright install chromium
 ```
 
-## 3. Run Blackreach
+On a bare Linux machine Chromium can miss system libraries. Then run
+`uv run playwright install --with-deps chromium`, which asks for root.
+
+## 2. Make a key
+
+Without a key every caller on this machine is let in, and downloads from browser
+sessions stay off.
 
 ```bash
-blackreach
+mkdir -p ~/.config/huginn
+(umask 077; openssl rand -hex 32 > ~/.config/huginn/api-key)
+export HUGINN_API_KEY_FILE="$HOME/.config/huginn/api-key"
 ```
 
-First run will walk you through setup. Just press Enter to accept defaults.
+Huginn refuses a key file that is a link, belongs to someone else, or can be read
+by others.
 
-## 4. Try It
-
-In the interactive prompt, type a goal:
-
-```
-> search wikipedia for black holes
-```
-
-Watch it browse automatically!
-
-## Example Goals
-
-### Search and Navigate
-```
-search wikipedia for machine learning
-go to github and find trending python repos
-```
-
-### Download Files
-```
-download papers about transformers from arxiv
-find and download the pytorch README from github
-download the first PDF from gutenberg.org about sherlock holmes
-```
-
-### Multi-step Tasks
-```
-go to arxiv, search for "large language models", download 3 papers
-```
-
-## Commands
-
-| Key | Command |
-|-----|---------|
-| `/h` | Help |
-| `/m` | Switch model |
-| `/p` | Switch provider |
-| `/s` | Status |
-| `/q` | Quit |
-
-## Tips
-
-1. **Be specific**: "download 3 papers about GPT from arxiv" > "get some AI papers"
-2. **Start simple**: Test with Wikipedia or Google first
-3. **Use headless for speed**: `blackreach run --headless "your goal"`
-4. **Resume interrupted tasks**: `blackreach run --resume ID`
-
-## Troubleshooting
+## 3. Start it
 
 ```bash
-blackreach doctor  # Check system status
+uv run huginn serve
 ```
 
-**Ollama issues?** Make sure `ollama serve` is running.
+It listens on `127.0.0.1:7432`. Use `--port` for another port. Data goes to
+`~/.huginn`, or to `HUGINN_DATA_DIR`.
 
-**Browser issues?** Run `playwright install chromium`.
+## 4. Try it
 
-## Next Steps
+```bash
+KEY="$(cat ~/.config/huginn/api-key)"
+curl http://127.0.0.1:7432/health/ready
 
-- Read the full [README](README.md)
-- Explore `blackreach config` for more options
-- Check `blackreach status` to see memory stats
+# One page as Markdown
+curl -X POST http://127.0.0.1:7432/v1/scrape \
+  -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"url": "https://example.com", "formats": ["markdown"]}'
+
+# Only the passages of a page that fit a question
+curl -X POST http://127.0.0.1:7432/v1/evidence \
+  -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"query": "What does asyncio.gather return?", "urls": ["https://docs.python.org/3/library/asyncio-task.html"]}'
+```
+
+The command line works without a server:
+
+```bash
+uv run huginn scrape https://example.com
+uv run huginn doctor
+```
+
+## 5. Extraction needs a model
+
+```bash
+export HUGINN_LLM_PROVIDER=openai   # or anthropic, google, xai, ollama
+export OPENAI_API_KEY=...
+```
+
+Set these before you start the server.
+
+## When something fails
+
+| You see | It means |
+|---|---|
+| `search_engines_unavailable` | Web search needs StarSearch, which is not public yet |
+| 503 from `/v1/browser/sessions` | Browser sessions need StarSearch too |
+| 401 | The `Authorization: Bearer` header is missing or wrong |
+| `huginn doctor` says Chromium FAIL | Run `uv run playwright install chromium` |
+| `captcha_detected` | The site showed a bot check. Huginn does not try to pass it |

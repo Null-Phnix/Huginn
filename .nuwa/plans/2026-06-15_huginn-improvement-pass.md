@@ -1,6 +1,5 @@
-# Huginn Improvement Plan — 2026-06-15 Nüwa pass
+# Huginn Improvement Plan — 2026-06-15
 
-> Sandbox: `/home/phnix/.nuwa/sandboxes/huginn-20260615_015705/`
 > Source: github.com/Null-Phnix/Huginn @ main (v1.2.0)
 > Baseline: **343 tests pass** (311 outer + 32 inner) when both test dirs are collected; 6 network tests deselected.
 
@@ -119,9 +118,9 @@ Each task = one commit. Tests run between tasks. Nothing in `pyproject.toml` "al
 
 ## Deliverables reminder (per user prompt)
 
-- [ ] GitHub + vault recon summary → in vault project log
+- [ ] GitHub recon summary → in the project log
 - [ ] This plan → `.nuwa/plans/2026-06-15_huginn-improvement-pass.md` ✓
 - [ ] Exact repo changes → captured in commit history
-- [ ] Test results → captured in vault log
+- [ ] Test results → captured in the project log
 - [ ] Project log path → `02-Projects/Active/BlackCrawl.md` updated OR new sibling file in `02-Projects/Active/Huginn.md`
-- [ ] Remaining issues + next steps → in vault log
+- [ ] Remaining issues + next steps → in the project log

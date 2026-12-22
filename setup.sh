@@ -32,7 +32,9 @@ playwright install chromium --with-deps 2>/dev/null || playwright install chromi
 if [ ! -f .env ]; then
     echo "Creating .env from .env.example..."
     cp .env.example .env
-    echo "Please edit .env and set HUGINN_API_KEY"
+    echo "Edit .env before you start: point HUGINN_API_KEY_FILE at your own key file,"
+    echo "or remove it and set HUGINN_API_KEY. Without StarSearch, also set"
+    echo "HUGINN_BROWSER_BACKEND=playwright and remove HUGINN_STARSEARCH_TCP."
 fi
 
 # Create data dir
