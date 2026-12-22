@@ -121,6 +121,7 @@
 - A PDF that the browser was sent to is read like every other PDF. For a scan, the words "no extractable text" are no longer given as its text.
 
 ### Security
+- The container of `docker-compose.yml` has a read-only file system, no new privileges, and one capability in place of the default set. It can run as a normal user: set `HUGINN_CONTAINER_USER`. An existing volume needs one command first, see `docs/DOCKER.md`. Without the setting it runs as root, as before.
 - A page that StarSearch refuses because the site's certificate is not valid is the error `ssl_error`. It is asked for once, and Playwright, which would skip the check, does not step in. `skip_tls_verification` has no effect in StarSearch.
 - **A server without a key serves only this machine.** It refuses requests that call it by any name but `localhost` or a loopback address (421), and pages of other sites (403). A web page could reach it through a name that points at 127.0.0.1. `huginn serve` no longer starts on another address without a key. Nothing changes for a server with a key.
 - `robots.txt` is fetched only from public addresses, checked again at each redirect, like a page.

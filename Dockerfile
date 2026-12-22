@@ -23,6 +23,8 @@ ENV PATH="/app/.venv/bin:$PATH"
 # `--build-arg HUGINN_INSTALL_PLAYWRIGHT_BROWSER=1` together with the explicit
 # HUGINN_ALLOW_PLAYWRIGHT_FALLBACK setting; production Compose leaves this off.
 ARG HUGINN_INSTALL_PLAYWRIGHT_BROWSER=0
+# Not in root's home, so that any user of the container can start it.
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright
 RUN if [ "$HUGINN_INSTALL_PLAYWRIGHT_BROWSER" = "1" ]; then \
       python -m playwright install chromium --with-deps; \
     else \
@@ -34,8 +36,9 @@ COPY README.md LICENSE /app/
 COPY huginn/ /app/huginn/
 COPY prompts/ /app/prompts/
 
-# Create data directory
-RUN mkdir -p /data && chmod 755 /data
+# A new volume gets the owner of this folder, so a normal user can write to it.
+RUN useradd --uid 1000 --no-create-home --home-dir /data huginn \
+    && install -d -o 1000 -g 1000 -m 755 /data
 
 EXPOSE 7432
 
@@ -44,5 +47,8 @@ ENV HUGINN_PORT=7432
 
 # Install an immutable package into the image (creates the `huginn` CLI).
 RUN uv sync --locked --no-dev --no-editable
+
+# Libraries keep their caches in the home folder. The rest of the image can be read-only.
+ENV HOME=/data
 
 CMD ["huginn", "serve", "--host", "127.0.0.1", "--port", "7432"]

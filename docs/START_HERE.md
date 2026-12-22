@@ -15,6 +15,7 @@ them. The README lists
 |---|---|
 | Run it in a few minutes, without StarSearch | [QUICKSTART.md](QUICKSTART.md) |
 | Run the Compose service with StarSearch | [README, "With StarSearch"](../README.md#with-starsearch) |
+| See which rights the container has, or run it as a normal user | [DOCKER.md](DOCKER.md) |
 | See every endpoint and field | [openapi.yaml](openapi.yaml), or `/docs` on a running server |
 | Connect an agent over MCP | [mcp_server/README.md](../mcp_server/README.md) |
 | Call it from Python | [sdk/python/README.md](../sdk/python/README.md) |
