@@ -19,7 +19,7 @@ from huginn.circuit_breaker import CircuitBreaker
 from huginn.models import OutputFormat
 from huginn.scraper import Scraper
 
-PUBLIC = "127.0.0.2"
+PUBLIC, PRIVATE, DEAD = "127.0.0.2", "127.0.0.1", "127.0.0.3"
 
 
 @pytest.fixture
@@ -50,17 +50,19 @@ async def sites(monkeypatch):
 
     runners = []
 
-    async def serve(handler, host):
+    async def serve(handler, host, port=0):
         app = web.Application()
         app.router.add_route("*", "/{path:.*}", handler)
         runner = web.AppRunner(app)
         await runner.setup()
-        await web.TCPSite(runner, host, 0).start()
+        await web.TCPSite(runner, host, port).start()
         runners.append(runner)
         return runner.addresses[0][1]
 
-    inner = f"http://127.0.0.1:{await serve(private, '127.0.0.1')}/secret"
-    outer = f"http://public.example:{await serve(public, PUBLIC)}"
+    port = await serve(private, PRIVATE)
+    await serve(public, PUBLIC, port)  # The same port, for a name that leads to both.
+    inner = f"http://127.0.0.1:{port}/secret"
+    outer = f"http://public.example:{port}"
     scripts = {
         "moves": f"setTimeout(() => location.href = '{inner}', 100)",
         "frame": f"document.body.append(Object.assign(document.createElement('iframe'), {{src: '{inner}'}}))",
@@ -75,13 +77,17 @@ async def sites(monkeypatch):
     }
     look_up, require_global = socket.getaddrinfo, security._require_global_ip
 
+    names = {"public.example": [PUBLIC], "both.example": [PUBLIC, PRIVATE], "half-dead.example": [DEAD, PUBLIC]}
+    turns = []  # What turning.example leads to at each lookup, and then for good to the private address.
+
     def stand_in(host, *args, **kwargs):
         host = host.decode() if isinstance(host, bytes) else host
-        return look_up(PUBLIC if host == "public.example" else host, *args, **kwargs)
+        found = [turns.pop(0) if turns else PRIVATE] if host == "turning.example" else names.get(host, [host])
+        return [answer for address in found for answer in look_up(address, *args, **kwargs)]
 
     monkeypatch.setattr(socket, "getaddrinfo", stand_in)
-    monkeypatch.setattr(security, "_require_global_ip", lambda ip: None if ip == PUBLIC else require_global(ip))
-    yield SimpleNamespace(outer=outer, inner=inner, seen=seen, headers=headers, asked=asked)
+    monkeypatch.setattr(security, "_require_global_ip", lambda ip: None if ip in (PUBLIC, DEAD) else require_global(ip))
+    yield SimpleNamespace(outer=outer, inner=inner, port=port, seen=seen, headers=headers, asked=asked, turns=turns)
     for runner in runners:
         await runner.cleanup()
 
@@ -202,6 +208,122 @@ async def test_service_that_allows_private_addresses_reaches_them(sites, browser
     assert "Secret of the house" in (await Scraper(browser).scrape(f"{sites.outer}/direct", render_mode="light")).markdown
 
 
+async def _visit(browser, url, mode):
+    """Whatever comes of it. The test looks at who was asked."""
+    try:
+        return await Scraper(browser, CircuitBreaker()).scrape(url, render_mode=mode, max_retries=0)
+    except ValueError as refused:
+        assert "SSRF blocked non-public address" in str(refused)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("mode", ["light", "full"])
+@pytest.mark.parametrize("lookups", [1, 2, 3])
+async def test_name_that_changes_its_address_leads_to_no_private_one(sites, browser, mode, lookups):
+    sites.turns += [PUBLIC] * lookups
+    await _visit(browser, f"http://turning.example:{sites.port}/page", mode)
+    assert sites.seen == []
+    assert ("/page" in sites.asked) == (lookups > 1)  # The first lookup is a check before any visit.
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("mode", ["light", "full"])
+async def test_name_with_one_private_address_is_refused(sites, browser, mode):
+    assert await _visit(browser, f"http://both.example:{sites.port}/page", mode) is None
+    assert sites.seen == sites.asked == []
+
+
+@pytest.mark.integration
+async def test_dead_address_of_a_site_does_not_hold_up_the_other_one(sites, browser):
+    with socket.socket() as dead:
+        dead.bind((DEAD, sites.port))
+        dead.listen(0)
+        waiting = [socket.socket() for _ in range(4)]  # They fill its queue, so nobody else gets an answer.
+        for one in waiting:
+            one.setblocking(False)
+            one.connect_ex((DEAD, sites.port))
+        page = await asyncio.wait_for(read(browser, f"http://half-dead.example:{sites.port}/page"), 10)
+        for one in waiting:
+            one.close()
+    assert "For everyone" in page.markdown
+
+
+@pytest.mark.integration
+async def test_login_of_the_guard_never_reaches_a_site(sites, browser):
+    """The site keeps each connection open, although it was told that nothing follows."""
+    heard = []
+
+    async def serve(reader, writer):
+        try:
+            while head := await reader.readuntil(b"\r\n\r\n"):
+                heard.append(head)
+                body = b"<main><p>Kept open</p></main>" + b"".join(
+                    b"<script>fetch('/%d', {method: 'POST', body: 'word'})</script>" % n for n in range(8) if b"GET /page" in head
+                )
+                if b"POST" in head:
+                    heard.append(await reader.readexactly(4))
+                writer.write(b"HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 200 OK\r\nConnection: keep-alive\r\n")
+                writer.write(b"Content-Type: text/html\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+        except asyncio.IncompleteReadError:
+            writer.close()
+
+    server = await asyncio.start_server(serve, PUBLIC, 0)
+    page = await read(browser, f"http://public.example:{server.sockets[0].getsockname()[1]}/page")
+    server.close()
+    assert "Kept open" in page.markdown
+    assert heard.count(b"word") == 8
+    assert not any(b"proxy-" in part.lower() for part in heard)
+
+
+@pytest.mark.integration
+async def test_one_connection_to_the_guard_carries_one_request(browser, sites):
+    """Also when the site keeps it open. The second request has the login in it, for the guard alone."""
+    heard = []
+
+    async def keep_open(reader, writer):
+        while part := await reader.read(1000):
+            if not heard:
+                writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+            heard.append(part)
+        writer.close()
+
+    server = await asyncio.start_server(keep_open, PUBLIC, 0)
+    site = f"http://public.example:{server.sockets[0].getsockname()[1]}"
+    setting = await browser._guard(None)
+    login = base64.b64encode(f"{setting['username']}:{setting['password']}".encode()).decode()
+    asked = f"Host: public.example\r\nProxy-Authorization: Basic {login}\r\n"
+    reader, writer = await asyncio.open_connection("127.0.0.1", int(setting["server"].rsplit(":", 1)[1]))
+    writer.write(f"POST {site}/one HTTP/1.1\r\n{asked}Content-Length: 4\r\n\r\nword".encode())
+    answer = await reader.readuntil(b"\r\n\r\n")
+    assert b"connection: close" in answer.lower()
+    writer.write(f"GET {site}/two HTTP/1.1\r\n{asked}\r\n".encode())
+    await asyncio.wait_for(reader.read(), 5)
+    writer.close()
+    server.close()
+    sent = b"".join(heard)
+    assert sent.startswith(b"POST /one ") and sent.endswith(b"\r\n\r\nword")
+    assert b"Proxy-Authorization" not in sent
+
+
+@pytest.mark.parametrize("moment", ["after the actions", "while it is read"])
+async def test_page_that_moves_on_to_a_private_address_is_given_to_nobody(sites, monkeypatch, moment):
+    monkeypatch.delenv("HUGINN_STARSEARCH_TCP", raising=False)
+    page = AsyncMock(url=f"{sites.outer}/page")
+    page.evaluate.return_value = "text/html"
+    page.set_default_timeout = lambda timeout: None
+    scraper = scraper_with(page)
+
+    async def move_on(*_):
+        page.url = sites.inner
+        return "Secret of the house"
+
+    scraper.browser.execute_actions = move_on if moment == "after the actions" else AsyncMock()
+    scraper.browser.to_markdown.side_effect = move_on if moment == "while it is read" else None
+    with pytest.raises(ValueError, match="SSRF blocked non-public address: 127.0.0.1"):
+        await scraper.scrape(f"{sites.outer}/page", actions=[{"type": "wait"}], max_retries=0)
+    assert scraper.browser.extract_content.called == (moment == "while it is read")
+
+
 @pytest.fixture
 async def own_proxy():
     """The caller's proxy, as HTTP and SOCKS5 in one. It answers each request itself."""
@@ -221,7 +343,9 @@ async def own_proxy():
             writer.write(b"\x05\x00\x00\x01" + bytes(6))
             first = b""
         asked.append(first + await reader.readuntil(b"\r\n\r\n"))
-        body = b"<main><p>Through the proxy</p></main>"
+        body = b"<main><p>Through the proxy</p><img src=http://192.168.7.7/picture></main>"
+        if b"/direct" in asked[-1]:
+            writer.write(b"HTTP/1.1 302 Found\r\nLocation: http://192.168.7.7/direct\r\nContent-Length: 0\r\n\r\n")
         writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
         await writer.drain()
         writer.close()
@@ -249,6 +373,14 @@ async def test_browser_still_goes_through_the_proxy_of_the_caller(sites, browser
     with pytest.raises(ValueError, match="SSRF blocked"):
         await read(browser, "http://127.0.0.1:9/", proxy=proxy)
     assert len(own_proxy.asked) == asked
+    assert b"192.168.7.7" not in sent  # The picture on the page.
+
+
+async def test_light_mode_asks_the_proxy_of_the_caller_for_no_private_address(sites, own_proxy):
+    proxy = {"server": f"http://127.0.0.1:{own_proxy.port}"}
+    with pytest.raises(ValueError, match="SSRF blocked non-public address: 192.168.7.7"):
+        await scraper_with(None).scrape("http://public.example/direct", render_mode="light", proxy=proxy, max_retries=0)
+    assert len(own_proxy.asked) == 1
 
 
 @pytest.mark.integration
