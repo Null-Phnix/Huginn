@@ -295,8 +295,8 @@ class TestRoute:
         monkeypatch.setattr(evidence_module, "_too_slow", {})
         read_page, slow = evidence_router._do_scrape, "https://a.example/a"
 
-        async def scrape(request, req, config):
-            answer = await read_page(request, req, config)
+        async def scrape(req, config):
+            answer = await read_page(req, config)
             code = UnreadablePageError.because(StarSearchTimeoutError("navigate", "NavigationTimeout"), slow).code
             return ScrapeResponse(success=False, error="Timed out", error_code=code) if req.url == slow else answer
 

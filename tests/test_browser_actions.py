@@ -85,13 +85,7 @@ async def chromium():
 
 
 @pytest.fixture
-def features():
-    """What the daemon can do beyond the oldest one."""
-    return []
-
-
-@pytest.fixture
-async def scrape(chromium, monkeypatch, features):
+async def scrape(chromium, monkeypatch):
     async def carry_out(page, asked):
         name = asked.get("cmd")
         if name == "new_session":
@@ -152,7 +146,6 @@ async def scrape(chromium, monkeypatch, features):
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("features", [[], ["press_key"]], ids=["events", "real key"])
 @pytest.mark.parametrize(
     ("page", "text"),
     [
