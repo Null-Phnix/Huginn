@@ -8,7 +8,7 @@ import traceback
 from typing import Any, Optional
 from urllib.parse import SplitResult, unquote, urlsplit, urlunsplit
 
-from .errors import StarSearchError, text_of
+from .errors import CertificateInvalidError, StarSearchError, text_of
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 _NET_CODE = re.compile(r"net::(ERR_[A-Z0-9_]+)")
@@ -153,7 +153,7 @@ def own_words(exc: BaseException, address: Any = None) -> str:
     kind = type(exc)
     library = kind.__module__.partition(".")[0]
     text = text_of(exc)
-    if isinstance(exc, StarSearchError):
+    if isinstance(exc, (StarSearchError, CertificateInvalidError)):
         said = exc.public
     elif library == "huginn":
         return text or kind.__name__
@@ -163,7 +163,8 @@ def own_words(exc: BaseException, address: Any = None) -> str:
     known = [f"net::{code}" for code in _NET_CODE.findall(text) if code in _NET_CODES]
     code = f"HTTP {status}" if status else "".join(known[:1])
     site = origin(address)
-    return said + (f" ({code})" if code else "") + (f" at {site[1]}" if site else "")
+    advice = getattr(exc, "advice", "")
+    return said + (f" ({code})" if code else "") + (f" at {site[1]}" if site else "") + (f". {advice}" if advice else "")
 
 
 def own_words_and_place(exc: BaseException) -> str:

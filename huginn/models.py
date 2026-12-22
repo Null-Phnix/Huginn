@@ -183,6 +183,13 @@ class DistillOptions(FirecrawlOptions):
     )
 
 
+SKIP_TLS_VERIFICATION = (
+    "Read a site whose certificate is not valid, such as a self-signed one. Only Playwright can do that. "
+    "StarSearch always checks the certificate, and the page fails with ssl_error. "
+    'Where StarSearch runs, render_mode "light" lets Playwright read the page, unless the server turned that off.'
+)
+
+
 class ScrapeOptions(FirecrawlOptions):
     """Options passed to scrape during crawl."""
 
@@ -202,7 +209,7 @@ class ScrapeOptions(FirecrawlOptions):
     )
     cookies: Optional[Dict[str, str]] = None
     location: Optional[Location] = None
-    skip_tls_verification: bool = Field(True, alias="skipTlsVerification")
+    skip_tls_verification: bool = Field(False, alias="skipTlsVerification", description=SKIP_TLS_VERIFICATION)
     mobile: bool = False
     block_ads: bool = Field(False, alias="blockAds")
     remove_base64_images: bool = Field(False, alias="removeBase64Images")
@@ -243,15 +250,7 @@ class ScrapeRequest(FirecrawlRequest):
         "auto",
         description="Rendering mode: auto, full (configured browser), starsearch (forced/fail-closed), light (httpx)",
     )
-    # Firecrawl parity: skip TLS certificate verification. Default True
-    # to match Huginn's historical hardcoded `ignore_https_errors=True`
-    # (self-signed certs and broken CA chains have always worked in
-    # Huginn; this keeps that working). Set False for stricter security.
-    skip_tls_verification: bool = Field(
-        True,
-        alias="skipTlsVerification",
-        description="Skip TLS certificate verification. Default True (matches Firecrawl). StarSearch always checks the certificate.",
-    )
+    skip_tls_verification: bool = Field(False, alias="skipTlsVerification", description=SKIP_TLS_VERIFICATION)
     # Firecrawl parity: auto-generate a 1-2 sentence summary of the page
     summary: bool = Field(
         False,

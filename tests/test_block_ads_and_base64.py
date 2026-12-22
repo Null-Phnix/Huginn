@@ -56,7 +56,6 @@ class TestBlockAds:
         from huginn.scraper import Scraper
 
         mock_browser = AsyncMock()
-        mock_browser.ignore_https_errors = True
         mock_context = MagicMock()
         mock_context.set_extra_http_headers = AsyncMock()
         mock_page = MagicMock()
@@ -146,7 +145,6 @@ class TestRemoveBase64Images:
         )
 
         mock_browser = AsyncMock()
-        mock_browser.ignore_https_errors = True
         mock_context = MagicMock()
         mock_context.set_extra_http_headers = AsyncMock()
         mock_browser.new_context = AsyncMock(return_value=mock_context)
@@ -182,7 +180,6 @@ class TestRemoveBase64Images:
         markdown_with_b64 = "Look at ![img](data:image/png;base64,iVBORw0KGgo=)"
 
         mock_browser = AsyncMock()
-        mock_browser.ignore_https_errors = True
         mock_context = MagicMock()
         mock_context.set_extra_http_headers = AsyncMock()
         mock_browser.new_context = AsyncMock(return_value=mock_context)

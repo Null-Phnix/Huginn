@@ -130,7 +130,6 @@ class TestScraperMobileWiring:
 
         # Mock the entire browser manager
         mock_browser = AsyncMock()
-        mock_browser.ignore_https_errors = True
         mock_context = MagicMock()
         mock_context.set_extra_http_headers = AsyncMock()
         mock_browser.new_context = AsyncMock(return_value=mock_context)
@@ -165,7 +164,6 @@ class TestScraperMobileWiring:
         from huginn.scraper import Scraper
 
         mock_browser = AsyncMock()
-        mock_browser.ignore_https_errors = True
         mock_context = MagicMock()
         mock_context.set_extra_http_headers = AsyncMock()
         mock_browser.new_context = AsyncMock(return_value=mock_context)

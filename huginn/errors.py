@@ -56,18 +56,25 @@ class StarSearchError(HuginnRuntimeError):
         self.public = f"StarSearch {command} failed: {kind if kind in _DAEMON_KINDS else 'no known kind of error'}"
 
 
-class CertificateInvalidError(StarSearchError):
-    """The site's certificate is not valid, and the browser did not load the page.
+class CertificateInvalidError(HuginnRuntimeError):
+    """The site's certificate is not valid, and the page was not loaded.
 
     Asking again gives the same answer. No other browser is asked either, because it could skip the check.
+    *advice* tells the caller how the page can be read without the check, or why it cannot.
     """
 
-    def __init__(self, command: str, error: Any, detail: Any = None):
-        super().__init__(command, error, detail)
-        self.public = "The site's certificate is not valid, so the page was not loaded"
+    public = "The site's certificate is not valid, so the page was not loaded"
+    advice = ""
 
 
-def daemon_error(command: str, error: Any, detail: Any = None) -> StarSearchError:
+def certificate_refusal(exc: BaseException) -> CertificateInvalidError | None:
+    """The error to raise when Chromium or Python's own TLS refused the site's certificate."""
+    text = text_of(exc)
+    refused = "net::ERR_CERT_" in text or "CERTIFICATE_VERIFY_FAILED" in text
+    return CertificateInvalidError(text) if refused else None
+
+
+def daemon_error(command: str, error: Any, detail: Any = None) -> HuginnRuntimeError:
     """The error for a command that the daemon refused."""
-    kind = CertificateInvalidError if error == "CertificateInvalid" else StarSearchError
-    return kind(command, error, detail)
+    refused = StarSearchError(command, error, detail)
+    return CertificateInvalidError(text_of(refused)) if error == "CertificateInvalid" else refused

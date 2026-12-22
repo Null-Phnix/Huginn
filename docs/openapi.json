@@ -8039,7 +8039,8 @@
           "skipTlsVerification": {
             "type": "boolean",
             "title": "Skiptlsverification",
-            "default": true
+            "description": "Read a site whose certificate is not valid, such as a self-signed one. Only Playwright can do that. StarSearch always checks the certificate, and the page fails with ssl_error. Where StarSearch runs, render_mode \"light\" lets Playwright read the page, unless the server turned that off.",
+            "default": false
           },
           "mobile": {
             "type": "boolean",
@@ -8245,8 +8246,8 @@
           "skipTlsVerification": {
             "type": "boolean",
             "title": "Skiptlsverification",
-            "description": "Skip TLS certificate verification. Default True (matches Firecrawl). StarSearch always checks the certificate.",
-            "default": true
+            "description": "Read a site whose certificate is not valid, such as a self-signed one. Only Playwright can do that. StarSearch always checks the certificate, and the page fails with ssl_error. Where StarSearch runs, render_mode \"light\" lets Playwright read the page, unless the server turned that off.",
+            "default": false
           },
           "summary": {
             "type": "boolean",

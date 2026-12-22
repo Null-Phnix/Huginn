@@ -31,7 +31,7 @@ from .documents import (
     looks_like_pdf_url,
 )
 from .domain_rate_limiter import DomainRateLimiter, get_domain_rate_limiter
-from .errors import CertificateInvalidError, HuginnRuntimeError, text_of
+from .errors import CertificateInvalidError, HuginnRuntimeError, certificate_refusal, text_of
 from .models import OutputFormat, ScrapeData
 from .pdf import extract_pdf_text
 from .selector_memory import SelectorMemory, get_selector_memory
@@ -243,6 +243,11 @@ def detect_render_mode(
 
 # ── Retry configuration ──────────────────────────────────────────────────────
 
+# How to read a site whose certificate is not valid.
+_TO_SKIP_ASK = "Send skip_tls_verification: true to read it without the check"
+_HOW_TO_SKIP = 'StarSearch always checks certificates. render_mode "light" can read the page without the check, with Playwright'
+_NO_WAY_TO_SKIP = "skip_tls_verification has no effect on this server, because StarSearch always checks certificates"
+
 DEFAULT_MAX_RETRIES = 2  # Total attempts = max_retries + 1
 RETRY_BACKOFFS = [1, 2, 4, 8, 16, 32]  # Seconds: exponential up to 32s
 
@@ -420,7 +425,7 @@ class Scraper:
         max_retries: int = DEFAULT_MAX_RETRIES,
         scroll: bool = False,
         render_mode: str = "auto",
-        skip_tls_verification: bool = True,
+        skip_tls_verification: bool = False,
         summary: bool = False,
         mobile: bool = False,
         block_ads: bool = False,
@@ -438,11 +443,8 @@ class Scraper:
         The circuit breaker (if configured) prevents hammering domains that are
         returning persistent errors, protecting both the target and our resources.
 
-        ``skip_tls_verification`` defaults to True for Firecrawl parity
-        + backward compat with Huginn's historical hardcoded
-        ``ignore_https_errors=True``. Pass False for stricter TLS
-        verification (e.g. when scraping sites you don't control and
-        don't want to be MITM'd).
+        ``skip_tls_verification`` lets Playwright read a site whose certificate
+        is not valid. StarSearch and the plain HTTP request always check it.
         """
         from .security import refuse_credentials, validate_public_url
 
@@ -592,7 +594,6 @@ class Scraper:
                 ("headers", bool(headers)),
                 ("mobile", mobile),
                 ("block_ads", block_ads),
-                ("strict_tls", not skip_tls_verification),
             )
             if enabled
         ]
@@ -712,6 +713,8 @@ class Scraper:
                 raise FileDownloadError(url, failed_download) from download
             except Exception as e:
                 # After a refusal no other browser asks the same host. Playwright would skip the certificate check.
+                if isinstance(e, CertificateInvalidError) and skip_tls_verification:
+                    e.advice = _NO_WAY_TO_SKIP if starsearch_backend and not allow_playwright_fallback else _HOW_TO_SKIP
                 refused = isinstance(e, CertificateInvalidError) or ss is not None and (ss.metadata or {}).get("status_code") == 429
                 if starsearch_enforced or refused:
                     raise
@@ -759,24 +762,23 @@ class Scraper:
                     else:
                         logger.info(f"Lightweight scrape returned thin content ({len(result.markdown)} chars), falling back to full browser")
             except Exception as e:
+                if starsearch_enforced and (refused := certificate_refusal(e)):  # Playwright may not step in.
+                    refused.advice = _NO_WAY_TO_SKIP if skip_tls_verification else ""
+                    raise refused from e
                 logger.warning(f"Lightweight scrape failed for {shown(url)}: {own_words(e)}, falling back to full browser")
         # Fall through to full browser rendering for unsupported StarSearch
         # options, explicit full mode without StarSearch, or failed light mode.
 
         last_error = None
         pdf_text: Optional[str] = None  # extracted if page is PDF
-        # Firecrawl parity: skip TLS certificate verification.
-        # Stored on BrowserManager so new_context() can read it via getattr()
-        # without needing the param threaded through every call site.
-        self.browser.ignore_https_errors = skip_tls_verification
         # Firecrawl parity: mobile device emulation. When mobile=True,
         # pass the iPhone 13 device descriptor to Playwright's
         # new_context() so the browser uses mobile viewport / UA / touch.
         device = _MOBILE_DEVICE if mobile else None
         for attempt in range(max_retries + 1):
-            context = None
+            context, answered = None, 0
             try:
-                context_kwargs: Dict[str, Any] = {"proxy": proxy, "device": device}
+                context_kwargs: Dict[str, Any] = {"proxy": proxy, "device": device, "ignore_https_errors": skip_tls_verification}
                 languages = (location or {}).get("languages") or []
                 if languages:
                     context_kwargs["locale"] = str(languages[0])
@@ -816,10 +818,12 @@ class Scraper:
                 if asyncio.iscoroutine(result):
                     await result
                 success = await self.browser.navigate(page, url)
+                # Read now: another request may put its own status there during the next wait.
+                answered = self.browser.last_status_code
                 if not success:
                     # Keep a real HTTP error status (404, 403, ...) when the server answered;
                     # 500 "Navigation failed" only means no response at all.
-                    status = getattr(self.browser, "last_status_code", 0)
+                    status = answered
                     if isinstance(status, int) and status >= 400:
                         landed = getattr(self.browser, "last_url", None)
                         known = web_parts(landed) is not None
@@ -882,7 +886,7 @@ class Scraper:
                 content = await self.browser.extract_content(page)
 
                 # Get actual HTTP status from the navigation response
-                status_code = self.browser.last_status_code or 200
+                status_code = answered or 200
                 current_url = content.get("url", url)
 
                 result = ScrapeData(metadata={
@@ -924,6 +928,10 @@ class Scraper:
                     url, result, remove_base64_images, change_tracking, backend="playwright"
                 )
 
+            except CertificateInvalidError as refused:
+                refused.advice = _TO_SKIP_ASK
+                raise
+
             except asyncio.TimeoutError as e:
                 error_type, status = classify_error(e)
                 last_error = e
@@ -945,7 +953,7 @@ class Scraper:
                 logger.warning(f"Scrape attempt {attempt + 1}/{max_retries + 1} failed for {shown(url)}: {error_type} ({status})")
                 # Don't retry captcha, paywall, or client errors
                 if error_type in ("captcha", "paywall", "client_error"):
-                    resolved_status = self.browser.last_status_code if self.browser.last_status_code else status
+                    resolved_status = answered or status
                     return ScrapeData(
                         metadata={
                             "url": url,
@@ -955,7 +963,7 @@ class Scraper:
                         }
                     )
                 if error_type == "rate_limited":
-                    resolved_status = self.browser.last_status_code if self.browser.last_status_code else status
+                    resolved_status = answered or status
                     # Rate limited: still retry, but with longer backoff and proxy rotation
                     if attempt < max_retries:
                         backoff = RETRY_BACKOFFS[min(attempt + 1, len(RETRY_BACKOFFS) - 1)]
@@ -982,7 +990,7 @@ class Scraper:
                     await asyncio.sleep(backoff)
                     continue
                 # All retries exhausted
-                resolved_status = self.browser.last_status_code if self.browser.last_status_code else status
+                resolved_status = answered or status
                 return ScrapeData(
                     metadata={
                         "url": url,

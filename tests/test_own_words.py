@@ -215,8 +215,8 @@ _MAY_QUOTE = {
 }
 
 
-# These read the text to decide something, and give none of it away.
-_DECIDES = {"classify_error", "_classify_engine_error", "own_words", "text_of", "daemon_category"}
+# These read the text to decide something, and give none of it away. _command_error takes two numbers out of it.
+_DECIDES = {"_command_error", "certificate_refusal", "classify_error", "_classify_engine_error", "own_words", "text_of", "daemon_category"}
 
 
 def test_no_other_place_passes_the_text_of_an_error_on():

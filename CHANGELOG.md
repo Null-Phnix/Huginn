@@ -20,6 +20,7 @@
 - `huginn doctor` also checks the key of the configured model, change tracking, webhook signatures and the server.
 
 ### Changed
+- `skip_tls_verification` is now `false` unless you ask for it. It was `true`, so a site with a self-signed or expired certificate was read without a word. It now answers `ssl_error`. Send `true` for a site you trust. StarSearch always checks, and the error then says which `render_mode` can skip the check.
 - Huginn calls itself `Huginn/<version>` everywhere. The `User-Agent` named an address that is not a page of this project.
 - `/v1/evidence` returns up to 5,000 characters for each page by default, up from 2,500. More answers are in the text, and the whole reply is about twice as long. Send `chars_per_source: 2500` for the old size.
 - Without web search, `/v1/evidence` asks the Wikipedia in the language of the question (German, French, Spanish, Italian, Portuguese, Dutch, or else English).
@@ -76,6 +77,7 @@
 - The cache holds at most 100 MB and 10,000 pages. The oldest leave first, and an expired page leaves without anybody asking for it.
 
 ### Fixed
+- Two requests at the same time could swap their `skip_tls_verification`, and one page could get the status of another. Each now keeps its own.
 - A failed `click`, `type`, `scroll`, `evaluate`, `go_back` or `go_forward` in a browser session is no longer marked `retryable`, because it may have been done. A text that was typed only in part has the code `type_incomplete` and says how much was typed.
 - The action `press` of `/v1/scrape` presses a real key when StarSearch can, so Enter submits a form. With an older StarSearch it works as before.
 - **Schedules fire.** None ever did, and `GET /v1/schedule` failed as soon as one existed. A schedule made with `enabled: false` is stored, `sweep` works as a `job_type`, and a long job no longer holds up the other schedules. Pause and resume a schedule from an older version once, to give it a next run. Resume answers 400 when the schedule can never run.
@@ -122,7 +124,7 @@
 
 ### Security
 - The container of `docker-compose.yml` has a read-only file system, no new privileges, and one capability in place of the default set. It can run as a normal user: set `HUGINN_CONTAINER_USER`. An existing volume needs one command first, see `docs/DOCKER.md`. Without the setting it runs as root, as before.
-- A page that StarSearch refuses because the site's certificate is not valid is the error `ssl_error`. It is asked for once, and Playwright, which would skip the check, does not step in. `skip_tls_verification` has no effect in StarSearch.
+- A page that StarSearch refuses because the site's certificate is not valid is the error `ssl_error`. It is asked for once, and Playwright does not step in.
 - **A server without a key serves only this machine.** It refuses requests that call it by any name but `localhost` or a loopback address (421), and pages of other sites (403). A web page could reach it through a name that points at 127.0.0.1. `huginn serve` no longer starts on another address without a key. Nothing changes for a server with a key.
 - `robots.txt` is fetched only from public addresses, checked again at each redirect, like a page.
 - Pages stand between markers with a random code in what a model is asked, so that a page cannot pass for the question or for another page.

@@ -373,7 +373,7 @@ async def daemon_command(payload: dict, timeout: float = 30.0) -> dict:
                 pass
 
 
-def _response_error(response: dict, command: str) -> StarSearchError:
+def _response_error(response: dict, command: str) -> HuginnRuntimeError:
     return daemon_error(command, response.get("error"), response.get("detail"))
 
 
