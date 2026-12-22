@@ -20,6 +20,7 @@
 - `huginn doctor` also checks the key of the configured model, change tracking, webhook signatures and the server.
 
 ### Changed
+- The README starts with a request and its real answer. The API is now in `docs/API.md` and the settings are in `docs/SETTINGS.md`.
 - The extras `openai`, `anthropic`, `google` and `all` are gone. Nothing used them: extraction calls the model over HTTP. `click` and `rich`, which the command line needs, are named as dependencies.
 - The log has one line for each request, such as `POST /v1/scrape 200 in 812 ms`. It names the route and never the query, so the access log of `uvicorn` is off in `huginn serve`. `/v1/metrics` counts by the same route, such as `GET /health`. It said `GET GET /health`.
 - `skip_tls_verification` is now `false` unless you ask for it. It was `true`, so a site with a self-signed or expired certificate was read without a word. It now answers `ssl_error`. Send `true` for a site you trust. StarSearch always checks, and the error then says which `render_mode` can skip the check.
@@ -79,6 +80,7 @@
 - The cache holds at most 100 MB and 10,000 pages. The oldest leave first, and an expired page leaves without anybody asking for it.
 
 ### Fixed
+- `benchmarks/bench.py` saves its result. It crashed just before that. The README has new measured numbers: the old ones said less memory than the program printed.
 - Two requests at the same time could swap their `skip_tls_verification`, and one page could get the status of another. Each now keeps its own.
 - A failed `click`, `type`, `scroll`, `evaluate`, `go_back` or `go_forward` in a browser session is no longer marked `retryable`, because it may have been done. A text that was typed only in part has the code `type_incomplete` and says how much was typed.
 - The action `press` of `/v1/scrape` presses a real key when StarSearch can, so Enter submits a form. With an older StarSearch it works as before.

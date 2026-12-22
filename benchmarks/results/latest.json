@@ -1,15 +1,16 @@
 {
-  "timestamp": "2026-05-09T04:14:35.144222",
-  "huginn_version": "1.2.0",
+  "date": "2026-12-22",
+  "machine": "Linux x86_64, 16 CPU threads, Python 3.13.12",
+  "huginn_version": "1.3.0",
   "results": [
     {
       "name": "chain-10",
       "pages": 10,
       "concurrency": 1,
       "depth": 10,
-      "elapsed_sec": 0.001,
-      "pages_per_sec": 6944.54,
-      "peak_mb": 0.02,
+      "elapsed_sec": 0.019,
+      "pages_per_sec": 520.45,
+      "peak_mb": 0.29,
       "errors": 0
     },
     {
@@ -17,9 +18,9 @@
       "pages": 10,
       "concurrency": 3,
       "depth": 10,
-      "elapsed_sec": 0.051,
-      "pages_per_sec": 194.27,
-      "peak_mb": 0.02,
+      "elapsed_sec": 0.02,
+      "pages_per_sec": 507.97,
+      "peak_mb": 0.29,
       "errors": 0
     },
     {
@@ -27,9 +28,9 @@
       "pages": 50,
       "concurrency": 3,
       "depth": 50,
-      "elapsed_sec": 0.056,
-      "pages_per_sec": 898.88,
-      "peak_mb": 0.05,
+      "elapsed_sec": 0.028,
+      "pages_per_sec": 1763.26,
+      "peak_mb": 0.29,
       "errors": 0
     },
     {
@@ -37,9 +38,9 @@
       "pages": 50,
       "concurrency": 5,
       "depth": 50,
-      "elapsed_sec": 0.056,
-      "pages_per_sec": 896.19,
-      "peak_mb": 0.04,
+      "elapsed_sec": 0.021,
+      "pages_per_sec": 2411.49,
+      "peak_mb": 0.29,
       "errors": 0
     },
     {
@@ -47,9 +48,9 @@
       "pages": 15,
       "concurrency": 1,
       "depth": 3,
-      "elapsed_sec": 0.052,
-      "pages_per_sec": 287.08,
-      "peak_mb": 0.02,
+      "elapsed_sec": 0.018,
+      "pages_per_sec": 841.35,
+      "peak_mb": 0.28,
       "errors": 0
     },
     {
@@ -57,9 +58,9 @@
       "pages": 15,
       "concurrency": 3,
       "depth": 3,
-      "elapsed_sec": 0.052,
-      "pages_per_sec": 288.61,
-      "peak_mb": 0.02,
+      "elapsed_sec": 0.019,
+      "pages_per_sec": 808.45,
+      "peak_mb": 0.28,
       "errors": 0
     },
     {
@@ -67,9 +68,9 @@
       "pages": 40,
       "concurrency": 3,
       "depth": 3,
-      "elapsed_sec": 0.054,
-      "pages_per_sec": 737.57,
-      "peak_mb": 0.03,
+      "elapsed_sec": 0.022,
+      "pages_per_sec": 1843.59,
+      "peak_mb": 0.29,
       "errors": 0
     },
     {
@@ -77,9 +78,9 @@
       "pages": 40,
       "concurrency": 5,
       "depth": 3,
-      "elapsed_sec": 0.054,
-      "pages_per_sec": 737.05,
-      "peak_mb": 0.04,
+      "elapsed_sec": 0.019,
+      "pages_per_sec": 2074.95,
+      "peak_mb": 0.29,
       "errors": 0
     },
     {
@@ -87,9 +88,9 @@
       "pages": 21,
       "concurrency": 1,
       "depth": 2,
-      "elapsed_sec": 0.052,
-      "pages_per_sec": 402.02,
-      "peak_mb": 0.02,
+      "elapsed_sec": 0.018,
+      "pages_per_sec": 1138.6,
+      "peak_mb": 0.28,
       "errors": 0
     },
     {
@@ -97,9 +98,9 @@
       "pages": 21,
       "concurrency": 5,
       "depth": 2,
-      "elapsed_sec": 0.053,
-      "pages_per_sec": 399.97,
-      "peak_mb": 0.03,
+      "elapsed_sec": 0.019,
+      "pages_per_sec": 1093.09,
+      "peak_mb": 0.29,
       "errors": 0
     },
     {
@@ -107,9 +108,9 @@
       "pages": 51,
       "concurrency": 5,
       "depth": 2,
-      "elapsed_sec": 0.055,
-      "pages_per_sec": 924.15,
-      "peak_mb": 0.04,
+      "elapsed_sec": 0.028,
+      "pages_per_sec": 1845.02,
+      "peak_mb": 0.29,
       "errors": 0
     },
     {
@@ -117,9 +118,9 @@
       "pages": 101,
       "concurrency": 5,
       "depth": 2,
-      "elapsed_sec": 0.06,
-      "pages_per_sec": 1671.81,
-      "peak_mb": 0.09,
+      "elapsed_sec": 0.047,
+      "pages_per_sec": 2150.94,
+      "peak_mb": 0.29,
       "errors": 0
     }
   ]
