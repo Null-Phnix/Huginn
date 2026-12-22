@@ -30,6 +30,7 @@ from .web_address import cut, parts_of, without_credentials
 MASK = "***"
 _SHORTEST_SECRET = 8  # A shorter one stands in too many ordinary words.
 _LONGER_THAN_A_WORD = 16
+_LEVELS = 3  # Of addresses in an address. Without an end, a long one could give thousands of long secrets to search for.
 # What the name of a secret holds, as a whole word or anywhere in it.
 _SECRET_WORDS = frozenset("key sig auth oauth session sid code pass pwd jwt hmac otp pin ticket bearer cookie saml".split())
 _SECRET_PARTS = re.compile(
@@ -77,15 +78,17 @@ def _forms(value: str) -> set[str]:
 def _secrets_of(address: str) -> set[str]:
     """The user name, the password and each value whose name says that it is a secret, also of an address in the address."""
     found: set[str] = set()
-    addresses = [address]
-    for one in addresses:  # It grows.
-        site, _, query, fragment = cut(one)
-        for part in site.partition("//")[2].rpartition("@")[0].split(":", 1):
-            found |= _forms(part)
-        for name, _, value in _pairs(query) + _pairs(fragment):
-            if _names_a_secret(name):
-                found |= _forms(value) | _forms(_SCHEME.sub("", value))
-            addresses += [unquote(value)] if value else []
+    level = [address]
+    for _ in range(_LEVELS + 1):
+        values = []
+        for site, _, query, fragment in map(cut, level):
+            for part in site.partition("//")[2].rpartition("@")[0].split(":", 1):
+                found |= _forms(part)
+            for name, _, value in _pairs(query) + _pairs(fragment):
+                values.append(value)
+                if _names_a_secret(name):
+                    found |= _forms(value) | _forms(_SCHEME.sub("", value))
+        level = [unquote(value) for value in values if value]
     return found
 
 

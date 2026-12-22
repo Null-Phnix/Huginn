@@ -19,7 +19,7 @@ import pytest
 from huginn import job_store, memory, tasks, watcher
 from huginn.errors import HuginnRuntimeError, HuginnValueError
 from huginn.job_store import JobStore
-from huginn.masking import GivenAddresses, without_values
+from huginn.masking import GivenAddresses, _secrets_of, without_values
 from huginn.researcher import Citation, ResearchReport
 from huginn.scheduler import _HANDLERS
 from huginn.state import get_state
@@ -470,6 +470,11 @@ async def test_secret_goes_from_the_whole_request_and_only_the_webhook_waits(con
         "url": HOME, "urls": [f"{HOME}?token=***", f"{HOME}items/***"], "exclude_paths": ["/***/"], "webhook_url": asked["webhook_url"],
     }
     assert "long-secret" not in shown and "long-secret" not in _request_of(config, job_id)
+
+
+def test_secret_is_found_three_addresses_deep_and_a_deeper_one_costs_nothing():
+    assert GivenAddresses([f"{HOME}{'?next=/in' * 3}?token=abcdefgh"]).hide("It is abcdefgh") == "It is ***"
+    assert len(_secrets_of(f"{HOME}{'?token=abcdefgh' * 2000}")) < 10
 
 
 def test_webhook_of_a_request_that_is_nested_too_deep_is_kept():
