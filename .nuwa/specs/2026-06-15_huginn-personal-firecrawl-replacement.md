@@ -2,9 +2,7 @@
 
 > Starting reference point. Re-read before any work in this thread.
 >
-> **Author:** Nüwa (M3)
 > **Date:** 2026-06-15
-> **For:** Josii
 > **Status:** active direction
 
 ---
@@ -94,6 +92,5 @@ The "never think about Firecrawl again" stuff. Each is real work:
 
 ## Open questions for you
 
-- Default LLM model for extraction? (You use Claude Opus 4.8 for Nabu. Worth using the same here for consistency?)
-- Repo URL — push `nuwa/huginn-2026-06-15-pass` to `Null-Phnix/Huginn` as a PR? Or keep it local for now?
-- Vault log destination — update existing `02-Projects/Active/BlackCrawl.md` (which is also the Huginn note) or create separate `02-Projects/Active/Huginn.md`?
+- Default LLM model for extraction?
+- Repo URL — push the branch to `Null-Phnix/Huginn` as a PR? Or keep it local for now?

@@ -1,5 +1,5 @@
 """
-Regression tests for Scriptorium blackreach#2.
+Regression tests for fetch redirects and get_content selectors.
 
 - The fetch plane reported every StarSearch page as the requested URL with
   HTTP 200, so a delisted product that 302'd to a category page looked like a
@@ -481,7 +481,7 @@ class TestSessionGetContentSelector:
 
     @pytest.mark.parametrize("selector", ["", "   "])
     async def test_empty_selector_is_a_422_not_the_whole_page(self, session, selector):
-        """Anubis review: "" was falsy, skipped, and returned the whole page."""
+        """An empty selector was falsy, skipped, and returned the whole page."""
         sent, replies = session
         replies.append({"ok": True, "result": {"html": self.PAGE, "text": "..."}})
 

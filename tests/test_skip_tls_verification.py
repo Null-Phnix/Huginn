@@ -6,8 +6,8 @@ When true, the browser context is created with `ignore_https_errors: True`
 so self-signed certs and broken CA chains work.
 
 Huginn historically hardcoded `ignore_https_errors: True` in new_context()
-(line 364 of browser.py pre-Nüwa-pass). That made the feature "always on"
-without an API. The Nüwa pass made it explicit, request-controllable, and
+(line 364 of browser.py before version 1.3). That made the feature "always on"
+without an API. It is now explicit, request-controllable, and
 default-on (matches Firecrawl's actual default, preserves the historical
 Huginn behavior for any existing user).
 """

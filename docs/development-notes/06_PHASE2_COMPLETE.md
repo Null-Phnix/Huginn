@@ -170,7 +170,7 @@ generate_selectors("search box")  # NLP → CSS
 ## Testing the Complete System
 
 ```bash
-cd /mnt/WorkDrive/AI_Projects/Blackreach
+cd /path/to/Blackreach
 
 # Run a simple test
 python blackreach.py "go to wikipedia and search for cats"
