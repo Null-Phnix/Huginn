@@ -5391,6 +5391,13 @@ components:
           - $ref: '#/components/schemas/ErrorCode'
           - type: 'null'
           description: Machine-readable error code
+        retryable:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Retryable
+          description: false when the actions may have been done, so that a repeat
+            can do them twice. Otherwise not given
         cached:
           type: boolean
           title: Cached
@@ -5771,7 +5778,8 @@ components:
           title: Metadata
           description: 'What the engine and the page say. When the page could not
             be read: error and error_code, and status_code and blocked_by when they
-            are known.'
+            are known. retryable is false when the actions of scrape_options may have
+            been done.'
       type: object
       title: SearchResultItem
       description: Single search result with scraped content.

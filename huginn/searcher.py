@@ -29,6 +29,7 @@ from .models import (
     SearchMetadata,
     SearchResultItem,
 )
+from .page_actions import ActionsMayBeDoneError
 from .question import search_words
 from .reading import fair_share
 from .scraper import Scraper
@@ -643,7 +644,7 @@ class Searcher:
                     if failure:
                         status, message = failure
                         page = (data.metadata or {}) if data else {}
-                        why = {name: page[name] for name in ("status_code", "blocked_by") if page.get(name)}
+                        why = {name: page[name] for name in ("status_code", "blocked_by", "retryable") if page.get(name) is not None}
                         return unread(HuginnRuntimeError(message), error_code=failure_code(data, status), **why)
                     self._report_proxy_success()
                     if self.proxy_provider is not None and self.proxy_lease is not None:
@@ -658,7 +659,8 @@ class Searcher:
                     )
                     return item
                 except Exception as e:
-                    return unread(e, error_code=_map_exception_to_error_code(e))
+                    acted = {"retryable": False} if isinstance(e, ActionsMayBeDoneError) else {}
+                    return unread(e, error_code=_map_exception_to_error_code(e), **acted)
 
         tasks = [scrape_one(r) for r in results]
         items = await asyncio.gather(*tasks, return_exceptions=True)

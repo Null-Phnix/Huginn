@@ -11,6 +11,7 @@ from ..config import HuginnConfig
 from ..errors import text_of
 from ..link_text import link_text
 from ..models import ErrorCode, OutputFormat, ScrapeData, ScrapeRequest, ScrapeResponse
+from ..page_actions import ActionsMayBeDoneError
 from ..proxy import ProxyUnavailable
 from ..reading import page_version, read_part, read_relevant
 from ..scraper import Scraper
@@ -212,6 +213,7 @@ async def _do_scrape(request: Request, req: ScrapeRequest, config: HuginnConfig)
                 data=data,
                 error=message,
                 error_code=failure_code(data, status),
+                retryable=(data.metadata or {}).get("retryable") if data else None,
             )
 
         if proxy_lease:
@@ -273,7 +275,12 @@ async def _do_scrape(request: Request, req: ScrapeRequest, config: HuginnConfig)
         error_code = _map_exception_to_error_code(e)
         _replay_status = "error"
         _replay_error = own_words(e, req.url)
-        return ScrapeResponse(success=False, error=own_words(e, req.url), error_code=error_code)
+        return ScrapeResponse(
+            success=False,
+            error=own_words(e, req.url),
+            error_code=error_code,
+            retryable=False if isinstance(e, ActionsMayBeDoneError) else None,
+        )
     finally:
         if state.replay_log:
             duration_ms = int((time.perf_counter() - _t0) * 1000)

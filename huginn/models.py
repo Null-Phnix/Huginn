@@ -368,6 +368,9 @@ class ScrapeResponse(BaseModel):
     data: Optional[ScrapeData] = None
     error: Optional[str] = None
     error_code: Optional[ErrorCode] = Field(None, description="Machine-readable error code")
+    retryable: Optional[bool] = Field(
+        None, description="false when the actions may have been done, so that a repeat can do them twice. Otherwise not given"
+    )
     cached: bool = Field(False, description="Whether result was served from cache")
     warnings: Optional[List[str]] = Field(default_factory=list)
     # Firecrawl parity: LLM-generated 1-2 sentence summary of the page
@@ -635,7 +638,7 @@ class SearchResultItem(BaseModel):
     metadata: Optional[Dict[str, Any]] = Field(
         None,
         description="What the engine and the page say. When the page could not be read: error and error_code, "
-        "and status_code and blocked_by when they are known.",
+        "and status_code and blocked_by when they are known. retryable is false when the actions of scrape_options may have been done.",
     )
 
 

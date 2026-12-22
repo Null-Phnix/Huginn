@@ -133,6 +133,8 @@
 - A Huginn that stops in the middle of a page no longer holds a browser session for an hour. While every session is taken, a scrape or a search now waits in StarSearch's own line.
 - `wait_for: "load"` waits for the page to load in the Playwright browser. It was taken for a CSS selector there.
 - A search or a research run stops when its caller hangs up. It used to go on and visit pages for nobody. Callers that share the same search still get their answer.
+- **A scrape clicks, types, presses and selects at most once.** When something failed after such an action, the page was opened again, or in a second browser, and the action was repeated. One request could order three times. Now there is no other try from then on. The error says that the actions may have been done, and `retryable` is `false`, in `/v1/scrape` and in the `metadata` of a search result. A failure before the first such action is tried again as before.
+- A page that the Playwright browser lost while reading is an error. It was a success with no text when the site had answered 200.
 
 ### Removed
 - **`failure_rate_5m` in the circuit breaker's numbers.** It was always 0, because nothing was ever counted for it.

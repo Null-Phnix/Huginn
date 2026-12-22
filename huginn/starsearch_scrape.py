@@ -34,6 +34,7 @@ from .config import read_secret_file
 from .documents import PDF_CONTENT_TYPE
 from .errors import HuginnRuntimeError, HuginnValueError, StarSearchError
 from .models import OutputFormat, ScrapeData
+from .page_actions import Progress, action_type
 from .page_content import (
     absolute_links,
     bot_wall,
@@ -93,7 +94,7 @@ _DOCUMENT_STATE_SCRIPT = (
 # submit button, or without one when it is the only text field.
 _PRESS_SCRIPT = r"""((selector, key) => {
   const target = selector ? document.querySelector(selector) : (document.activeElement || document.body);
-  if (!target) throw new Error('press target missing');
+  if (!target) return 'missing';
   if (selector) target.focus();
   const codes = {Enter: 13, Tab: 9, Escape: 27, Backspace: 8, Delete: 46, ' ': 32,
     ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Home: 36, End: 35, PageUp: 33, PageDown: 34};
@@ -335,13 +336,6 @@ def _handshake(client_version: str) -> dict:
     return payload
 
 
-def _action_type(action: dict) -> str:
-    """Normalize JSON strings and Pydantic Enum values to the wire action name."""
-    value = action.get("type", "")
-    value = getattr(value, "value", value)
-    return str(value).lower()
-
-
 def tcp_addr() -> Optional[str]:
     return os.environ.get("HUGINN_STARSEARCH_TCP") or None
 
@@ -530,6 +524,7 @@ async def _fetch_page(
     allow_private_network: bool = False,
     navigation: Optional[dict[str, Any]] = None,
     queue_until: float = 0.0,
+    progress: Optional[Progress] = None,
 ) -> tuple[str, Optional[str], dict[str, Any]]:
     """Execute a complete scrape session over StarSearch's JSON-lines protocol.
 
@@ -545,6 +540,7 @@ async def _fetch_page(
     ``asked`` is set just before the site is contacted. The first two are None when neither the daemon nor the page reports them.
     """
     until = time.monotonic() + timeout
+    progress = progress or Progress()
 
     def seconds_left(at_most: float = timeout) -> int:
         """Whole seconds, so that the daemon gives up first and says why."""
@@ -580,6 +576,19 @@ async def _fetch_page(
             expect_ok=True,
         )
 
+    async def act(name: str, **kwargs: Any) -> dict:
+        """Send a command that can change something. It may have done so whenever it fails, but not without its element."""
+        acted_before, progress.may_have_acted = progress.may_have_acted, True
+        try:
+            reply = await command(name, **kwargs)
+            if (reply.get("result") or {}).get("value") == "missing":
+                raise StarSearchError(name, "ElementNotFound")
+            return reply
+        except StarSearchError as exc:
+            if daemon_category(exc) == "ElementNotFound":
+                progress.may_have_acted = acted_before
+            raise
+
     async def check_selector(where: str, selector: str) -> None:
         """Ask the browser, which knows more CSS than Huginn. The daemon would wait in vain for a bad one."""
         script = (
@@ -611,7 +620,7 @@ async def _fetch_page(
 
     async def press_real_key(selector: Optional[str], key: str) -> str:
         await command("evaluate", script=_WATCH_KEY_SCRIPT)
-        await command("press_key", key=key, **({"selector": selector} if selector else {}))
+        await act("press_key", key=key, **({"selector": selector} if selector else {}))
         reply = await send(
             {"v": 1, "cmd": "evaluate", "sid": sid, "script": "window[Symbol.for('press')]?.outcome"}
         )
@@ -623,7 +632,7 @@ async def _fetch_page(
         if key in _REAL_KEYS and await knows("press_key"):
             outcome = await press_real_key(selector, key)
         else:  # An older daemon, or a key that press_key does not have.
-            reply = await command("evaluate", script=f"{_PRESS_SCRIPT}({json.dumps(selector)}, {json.dumps(key)})")
+            reply = await act("evaluate", script=f"{_PRESS_SCRIPT}({json.dumps(selector)}, {json.dumps(key)})")
             outcome = (reply.get("result") or {}).get("value")
         if outcome == "sent":
             for _ in range(_FORM_ANSWER_LOOKS):
@@ -636,49 +645,49 @@ async def _fetch_page(
             navigation.setdefault("notes", []).append(_PRESS_NOTES[outcome])
 
     async def execute_action(action: dict) -> Optional[str]:
-        action_type = _action_type(action)
+        kind = action_type(action)
         selector = action.get("selector")
         # The daemon takes more than CSS for a click and for typing.
-        if selector and action_type in ("wait_for_selector", "press", "select"):
-            await check_selector(f"The selector of the {action_type} action", selector)
-        if action_type == "click" and selector:
-            await command("click", selector=selector, human=True)
-        elif action_type == "type" and selector:
-            await command(
+        if selector and kind in ("wait_for_selector", "press", "select"):
+            await check_selector(f"The selector of the {kind} action", selector)
+        if kind == "click" and selector:
+            await act("click", selector=selector, human=True)
+        elif kind == "type" and selector:
+            await act(
                 "type", selector=selector, text=str(action.get("text") or ""), human=True
             )
-        elif action_type == "scroll":
+        elif kind == "scroll":
             await command(
                 "scroll",
                 direction=str(action.get("direction") or "down"),
                 amount=int(action.get("amount") or 500),
             )
-        elif action_type == "hover" and selector:
+        elif kind == "hover" and selector:
             await command("hover", selector=selector)
-        elif action_type == "wait_for_selector" and selector:
+        elif kind == "wait_for_selector" and selector:
             timeout_ms = int(action.get("timeout") or 10_000)
             await wait_for_element(selector, timeout_ms / 1000)
-        elif action_type == "wait":
+        elif kind == "wait":
             await asyncio.sleep(max(0, int(action.get("amount") or 1000)) / 1000)
-        elif action_type == "press":
+        elif kind == "press":
             await press(selector or None, str(action.get("key") or "Enter"))
-        elif action_type == "select" and selector:
+        elif kind == "select" and selector:
             values = action.get("values") or []
-            await command(
+            await act(
                 "evaluate",
                 script=(
                     "(() => { const el = document.querySelector("
-                    f"{json.dumps(selector)}); if (!el) throw new Error('select target missing');"
+                    f"{json.dumps(selector)}); if (!el) return 'missing';"
                     f" const wanted = new Set({json.dumps(values)});"
                     " for (const option of el.options) option.selected = wanted.has(option.value);"
                     " el.dispatchEvent(new Event('input', {bubbles:true}));"
                     " el.dispatchEvent(new Event('change', {bubbles:true})); return true; })()"
                 ),
             )
-        elif action_type == "screenshot":
+        elif kind == "screenshot":
             response = await command("screenshot")
             return (response.get("result") or {}).get("data")
-        elif action_type:
+        elif kind:
             raise HuginnValueError("StarSearch does not know this kind of action")
         return None
 
@@ -1051,6 +1060,7 @@ async def scrape(
     proxy: Optional[Dict[str, str]] = None,
     locale: str = "en-US",
     allow_private_network: bool = False,
+    progress: Optional[Progress] = None,
 ) -> Optional[ScrapeData]:
     """Scrape via StarSearch. Returns ScrapeData, or None if unavailable/blocked.
 
@@ -1060,8 +1070,10 @@ async def scrape(
     BrowserBusyError when none came free in time. A page that holds
     nothing of what was asked for (e.g. an SSRF-blocked or genuinely blank page,
     or a PDF in the viewer) is treated as permanent: no retry, raises
-    StarSearchEmptyPageError saying where the browser ended up.
+    StarSearchEmptyPageError saying where the browser ended up. Nor is there a
+    retry after an action that may have changed something: *progress* says so.
     """
+    progress = progress or Progress()
     addr = tcp_addr()
     if not addr:
         return None
@@ -1072,7 +1084,7 @@ async def scrape(
         navigation: dict[str, Any] = {}
         try:
             wants_screenshot = OutputFormat.SCREENSHOT in formats or any(
-                _action_type(action) == "screenshot"
+                action_type(action) == "screenshot"
                 for action in actions or []
             )
             visit = partial(
@@ -1089,6 +1101,7 @@ async def scrape(
                 allow_private_network=allow_private_network,
                 navigation=navigation,
                 queue_until=session_until,
+                progress=progress,
             )
             async with browser_places.PAGE_PLACES.page(session_until):
                 html, screenshot_data, egress = await when_free(
@@ -1134,7 +1147,7 @@ async def scrape(
                 # Permanent: the address is a file. A new session is offered the same one.
                 raise FileDownloadError(url) from exc
             pause = 0.4 * (attempt + 1)
-            if attempt == retries - 1 or time.monotonic() + pause + _LEAST_TRY_S > until:
+            if progress.may_have_acted or attempt == retries - 1 or time.monotonic() + pause + _LEAST_TRY_S > until:
                 raise
             await asyncio.sleep(pause)
 

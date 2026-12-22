@@ -13,6 +13,7 @@ from fastapi import Header, HTTPException
 from .config import HuginnConfig
 from .errors import HuginnRuntimeError
 from .models import ErrorCode, ScrapeData, ScrapeOptions
+from .page_actions import ActionsMayBeDoneError
 from .state import get_state
 from .web_address import own_words
 
@@ -36,6 +37,8 @@ def _map_exception_to_error_code(e: Exception) -> Optional[str]:
     """Map exception type to Huginn ErrorCode string."""
     if isinstance(e, UnreadablePageError):
         return e.code
+    if isinstance(e, ActionsMayBeDoneError):
+        return _map_exception_to_error_code(e.cause)
     name = type(e).__name__.lower()
     mapping = {
         "unsupportedrendermodeerror": ErrorCode.UNSUPPORTED_OPTION,

@@ -354,7 +354,7 @@ class TestFetch:
 @pytest.fixture
 def scrape(monkeypatch):
     monkeypatch.setenv("HUGINN_STARSEARCH_TCP", "127.0.0.1:1")
-    browser = MagicMock(backend="starsearch", allow_playwright_fallback=False, allow_private_network=True)
+    browser = MagicMock(backend="starsearch", last_status_code=None, allow_playwright_fallback=False, allow_private_network=True)
     browser_fetch = AsyncMock(side_effect=lambda url, **_: (_ for _ in ()).throw(StarSearchEmptyPageError(url, None, 200)))
     monkeypatch.setattr("huginn.starsearch_scrape.scrape", browser_fetch)
 
