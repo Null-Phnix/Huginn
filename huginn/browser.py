@@ -22,9 +22,9 @@ from playwright.async_api import Error as PlaywrightError
 from pydantic import BaseModel, Field
 
 from .config import BrowserConfig
-from .errors import HuginnRuntimeError, StarSearchError, text_of
+from .errors import HuginnRuntimeError, StarSearchError, certificate_refusal, text_of
 from .guarded_proxy import GuardedProxy
-from .web_address import origin
+from .web_address import origin, own_words, shown
 
 logger = logging.getLogger(__name__)
 
@@ -181,7 +181,7 @@ class StarSearchBackend:
             logger.info(f"StarSearch backend connected to {self.socket_path}")
             return True
         except Exception as exc:
-            logger.warning(f"StarSearch: failed to connect to {self.socket_path}: {text_of(exc)}")
+            logger.warning(f"StarSearch: failed to connect to {self.socket_path}: {own_words(exc)}")
             self._connected = False
             return False
 
@@ -324,11 +324,6 @@ class BrowserManager:
         self._guards_lock = asyncio.Lock()
         self.last_status_code: int = 0
         self.last_url: str = ""
-        # Firecrawl parity: per-request TLS verification toggle.
-        # Set this before calling scrape() to override the default.
-        # The scraper reads it via getattr() so a bare mock (no attr)
-        # falls back to True — preserving existing test behaviour.
-        self.ignore_https_errors: bool = True
 
     # ── lifecycle ─────────────────────────────────────────────────────────
 
@@ -376,10 +371,12 @@ class BrowserManager:
                 args=launch_args,
             )
         except Exception as e:
-            logger.error(f"Failed to launch browser: {text_of(e)}")
+            logger.error(f"Failed to launch browser: {own_words(e)}")
             if self._playwright:
                 await self._playwright.stop()
                 self._playwright = None
+            if "Executable doesn't exist" in text_of(e):
+                raise HuginnRuntimeError("Playwright has no Chromium here. Run: playwright install chromium") from e
             raise
         logger.info(f"Browser launched (headless={self.headless}, stealth={self.stealth})")
 
@@ -426,23 +423,11 @@ class BrowserManager:
     async def new_context(
         self,
         proxy: Optional[Dict[str, str]] = None,
-        ignore_https_errors: Optional[bool] = None,
+        ignore_https_errors: bool = False,
         device: Optional[Dict[str, Any]] = None,
         locale: Optional[str] = None,
     ) -> BrowserContext:
-        """Create a new browser context with stealth config.
-
-        ``ignore_https_errors`` defaults to the ``BrowserManager.ignore_https_errors``
-        instance attribute (itself defaulting to True for backward-compat with
-        Huginn's historical hardcoded behaviour). The instance attribute can be
-        set before calling ``scrape()`` to change the behaviour per-request
-        (Firecrawl parity: ``skipTlsVerification`` field on ``ScrapeRequest``).
-        Explicitly passing ``ignore_https_errors`` to this method overrides the
-        instance attribute for this call only.
-        """
-        # Resolve: explicit arg > instance attr > default True
-        if ignore_https_errors is None:
-            ignore_https_errors = getattr(self, "ignore_https_errors", True)
+        """Create a new browser context with stealth config."""
         if self._backend_name == "starsearch" and not self.allow_playwright_fallback:
             raise HuginnRuntimeError(
                 "Playwright context requested while StarSearch-only production mode is active"
@@ -566,7 +551,7 @@ class BrowserManager:
         try:
             response = await page.goto(url, wait_until=wait_until)
             if not response:
-                logger.warning(f"No response for {url}")
+                logger.warning(f"No response for {shown(url)}")
                 self.last_status_code, self.last_url = 0, url  # Another navigation may have set them.
                 return False
 
@@ -580,8 +565,10 @@ class BrowserManager:
             self.last_url = response.url  # Where redirects ended.
             return response.ok
         except Exception as e:
-            logger.error(f"Navigation failed for {url}: {text_of(e)}")
+            logger.error(f"Navigation failed for {shown(url)}: {own_words(e)}")
             self.last_status_code, self.last_url = 0, visited[-1]
+            if refused := certificate_refusal(e):
+                raise refused from e
             return False
         finally:
             page.remove_listener("request", note)
@@ -601,7 +588,7 @@ class BrowserManager:
             try:
                 await page.wait_for_selector(value, timeout=timeout_ms)
             except Exception as e:
-                logger.warning(f"Selector wait failed for '{value}': {text_of(e)}")
+                logger.warning(f"Selector wait failed for '{value}': {own_words(e)}")
         elif strategy in (WaitStrategy.NETWORK_IDLE, WaitStrategy.LOAD):
             try:
                 await page.wait_for_load_state(strategy.value, timeout=timeout_ms)
@@ -1031,7 +1018,7 @@ class BrowserManager:
                         elif value:
                             await page.select_option(selector, value)
                         else:
-                            logger.warning(f"Select action requires values or value: {action}")
+                            logger.warning("Select action requires values or value")
                 elif action_type == "hover":
                     selector = action.get("selector", "")
                     if selector:
@@ -1044,7 +1031,7 @@ class BrowserManager:
                 else:
                     logger.warning(f"Unknown action type: {action_type}")
             except Exception as e:
-                logger.warning(f"Action failed: {action_type} - {text_of(e)}")
+                logger.warning(f"Action failed: {action_type} - {own_words(e)}")
 
     @property
     def backend(self) -> str:

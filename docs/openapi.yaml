@@ -594,7 +594,11 @@ paths:
 
         With *urls*, each of those pages is read and nothing is searched or
 
-        replaced, so ``max_sources`` applies to a search only.
+        replaced, so ``max_sources`` applies to a search only. A page that a
+
+        search found and that just timed out is left out for three minutes,
+
+        unless this request gives it more time. ``skipped`` names it.
 
         No model is used, so the text is always quoted from the page, without the
 
@@ -2452,6 +2456,7 @@ components:
       - navigate
       - click
       - type
+      - press
       - scroll
       - hover
       - wait_for
@@ -2856,9 +2861,18 @@ components:
         key:
           anyOf:
           - type: string
-            maxLength: 128
+            enum:
+            - Enter
+            - Tab
+            - Escape
+            - Backspace
+            - ArrowUp
+            - ArrowDown
+            - ArrowLeft
+            - ArrowRight
           - type: 'null'
           title: Key
+          description: The key for the command press.
         direction:
           type: string
           pattern: ^(up|down|left|right)$
@@ -5171,7 +5185,11 @@ components:
         skipTlsVerification:
           type: boolean
           title: Skiptlsverification
-          default: true
+          description: Read a site whose certificate is not valid, such as a self-signed
+            one. Only Playwright can do that. StarSearch always checks the certificate,
+            and the page fails with ssl_error. Where StarSearch runs, render_mode
+            "light" lets Playwright read the page, unless the server turned that off.
+          default: false
         mobile:
           type: boolean
           title: Mobile
@@ -5295,8 +5313,11 @@ components:
         skipTlsVerification:
           type: boolean
           title: Skiptlsverification
-          description: Skip TLS certificate verification. Default True (matches Firecrawl).
-          default: true
+          description: Read a site whose certificate is not valid, such as a self-signed
+            one. Only Playwright can do that. StarSearch always checks the certificate,
+            and the page fails with ssl_error. Where StarSearch runs, render_mode
+            "light" lets Playwright read the page, unless the server turned that off.
+          default: false
         summary:
           type: boolean
           title: Summary

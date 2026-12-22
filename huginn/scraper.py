@@ -15,6 +15,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Union
 from urllib.parse import urlparse
 
 from . import official
+from ._branding import ua
 from .browser import BrowserManager, parse_wait_for
 from .browser_places import is_browser_full
 from .circuit_breaker import CircuitBreaker, CircuitOpenError, extract_domain, get_circuit_breaker
@@ -29,7 +30,14 @@ from .documents import (
     looks_like_pdf_url,
 )
 from .domain_rate_limiter import DomainRateLimiter, get_domain_rate_limiter
-from .errors import HuginnRuntimeError, HuginnValueError, is_own_fault, text_of
+from .errors import (
+    CertificateInvalidError,
+    HuginnRuntimeError,
+    HuginnValueError,
+    certificate_refusal,
+    is_own_fault,
+    text_of,
+)
 from .models import OutputFormat, ScrapeData
 from .page_actions import (
     ActionsMayBeDoneError,
@@ -49,6 +57,7 @@ from .starsearch_scrape import (
     _html_to_scrapedata,
     _needs_another_look,
     check_picked_elements,
+    tcp_addr,
 )
 from .utils import scrape_failure
 from .web_address import own_words, shown, web_parts, without_credentials
@@ -266,6 +275,14 @@ def detect_render_mode(
 
 # ── Retry configuration ──────────────────────────────────────────────────────
 
+# How to read a site whose certificate is not valid.
+_TO_SKIP_ASK = "Send skip_tls_verification: true to read it without the check"
+_STARSEARCH_CHECKS = (
+    "StarSearch always checks certificates, and so does render_mode light. "
+    "Only a server without StarSearch can skip the check, with render_mode full"
+)
+_LIGHT_CHECKS = 'render_mode light always checks certificates. render_mode "full" can skip the check with skip_tls_verification: true'
+
 DEFAULT_MAX_RETRIES = 2  # Total attempts = max_retries + 1
 RETRY_BACKOFFS = [1, 2, 4, 8, 16, 32]  # Seconds: exponential up to 32s
 
@@ -312,7 +329,6 @@ class _Request:
             "headers": self.headers,
             "mobile": self.mobile,
             "block_ads": self.block_ads,
-            "strict_tls": not self.skip_tls_verification,
         }
         return [name for name, wanted in options.items() if wanted]
 
@@ -438,8 +454,8 @@ def _host_answered(error: Exception) -> bool:
 
 
 def _host_not_asked(error: Exception) -> bool:
-    """True when the request was refused here, before anything was sent."""
-    return is_browser_full(error) or isinstance(error, (UnsupportedStarSearchOptionError, UnsupportedRenderModeError))
+    """True when the request was refused here, before the site was asked for the page."""
+    return is_browser_full(error) or isinstance(error, (UnsupportedStarSearchOptionError, UnsupportedRenderModeError, CertificateInvalidError))
 
 
 # What the document reader can make. A PDF has no HTML, and the browser draws
@@ -453,7 +469,7 @@ def _counts_against_domain(result: Optional[ScrapeData]) -> bool:
     The breaker is per host, so it should only trip on signs that the *host*
     is unhealthy or pushing back: 429 and 5xx. A 403 bot wall or a 404 is
     about one page, and counting those let a few broken product URLs block
-    working pages on the same site (Scriptorium blackreach#3). Exceptions are
+    working pages on the same site. Exceptions are
     always counted by ``CircuitBreaker.call()``.
     """
     if result is None:
@@ -539,7 +555,7 @@ class Scraper:
         max_retries: int = DEFAULT_MAX_RETRIES,
         scroll: bool = False,
         render_mode: str = "auto",
-        skip_tls_verification: bool = True,
+        skip_tls_verification: bool = False,
         summary: bool = False,
         mobile: bool = False,
         block_ads: bool = False,
@@ -563,11 +579,8 @@ class Scraper:
         The circuit breaker (if configured) prevents hammering domains that are
         returning persistent errors, protecting both the target and our resources.
 
-        ``skip_tls_verification`` defaults to True for Firecrawl parity
-        + backward compat with Huginn's historical hardcoded
-        ``ignore_https_errors=True``. Pass False for stricter TLS
-        verification (e.g. when scraping sites you don't control and
-        don't want to be MITM'd).
+        ``skip_tls_verification`` lets Playwright read a site whose certificate
+        is not valid. StarSearch and the plain HTTP request always check it.
         """
         refuse_credentials(url)
         await validate_public_url(
@@ -774,7 +787,7 @@ class Scraper:
         if pdf := await self._download_named_pdf(request, missed):
             return await self._finished(request, pdf, backend="document")
         if mode == RenderMode.LIGHT:
-            return await self._read_without_browser(request)
+            return await self._read_without_browser(request, only_starsearch)
         if not request.beyond_starsearch:
             page = await self._read_with_starsearch(request, missed, only_starsearch)
             if page:
@@ -806,22 +819,26 @@ class Scraper:
             missed.download = exc
             return None
 
-    async def _read_without_browser(self, request: _Request) -> ScrapeData:
+    async def _read_without_browser(self, request: _Request, only_starsearch: bool) -> ScrapeData:
         """Light mode. No browser stands in for a fetch that was asked for by name."""
         if request.beyond_light:
             raise UnsupportedRenderModeError(
                 "render_mode light uses no browser, so it has no " + ", ".join(request.beyond_light)
             )
-        page = await self.lightweight_scrape(
-            request.url,
-            request.formats,
-            request.only_main_content,
-            request.timeout,
-            request.headers,
-            request.include_tags,
-            request.exclude_tags,
-            request.proxy,
-        )
+        try:
+            page = await self.lightweight_scrape(
+                request.url,
+                request.formats,
+                request.only_main_content,
+                request.timeout,
+                request.headers,
+                request.include_tags,
+                request.exclude_tags,
+                request.proxy,
+            )
+        except CertificateInvalidError as refused:
+            refused.advice = _STARSEARCH_CHECKS if only_starsearch or tcp_addr() else _LIGHT_CHECKS
+            raise
         return await self._finished(request, page, backend="light")
 
     async def _read_with_starsearch(
@@ -847,6 +864,9 @@ class Scraper:
             return await self._read_empty_page_as_pdf(request, empty, missed, only_starsearch)
         except InvalidSelectorError:
             raise  # It is as wrong in another browser.
+        except CertificateInvalidError as refused:
+            refused.advice = _STARSEARCH_CHECKS if request.skip_tls_verification else ""
+            raise  # Playwright could skip the check, so it is not asked.
         except FileDownloadError as download:
             # Playwright would be offered the same file, so no other browser
             # is tried. A direct download that failed before is named too.
@@ -939,27 +959,30 @@ class Scraper:
 
     async def _read_with_playwright(self, request: _Request, missed: _Missed) -> ScrapeData:
         """Read the page in Playwright's browser, and try again after an error that may pass."""
-        # BrowserManager.new_context() reads it from there.
-        self.browser.ignore_https_errors = request.skip_tls_verification
         proxy = request.proxy
         for attempt in range(request.max_retries + 1):
-            context = None
+            context, answered = None, 0
             try:
                 context = await self._new_context(request, proxy)
                 page = await self._open_page(context, request, proxy)
                 arrived = await self.browser.navigate(page, request.url)
-                await self._refuse_private_page(getattr(self.browser, "last_url", None))
+                # Read now: another request may put its own there during the next wait.
+                answered, landed = self.browser.last_status_code, getattr(self.browser, "last_url", None)
+                await self._refuse_private_page(landed)
                 if not arrived:
-                    return self._failed_navigation(request.url, missed)
+                    return self._failed_navigation(request.url, answered, landed, missed)
                 if pdf := await self._pdf_in_viewer(page, request.url, proxy):
                     return pdf
                 await self._act_on_page(page, request)
                 await self._refuse_private_page(page.url)
-                result = await self._formats_of_page(page, request)
+                result = await self._formats_of_page(page, request, answered or 200)
                 await self._refuse_private_page(page.url)  # It can move on by itself while it is read.
                 return await self._finished(request, result, backend="playwright")
             except HuginnValueError:
                 raise  # The rules refuse the address, and would again.
+            except CertificateInvalidError as refused:
+                refused.advice = _TO_SKIP_ASK
+                raise
             except Exception as e:
                 error_type, status = classify_error(e)
                 logger.warning(
@@ -969,10 +992,9 @@ class Scraper:
                 final = error_type in ("captcha", "paywall", "client_error") and not timed_out
                 if final or attempt == request.max_retries or request.progress.may_have_acted:
                     said = "Request timed out" if timed_out else own_words(e, request.url)
-                    answered = self.browser.last_status_code or 0
                     if timed_out:
                         status = 408
-                    elif answered >= 400:
+                    elif answered and answered >= 400:
                         status = answered  # The site's own word, and not a guess from the error.
                     return ScrapeData(
                         metadata={"url": request.url, "error": said, "status_code": status, "error_type": error_type}
@@ -996,7 +1018,11 @@ class Scraper:
         return ScrapeData(metadata={"url": request.url, "error": "Nothing was tried", "status_code": 500})
 
     async def _new_context(self, request: _Request, proxy: Optional[Dict[str, str]]) -> Any:
-        options: Dict[str, Any] = {"proxy": proxy, "device": _MOBILE_DEVICE if request.mobile else None}
+        options: Dict[str, Any] = {
+            "proxy": proxy,
+            "device": _MOBILE_DEVICE if request.mobile else None,
+            "ignore_https_errors": request.skip_tls_verification,
+        }
         if request.locale:
             options["locale"] = request.locale
         return await self.browser.new_context(**options)
@@ -1028,11 +1054,9 @@ class Scraper:
             await result
         return page
 
-    def _failed_navigation(self, url: str, missed: _Missed) -> ScrapeData:
+    def _failed_navigation(self, url: str, status: int, landed: Optional[str], missed: _Missed) -> ScrapeData:
         """The answer when the browser did not get the page: the site's own HTTP error when there is one."""
-        status = getattr(self.browser, "last_status_code", 0)
         if isinstance(status, int) and status >= 400:
-            landed = getattr(self.browser, "last_url", None)
             known = web_parts(landed) is not None
             landed = without_credentials(landed) if known else None
             return ScrapeData(metadata={
@@ -1088,14 +1112,14 @@ class Scraper:
         if request.scroll:
             await self.browser.auto_scroll(page)
 
-    async def _formats_of_page(self, page: Any, request: _Request) -> ScrapeData:
+    async def _formats_of_page(self, page: Any, request: _Request, status: int) -> ScrapeData:
         content = await self.browser.extract_content(page)
         result = ScrapeData(metadata={
             "url": content.get("url", request.url),
             "title": content.get("title", ""),
             "description": content.get("description", ""),
             "language": content.get("language", "en"),
-            "status_code": self.browser.last_status_code or 200,
+            "status_code": status,
         })
         for fmt in request.formats:
             if fmt == OutputFormat.MARKDOWN:
@@ -1312,7 +1336,7 @@ class Scraper:
         """
         formats = formats or [OutputFormat.MARKDOWN]
         own_headers = {
-            "User-Agent": "Huginn/Bot (+https://huginn.dev/bot)",
+            "User-Agent": ua(),
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             "Accept-Language": "en-US,en;q=0.9",
         }
@@ -1330,6 +1354,8 @@ class Scraper:
         except DocumentFetchError as exc:
             if isinstance(exc.__cause__, asyncio.TimeoutError):
                 raise asyncio.TimeoutError(f"No answer within {timeout} ms") from exc
+            if refused := certificate_refusal(exc.__cause__ or exc):
+                raise refused from exc
             raise
         html = file.text
         result = await asyncio.to_thread(

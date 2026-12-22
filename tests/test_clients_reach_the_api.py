@@ -139,7 +139,7 @@ def arrived(monkeypatch, tmp_path):
 
 def _with_async_client(name, **arguments):
     async def call():
-        async with HuginnClient(base_url="http://api") as client:
+        async with HuginnClient(base_url="http://127.0.0.1") as client:
             answer = getattr(client, name)(**arguments)
             return [event async for event in answer] if inspect.isasyncgen(answer) else await answer
 
@@ -167,13 +167,13 @@ def test_every_argument_of_the_async_client_arrives(arrived, name):
 def test_every_argument_of_the_sync_client_arrives(arrived, name):
     names = _sent_arguments(getattr(HuginnClient, "probe" if name == "scrape" else name))
 
-    getattr(HuginnSync(base_url="http://api"), name)(**{argument: VALUES[argument] for argument in names})
+    getattr(HuginnSync(base_url="http://127.0.0.1"), name)(**{argument: VALUES[argument] for argument in names})
 
     assert _without_stream(arrived[0]) == _expected(names)
 
 
 def test_the_sync_client_streams_a_crawl(arrived):
-    events = HuginnSync(base_url="http://api").sweep_stream(PAGE)
+    events = HuginnSync(base_url="http://127.0.0.1").sweep_stream(PAGE)
 
     assert [event["type"] for event in events] == ["document", "done"]
     assert arrived[0]["stream"] is True
@@ -278,7 +278,7 @@ FIRECRAWL_REQUESTS = [
 
 @pytest.mark.parametrize(("path", "body", "expected"), FIRECRAWL_REQUESTS)
 async def test_a_firecrawl_client_can_write_camel_case(arrived, path, body, expected):
-    async with httpx.AsyncClient(base_url="http://api") as client:
+    async with httpx.AsyncClient(base_url="http://127.0.0.1") as client:
         # Firecrawl's own clients add their name to each request.
         answer = await client.post(path, json={**body, "origin": "python-sdk@1"})
 
@@ -287,7 +287,7 @@ async def test_a_firecrawl_client_can_write_camel_case(arrived, path, body, expe
 
 
 async def test_one_field_under_two_names_is_refused(arrived):
-    async with httpx.AsyncClient(base_url="http://api") as client:
+    async with httpx.AsyncClient(base_url="http://127.0.0.1") as client:
         answer = await client.post("/v1/crawl", json={"url": PAGE, "max_depth": 1, "maxDepth": 2})
 
     assert answer.status_code == 422

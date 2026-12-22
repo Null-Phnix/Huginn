@@ -159,7 +159,7 @@ class Action(FirecrawlOptions):
     type: ActionType
     selector: Optional[str] = None
     text: Optional[str] = None
-    key: Optional[str] = None
+    key: Optional[str] = None  # for press, such as "Enter"
     direction: Optional[str] = "down"  # for scroll
     amount: Optional[int] = None  # pixels for scroll, ms for wait
     values: Optional[List[str]] = None  # for select (multiple options)
@@ -183,6 +183,13 @@ class DistillOptions(FirecrawlOptions):
     )
 
 
+SKIP_TLS_VERIFICATION = (
+    "Read a site whose certificate is not valid, such as a self-signed one. Only Playwright can do that. "
+    "StarSearch always checks the certificate, and the page fails with ssl_error. "
+    'Where StarSearch runs, render_mode "light" lets Playwright read the page, unless the server turned that off.'
+)
+
+
 class ScrapeOptions(FirecrawlOptions):
     """Options passed to scrape during crawl."""
 
@@ -202,7 +209,7 @@ class ScrapeOptions(FirecrawlOptions):
     )
     cookies: Optional[Dict[str, str]] = None
     location: Optional[Location] = None
-    skip_tls_verification: bool = Field(True, alias="skipTlsVerification")
+    skip_tls_verification: bool = Field(False, alias="skipTlsVerification", description=SKIP_TLS_VERIFICATION)
     mobile: bool = False
     block_ads: bool = Field(False, alias="blockAds")
     remove_base64_images: bool = Field(False, alias="removeBase64Images")
@@ -243,15 +250,7 @@ class ScrapeRequest(FirecrawlRequest):
         "auto",
         description="Rendering mode: auto, full (configured browser), starsearch (forced/fail-closed), light (httpx)",
     )
-    # Firecrawl parity: skip TLS certificate verification. Default True
-    # to match Huginn's historical hardcoded `ignore_https_errors=True`
-    # (self-signed certs and broken CA chains have always worked in
-    # Huginn; this keeps that working). Set False for stricter security.
-    skip_tls_verification: bool = Field(
-        True,
-        alias="skipTlsVerification",
-        description="Skip TLS certificate verification. Default True (matches Firecrawl).",
-    )
+    skip_tls_verification: bool = Field(False, alias="skipTlsVerification", description=SKIP_TLS_VERIFICATION)
     # Firecrawl parity: auto-generate a 1-2 sentence summary of the page
     summary: bool = Field(
         False,
@@ -1029,10 +1028,15 @@ class ResearchResponse(BaseModel):
 
 # ─── Browser Sessions ────────────────────────────────────────────────────────
 
+# The keys that a browser session can press, by their names in a page's keyboard events.
+NamedKey = Literal["Enter", "Tab", "Escape", "Backspace", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]
+
+
 class BrowserCommand(str, Enum):
     NAVIGATE = "navigate"
     CLICK = "click"
     TYPE = "type"
+    PRESS = "press"
     SCROLL = "scroll"
     HOVER = "hover"
     WAIT_FOR = "wait_for"
@@ -1086,7 +1090,7 @@ class BrowserSessionCommandRequest(RequestModel):
     selector: Optional[str] = Field(None, max_length=4096)
     text: Optional[str] = Field(None, max_length=200_000)
     script: Optional[str] = Field(None, max_length=200_000)
-    key: Optional[str] = Field(None, max_length=128)
+    key: Optional[NamedKey] = Field(None, description="The key for the command press.")
     direction: str = Field("down", pattern="^(up|down|left|right)$")
     amount: int = Field(300, ge=0, le=100_000)
     timeout_s: int = Field(30, ge=1, le=300)

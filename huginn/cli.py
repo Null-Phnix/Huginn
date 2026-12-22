@@ -903,10 +903,14 @@ def serve_cmd(host, port, config, no_stealth, no_headless, api_key, log_level):
         load_dotenv()
     except ImportError:
         pass
+    import logging
+
     import uvicorn
 
     from .api import create_app
     from .config import load_config
+    from .errors import HuginnRuntimeError
+    from .keyless import require_loopback
 
     cfg = load_config(config)
     if host:
@@ -921,13 +925,21 @@ def serve_cmd(host, port, config, no_stealth, no_headless, api_key, log_level):
         cfg.server.api_key = api_key
     if log_level:
         cfg.log_level = log_level
+    if not cfg.server.api_key:
+        try:
+            require_loopback(cfg.server.host)
+        except HuginnRuntimeError as exc:
+            _note(f"Error: {exc}"); sys.exit(1)
 
     console.print(f"[green]Starting server on {cfg.server.host}:{cfg.server.port}[/green]")
+    # lifespan() says in one line why a start failed. uvicorn would add the whole traceback.
+    logging.getLogger("uvicorn.error").addFilter(lambda record: not record.getMessage().startswith("Traceback"))
     uvicorn.run(
         create_app(cfg),
         host=cfg.server.host,
         port=cfg.server.port,
         log_level=cfg.log_level.lower(),
+        access_log=False,  # It repeats the query. metrics.py logs a line for each request.
     )
 
 

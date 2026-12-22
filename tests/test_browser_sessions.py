@@ -162,7 +162,7 @@ def daemon(monkeypatch):
 @pytest.mark.asyncio
 async def test_session_lifecycle_and_command_mapping(daemon):
     app = create_app(HuginnConfig())
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1") as client:
         created = await client.post(
             "/v1/browser/sessions",
             json={"allowed_domains": ["example.com"], "max_idle_s": 120},
@@ -215,7 +215,7 @@ async def test_command_requires_command_specific_fields(daemon):
         "egress": _egress(),
     }
     app = create_app(HuginnConfig())
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1") as client:
         response = await client.post(
             "/v1/browser/sessions/sid-123/commands", json={"command": "click"}
         )
@@ -227,7 +227,7 @@ async def test_command_requires_command_specific_fields(daemon):
 @pytest.mark.asyncio
 async def test_internal_network_requires_server_policy(daemon):
     app = create_app(HuginnConfig())
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1") as client:
         response = await client.post("/v1/browser/sessions", json={"allow_internal_network": True})
 
     assert response.status_code == 403
@@ -239,7 +239,7 @@ async def test_api_auth_applies_to_browser_sessions(daemon):
     config = HuginnConfig()
     config.server.api_key = "test-secret"
     app = create_app(config)
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1") as client:
         missing = await client.post("/v1/browser/sessions", json={})
         accepted = await client.post(
             "/v1/browser/sessions",
@@ -260,7 +260,7 @@ async def test_create_failure_is_structured_and_redacts_proxy(monkeypatch):
 
     monkeypatch.setattr("huginn.routers.browser_sessions.daemon_command", fail)
     app = create_app(HuginnConfig())
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1") as client:
         response = await client.post("/v1/browser/sessions", json={"proxy": proxy})
 
     assert response.status_code == 502
@@ -273,7 +273,7 @@ async def test_create_failure_is_structured_and_redacts_proxy(monkeypatch):
 @pytest.mark.asyncio
 async def test_persistent_context_requires_configured_auth(daemon):
     app = create_app(HuginnConfig())
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1") as client:
         create = await client.post("/v1/browser/sessions", json={"context_id": "hermes-research"})
         listed = await client.get("/v1/browser/contexts")
         deleted = await client.delete("/v1/browser/contexts/hermes-research")
@@ -297,7 +297,7 @@ async def test_named_context_uses_stable_provider_lease_and_typed_routes(daemon,
     )
     app = create_app(config)
     headers = {"Authorization": "Bearer test-secret"}
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1") as client:
         created = await client.post(
             "/v1/browser/sessions",
             json={
@@ -349,7 +349,7 @@ async def test_context_prune_and_confirmed_recovery_are_typed_and_fail_closed(da
     config.server.api_key = "test-secret"
     app = create_app(config)
     headers = {"Authorization": "Bearer test-secret"}
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1") as client:
         plan = await client.post("/v1/browser/contexts/prune", json={}, headers=headers)
         refused = await client.post(
             "/v1/browser/contexts/quarantined-context/recover",
@@ -425,7 +425,7 @@ async def test_proxy_health_only_recovers_after_successful_network_command(daemo
 
     monkeypatch.setattr("huginn.routers.browser_sessions.daemon_command", respond)
     app = create_app(HuginnConfig())
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1") as client:
         created = await client.post("/v1/browser/sessions", json={})
         after_create = provider.status()["endpoints"][0].copy()
 
@@ -490,7 +490,7 @@ async def test_named_context_rejects_raw_proxy_and_invalid_names(daemon):
     config.server.api_key = "test-secret"
     app = create_app(config)
     headers = {"Authorization": "Bearer test-secret"}
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1") as client:
         raw_proxy = await client.post(
             "/v1/browser/sessions",
             json={
@@ -546,7 +546,7 @@ async def test_close_failure_retains_retry_handle(monkeypatch):
         "egress": _egress(),
     }
     app = create_app(HuginnConfig())
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1") as client:
         failed = await client.delete("/v1/browser/sessions/sid-123")
         retained = await client.get("/v1/browser/sessions/sid-123")
         retried = await client.delete("/v1/browser/sessions/sid-123")
@@ -586,7 +586,7 @@ async def test_commands_are_serialized_per_session(monkeypatch):
         "egress": _egress(),
     }
     app = create_app(HuginnConfig())
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1") as client:
         first, second = await asyncio.gather(
             client.post(
                 "/v1/browser/sessions/sid-123/commands",
@@ -620,7 +620,7 @@ async def test_context_daemon_errors_map_to_stable_codes(
     config = HuginnConfig()
     config.server.api_key = "test-secret"
     app = create_app(config)
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1") as client:
         response = await client.delete(
             "/v1/browser/contexts/hermes-research",
             headers={"Authorization": "Bearer test-secret"},
@@ -651,7 +651,7 @@ async def test_named_context_does_not_invent_missing_daemon_capabilities(monkeyp
     config = HuginnConfig()
     config.server.api_key = "test-secret"
     app = create_app(config)
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1") as client:
         response = await client.post(
             "/v1/browser/sessions",
             json={"context_id": "hermes-research"},
@@ -668,7 +668,7 @@ async def test_named_context_does_not_invent_missing_daemon_capabilities(monkeyp
 async def test_starsearch_restart_marks_session_interrupted(daemon, monkeypatch):
     config = HuginnConfig()
     app = create_app(config)
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1") as client:
         created = await client.post("/v1/browser/sessions", json={})
         assert created.status_code == 200
         monkeypatch.setattr(
@@ -696,7 +696,7 @@ async def test_starsearch_restart_marks_session_interrupted(daemon, monkeypatch)
 @pytest.mark.asyncio
 async def test_untracked_session_close_still_contacts_daemon(daemon):
     app = create_app(HuginnConfig())
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1") as client:
         response = await client.delete("/v1/browser/sessions/orphan-sid")
 
     assert response.status_code == 200

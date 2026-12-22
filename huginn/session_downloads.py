@@ -24,9 +24,6 @@ from .errors import HuginnValueError, text_of
 # StarSearch's own limit for one piece (`PIECE_BYTES` in daemon/src/downloads.rs).
 PIECE_BYTES = 8 * 1024 * 1024
 
-# The first StarSearch whose downloads are named by id and listed by `began`.
-STARSEARCH_DOWNLOADS_VERSION = "StarSearch commit 307c10d (forge change 991)"
-
 # An id as Chromium makes one for a download, and as StarSearch checks it.
 _DOWNLOAD_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
@@ -53,7 +50,7 @@ def daemon_category(error: Exception) -> str | None:
 
 
 def is_unknown_command(error: Exception) -> bool:
-    """True when the daemon did not know the command: it is older than downloads.
+    """True when the daemon did not know the command, because it is older than that.
 
     An older daemon fails to parse the command and answers
     ``ParseError: unknown variant `list_downloads```.

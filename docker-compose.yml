@@ -14,16 +14,33 @@ services:
     dns:
       - "${HUGINN_DNS_PRIMARY:-1.1.1.1}"
       - "${HUGINN_DNS_SECONDARY:-9.9.9.9}"
+    # root, because volumes made by earlier versions belong to root. A normal user is
+    # safer: see "Run the container as a normal user" in docs/DOCKER.md.
+    user: "${HUGINN_CONTAINER_USER:-0:0}"
+    # Only /data and /tmp can be written.
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # Lets root read the key files of the host user and write to a volume of another
+    # user. A normal user does not get it.
+    cap_add:
+      - DAC_OVERRIDE
     # Bind loopback only; bearer auth still protects data-bearing API routes.
     command: ["huginn", "serve", "--host", "127.0.0.1", "--port", "7432"]
     environment:
       HUGINN_DATA_DIR: /data
       HUGINN_PORT: 7432
       HUGINN_API_KEY_FILE: "/run/secrets/huginn_api_key"
-      # The root-run container reads a 0600 host secret owned by this explicit
-      # UID. Direct service installs omit this and require process ownership.
+      # The user who owns the key files on the host. They must have mode 0600.
+      # Direct service installs omit this and require process ownership.
       HUGINN_SECRET_OWNER_UID: "${HUGINN_SECRET_OWNER_UID:-1000}"
-      HUGINN_USER_AGENT: "Huginn/Bot (+https://huginn.dev/bot)"
+      # Who runs this Huginn, such as a page or a mail address. Every site it reads
+      # directly sees it in the User-Agent header, so it is empty unless you set it.
+      HUGINN_CONTACT: "${HUGINN_CONTACT:-}"
       HUGINN_BROWSER_BACKEND: "starsearch"
       HUGINN_ALLOW_PLAYWRIGHT_FALLBACK: "false"
       # Route scraping through the host StarSearch daemon (anti-detect browser).

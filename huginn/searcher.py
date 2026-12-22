@@ -43,7 +43,7 @@ from .utils import (
     proxy_failure_likely,
     scrape_failure,
 )
-from .web_address import own_words
+from .web_address import own_words, shown
 from .words import count_words, stemmed_words
 
 logger = logging.getLogger(__name__)
@@ -575,7 +575,7 @@ class Searcher:
             raise _FailedAttemptError(error, latency_ms=_since(started)) from hidden
         except Exception as exc:
             self._report_proxy_failure(exc)
-            logger.warning("StarSearch->%s search failed: %s", engine, text_of(exc), exc_info=is_own_fault(exc))
+            logger.warning("StarSearch->%s search failed: %s", engine, own_words(exc), exc_info=is_own_fault(exc))
             raise self._failed(engine, started, self._classify_engine_error(exc)) from exc
         if not results:
             latency_ms = _since(started)
@@ -651,7 +651,7 @@ class Searcher:
             def unread(error: Exception, **why: Any) -> SearchResultItem:
                 """The result as the engine listed it, with the reason that its page is missing."""
                 self._report_proxy_failure(error)
-                logger.warning(f"Failed to scrape {result.get('link', '')}: {text_of(error)}")
+                logger.warning("Failed to scrape %s: %s", shown(result.get("link")), own_words(error))
                 return SearchResultItem(metadata={**listed, "error": own_words(error), **why})
 
             async with sem:

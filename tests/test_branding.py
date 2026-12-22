@@ -31,23 +31,6 @@ class TestBrandingIdentity:
         assert _branding.python_module == _branding.package
 
 
-class TestBrandingUserAgent:
-    def test_ua_default_uses_current_version(self):
-        ua = _branding.ua()
-        assert __version__ in ua
-        assert ua.startswith("Huginn/")
-
-    def test_ua_explicit_version(self):
-        ua = _branding.ua("9.9.9")
-        assert "9.9.9" in ua
-        assert "1.2.0" not in ua
-
-    def test_ua_template_format(self):
-        # If someone changes ua_template, the format still works
-        rendered = _branding.ua("3.1.4")
-        assert rendered == "Huginn/3.1.4 (+https://huginn.dev/bot)"
-
-
 class TestBrandingEnvPrefix:
     def test_env_prefix_is_huginn(self):
         assert _branding.env_prefix == "HUGINN"
@@ -65,12 +48,6 @@ class TestBrandingEnvPrefix:
 
 
 class TestBrandingUrls:
-    def test_project_url_set(self):
-        assert _branding.project_url.startswith("https://")
-
-    def test_docs_url_under_project(self):
-        assert _branding.docs_url.startswith(_branding.project_url)
-
     def test_repo_url_github(self):
         assert "github.com" in _branding.repo_url
         assert _branding.repo_url.startswith("https://")

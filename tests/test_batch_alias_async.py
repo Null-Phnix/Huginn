@@ -24,7 +24,7 @@ async def test_batch_alias_submits_async_job_and_returns_canonical_id(monkeypatc
     app = create_app(HuginnConfig())
 
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url="http://127.0.0.1"
     ) as client:
         response = await client.post(
             "/v1/batch/scrape",
@@ -60,7 +60,7 @@ async def test_batch_alias_status_returns_results(monkeypatch):
     app = create_app(HuginnConfig())
 
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url="http://127.0.0.1"
     ) as client:
         response = await client.get("/v1/batch/scrape/batch-123")
 

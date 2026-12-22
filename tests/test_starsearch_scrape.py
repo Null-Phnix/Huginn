@@ -165,6 +165,40 @@ async def test_fetch_page_honors_session_options_cookies_actions_and_screenshot(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("features", "action", "sent"), [
+    (["document_id", "press_key"], {"key": "Enter", "selector": "#q"}, {"cmd": "press_key", "key": "Enter", "selector": "#q"}),
+    (["document_id", "press_key"], {}, {"cmd": "press_key", "key": "Enter"}),
+    # No real key press for this key, or none at all: the page is told of one, as before.
+    (["document_id", "press_key"], {"key": "a"}, {"cmd": "evaluate"}),
+    (["document_id"], {"key": "Enter"}, {"cmd": "evaluate"}),
+    (None, {"key": "Enter"}, {"cmd": "evaluate"}),
+])
+async def test_a_press_is_a_real_key_where_the_daemon_has_one(monkeypatch, features, action, sent):
+    class Reader:
+        async def readline(self):
+            cmd = writer.payloads[-1].get("cmd")
+            result = {
+                "new_session": {"sid": "sid-1", "egress": egress()},
+                "status": {} if features is None else {"features": features},
+                "get_content": {"html": "<main>ok</main>"},
+            }.get(cmd, {})
+            return json.dumps({"compatible": True, "ok": True, "sid": "sid-1", "result": result}).encode()
+
+    writer = FakeWriter()
+
+    async def connect(*args, **kwargs):
+        return Reader(), writer
+
+    monkeypatch.setattr(starsearch_scrape.asyncio, "open_connection", connect)
+
+    await starsearch_scrape._fetch_page("127.0.0.1:7676", "https://example.com", actions=[{"type": "press", **action}])
+
+    after_visit = writer.payloads[[p.get("cmd") for p in writer.payloads].index("navigate") + 1:]
+    pressed = [p for p in after_visit if p["cmd"] == "press_key" or "KeyboardEvent" in p.get("script", "")]
+    assert [{k: v for k, v in p.items() if k != "script"} for p in pressed] == [{"v": 1, "sid": "sid-1", **sent}]
+
+
+@pytest.mark.asyncio
 async def test_fetch_page_accepts_pydantic_action_enum(monkeypatch):
     reader = FakeReader([
         {"starsearch": "1.0", "compatible": True},
@@ -355,7 +389,7 @@ def daemon_answering(monkeypatch):
     return start
 
 
-# What StarSearch answers since its change 981, word for word.
+# What StarSearch answers to a visit that became a download, word for word.
 REFUSED_DOWNLOAD = {
     "ok": False,
     "error": "DownloadRefused",

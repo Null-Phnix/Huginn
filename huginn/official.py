@@ -28,7 +28,7 @@ import httpx
 import markdownify
 from bs4 import BeautifulSoup
 
-from . import __version__
+from . import __version__, _branding
 from .page_content import make_links_absolute
 from .question import (
     Kind,
@@ -123,12 +123,12 @@ class Hit:
 def _user_agent() -> str:
     """The software and its version, which Wikimedia asks for.
 
-    HUGINN_API_CONTACT adds a way to reach whoever runs it. Each API gets to see
-    that, so it is empty unless someone sets it.
+    HUGINN_API_CONTACT is a contact for these APIs alone. Without it they get
+    HUGINN_CONTACT, which every site gets to see.
     """
-    contact = re.sub(r"[^ -~]|[()]", "", os.environ.get("HUGINN_API_CONTACT", "")).strip()
-    about = "+https://github.com/Null-Phnix/Huginn" + (f"; {contact}" if contact else "")
-    return f"Huginn/{__version__} ({about})"
+    contact = _branding.printable(os.environ.get("HUGINN_API_CONTACT") or os.environ.get("HUGINN_CONTACT", ""))
+    about = f"+{_branding.repo_url}" + (f"; {contact}" if contact else "")
+    return f"{_branding.name}/{__version__} ({about})"
 
 
 async def _get(url: str, params: Optional[dict[str, Any]] = None) -> httpx.Response:

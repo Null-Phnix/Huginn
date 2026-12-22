@@ -11,7 +11,7 @@ from typing import Any
 
 # The kinds StarSearch gives. Any other first word may come from a page.
 _DAEMON_KINDS = frozenset(
-    "AmbiguousDownload AuditUnavailable AuthenticationFailed BrowserLaunchFailed CapabilityDenied CapacityExceeded ClickFailed "
+    "AmbiguousDownload AuditUnavailable AuthenticationFailed BrowserLaunchFailed CapabilityDenied CapacityExceeded CertificateInvalid ClickFailed "
     "ContextAlreadyExists ContextConfigMismatch ContextCorrupt ContextInUse ContextLimitExceeded ContextNotFound "
     "ContextQuarantined ContextRequiresProcessIsolation ContextStoreIO ContextStoreUnsafe DNSResolutionFailed "
     "DaemonShuttingDown DocumentChanged DocumentMismatch DocumentUnknown DownloadListFailed DownloadNotComplete "
@@ -19,9 +19,9 @@ _DAEMON_KINDS = frozenset(
     "EvaluateSerializationError ForwardSerializeFailed GetContentFailed GetCookiesFailed GoBackFailed GoForwardFailed "
     "HoverFailed IncompatibleProtocol InjectionDetected InvalidContextName InvalidCookie InvalidDownloadId "
     "InvalidNavigationURL InvalidOffset InvalidSelector InvalidTimeout NavigationFailed NavigationMetadataFailed "
-    "NavigationTimeout NoBrowserPage ParseError ProfileDirectoryFailed ReadFailed "
+    "NavigationTimeout NoBrowserPage ParseError PressKeyFailed ProfileDirectoryFailed ReadFailed "
     "RecoveryConfirmationRequired SSRFBlocked ScreenshotFailed ScrollFailed SessionClosed SessionNotFound "
-    "SessionOwnerUnreachable SetCookiesFailed StealthSetupFailed TypeFailed UnsupportedVersion WaitForNavigationFailed "
+    "SessionOwnerUnreachable SetCookiesFailed StealthSetupFailed TypeFailed TypeIncomplete UnsupportedVersion WaitForNavigationFailed "
     "WaitForNavigationTimeout WaitForTimeout".split()
 )
 
@@ -59,3 +59,27 @@ class StarSearchError(HuginnRuntimeError):
         super().__init__(f"StarSearch {command} failed: {error}" + (f": {detail}" if detail else ""))
         kind = error.partition(":")[0]
         self.public = f"StarSearch {command} failed: {kind if kind in _DAEMON_KINDS else 'no known kind of error'}"
+
+
+class CertificateInvalidError(HuginnRuntimeError):
+    """The site's certificate is not valid, and the page was not loaded.
+
+    Asking again gives the same answer. No other browser is asked either, because it could skip the check.
+    *advice* tells the caller how the page can be read without the check, or why it cannot.
+    """
+
+    public = "The site's certificate is not valid, so the page was not loaded"
+    advice = ""
+
+
+def certificate_refusal(exc: BaseException) -> CertificateInvalidError | None:
+    """The error to raise when Chromium or Python's own TLS refused the site's certificate."""
+    text = text_of(exc)
+    refused = "net::ERR_CERT_" in text or "CERTIFICATE_VERIFY_FAILED" in text
+    return CertificateInvalidError(text) if refused else None
+
+
+def daemon_error(command: str, error: Any, detail: Any = None) -> HuginnRuntimeError:
+    """The error for a command that the daemon refused."""
+    refused = StarSearchError(command, error, detail)
+    return CertificateInvalidError(text_of(refused)) if error == "CertificateInvalid" else refused

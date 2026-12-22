@@ -636,7 +636,7 @@ class TestFileDownload:
         monkeypatch.setattr(Scraper, "scrape", AsyncMock(side_effect=FileDownloadError(asked)))
         monkeypatch.setattr(get_state(), "browser", MagicMock())
         app = create_app(HuginnConfig())
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1") as client:
             reply = await client.post("/v1/scrape", json={"url": asked})
         answer = reply.json()
         assert "Secret" not in reply.text
@@ -655,7 +655,7 @@ async def test_response_warns_about_the_missing_formats(monkeypatch):
     monkeypatch.setattr(Scraper, "scrape", AsyncMock(return_value=partial))
     monkeypatch.setattr(get_state(), "browser", MagicMock())
     app = create_app(HuginnConfig())
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1") as client:
         body = {"url": "https://x.example/unique-missing-formats.pdf", "formats": ["markdown", "html"]}
         answers = [(await client.post("/v1/probe", json=body)).json() for _ in range(2)]
     assert [answer["cached"] for answer in answers] == [False, True]

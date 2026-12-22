@@ -386,7 +386,7 @@ class TestSessionGetContentSelector:
         from huginn.config import HuginnConfig
 
         app = create_app(HuginnConfig())
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1") as client:
             return await client.post("/v1/browser/sessions/sid-1/commands", json=json)
 
     async def test_selector_is_forwarded(self, session):

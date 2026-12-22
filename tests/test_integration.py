@@ -96,7 +96,7 @@ class TestLiveAPI:
         config = HuginnConfig()
         app = create_app(config)
 
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1") as client:
             # Start the app's lifespan to initialize browser
             async with app.router.lifespan_context(app):
                 resp = await client.post("/v1/probe", json={
@@ -117,7 +117,7 @@ class TestLiveAPI:
         config = HuginnConfig()
         app = create_app(config)
 
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1") as client:
             async with app.router.lifespan_context(app):
                 resp = await client.post("/v1/chart", json={
                     "url": "https://example.com",

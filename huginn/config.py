@@ -17,9 +17,7 @@ from .errors import HuginnRuntimeError, HuginnValueError
 
 
 def _default_user_agent() -> str:
-    """Default browser UA. Reads template from _branding so a rebrand
-    of the UA template (e.g. dropping the URL, adding a contact email)
-    is a one-file change."""
+    """Default browser UA, looked up in _branding for each new config."""
     return _branding.ua()
 
 
@@ -88,6 +86,10 @@ class ServerConfig:
     max_concurrent_jobs: int = 10
     request_timeout: int = 300  # seconds
     rate_limit: str = "100/minute"  # slowapi rate limit string
+
+    def trusted_origins(self) -> list[str]:
+        """The origins in cors_origins, whose pages may use the API from a browser."""
+        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
 
 
 @dataclass

@@ -8,10 +8,11 @@ import json
 import logging
 from typing import Any, Optional
 
-from fastapi import Header, HTTPException
+from fastapi import Header, HTTPException, Request
 
 from .config import HuginnConfig
 from .errors import HuginnRuntimeError
+from .keyless import refuse_other_sites
 from .models import ErrorCode, ScrapeData, ScrapeOptions
 from .page_actions import ActionsMayBeDoneError
 from .state import get_state
@@ -52,6 +53,7 @@ def _map_exception_to_error_code(e: Exception) -> Optional[str]:
         "starsearchemptypageerror": ErrorCode.EMPTY_CONTENT,
         "filedownloaderror": ErrorCode.FILE_DOWNLOAD,
         "browserbusyerror": ErrorCode.BROWSER_BUSY,
+        "certificateinvaliderror": ErrorCode.SSL_ERROR,
         "valueerror": ErrorCode.INVALID_URL,
         "urllib.error.httperror": ErrorCode.UPSTREAM_ERROR,
         "playwright.timeout": ErrorCode.TIMEOUT,
@@ -221,9 +223,10 @@ def scrape_options_kwargs(options: Optional[ScrapeOptions]) -> dict[str, Any]:
 def make_verify_api_key(config: HuginnConfig):
     """Create a verify_api_key dependency bound to the app's config."""
 
-    async def verify_api_key(authorization: Optional[str] = Header(None)):
-        """Optional API key verification."""
+    async def verify_api_key(request: Request, authorization: Optional[str] = Header(None)):
+        """Ask for the key. A server without one refuses what a page of another site sends."""
         if not config.server.api_key:
+            refuse_other_sites(request, config.server.trusted_origins())
             return True
         if not authorization:
             raise HTTPException(status_code=401, detail="Missing Authorization header")

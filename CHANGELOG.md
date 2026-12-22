@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Added
+- Browser sessions have the command `press`, with `key` and an optional `selector`. It presses a real key, so Enter sends a form. An older StarSearch cannot, and the error `starsearch_press_unsupported` says so.
 - **Evidence**: `POST /v1/evidence` searches, reads the best pages, and returns only the passages that fit a question, each with its address. `urls` reads up to 20 given pages instead. It uses no model. When the web search fails or does not fit, it searches Wikipedia, PubMed and Stack Exchange. `searched` says so, and `warnings` says which sources were searched and when web search can be tried again.
 - **PDFs**: `/v1/scrape` reads a PDF as text, with a heading for each page.
 - **Long pages in parts**: `max_chars` and `start_char` on `/v1/scrape` return one part, with an outline and the start of the next part. `page_version` makes a changed page the error `page_changed`. `query` returns only the passages that fit a question. `link_text_only` leaves the addresses of links and images out.
@@ -14,11 +15,18 @@
 - A caller that has no turn within 30 seconds gets `search_busy` with `retry_after_seconds`. `circuit_open` names a time too.
 - Settings: `HUGINN_SEARCH_GAP_SECONDS`, `HUGINN_SEARCH_WAIT_SECONDS`, `HUGINN_SEARCH_CACHE_SECONDS`, `HUGINN_SEARCH_BLOCK_PAUSE_SECONDS`.
 - The official APIs are told the exact version of Huginn in the `User-Agent` header. `HUGINN_API_CONTACT` adds a contact, and is empty unless you set it.
+- A page that timed out is left out of the next answers of `/v1/evidence` for three minutes, so not every caller waits for it. `skipped` says so. A page named in `urls` is always read, and so is one that now gets more time.
+- `HUGINN_CONTACT` adds a contact of your own to the `User-Agent` header of direct requests. It is empty unless you set it.
 - `DELETE /v1/memory/reports/{id}`, which the README named and which did not exist.
 - `/v1/map` has `warnings`: the sitemaps that could not be read.
 - `huginn doctor` also checks the key of the configured model, change tracking, webhook signatures and the server.
 
 ### Changed
+- The README starts with a request and its real answer. The API is now in `docs/API.md` and the settings are in `docs/SETTINGS.md`.
+- The extras `openai`, `anthropic`, `google` and `all` are gone. Nothing used them: extraction calls the model over HTTP. `click` and `rich`, which the command line needs, are named as dependencies.
+- The log has one line for each request, such as `POST /v1/scrape 200 in 812 ms`. It names the route and never the query, so the access log of `uvicorn` is off in `huginn serve`. `/v1/metrics` counts by the same route, such as `GET /health`. It said `GET GET /health`.
+- `skip_tls_verification` is now `false` unless you ask for it. It was `true`, so a site with a self-signed or expired certificate was read without a word. It now answers `ssl_error`. Send `true` for a site you trust. Only Playwright can skip the check. StarSearch and `render_mode: light` always check, and the error says so.
+- Huginn calls itself `Huginn/<version>` everywhere. The `User-Agent` named an address that is not a page of this project.
 - `/v1/evidence` returns up to 5,000 characters for each page by default, up from 2,500. More answers are in the text, and the whole reply is about twice as long. Send `chars_per_source: 2500` for the old size.
 - Without web search, `/v1/evidence` asks the Wikipedia in the language of the question (German, French, Spanish, Italian, Portuguese, Dutch, or else English).
 - Without web search, a question about several names, such as "Marie Curie or Albert Einstein", gets a page about each. It could get only one of them.
@@ -77,10 +85,15 @@
 - **One rule for the forms of a word.** Passages now know "depth", "deepest" and "sank" as search already did. The answer is found on more of the saved pages, and on a few short answers (2,500 characters) it is not found any more.
 
 ### Fixed
+- When `huginn serve` cannot start it says why in one line and ends with code 3. It stayed up without answering, so Docker did not start it again.
+- `benchmarks/bench.py` saves its result. It crashed just before that. The README has new measured numbers: the old ones said less memory than the program printed.
+- Two requests at the same time could swap their `skip_tls_verification`, and one page could get the status of another. Each now keeps its own.
+- A failed `click`, `type`, `scroll`, `evaluate`, `go_back` or `go_forward` in a browser session is no longer marked `retryable`, because it may have been done. A text that was typed only in part has the code `type_incomplete` and says how much was typed.
 - **Schedules fire.** None ever did, and `GET /v1/schedule` failed as soon as one existed. A schedule made with `enabled: false` is stored, `sweep` works as a `job_type`, and a long job no longer holds up the other schedules. Pause and resume a schedule from an older version once, to give it a next run. Resume answers 400 when the schedule can never run.
 - **Webhooks arrive** when a crawl, an extraction or a batch job ends. The first two never sent one, and a batch with one ended as `failed`. They also arrive for a job that did not end by itself. A stop of the service waits up to 5 seconds for them, and one that its receiver does not take in that time is not sent again. For a job that a crash cut off they are sent at the next start, when the job is less than 24 hours old.
 - **A crawl keeps to its `limit`.** It could read twice as many pages. `max_depth: 0` reads only the start page.
 - A cancelled crawl, and a stream whose client left, stop reading at once.
+- `/v1/extract` and `/v1/distill` with `stream: true` read each page once. They read it twice. `urls_scraped` counts only pages that gave text.
 - A crawl goes on when its start address redirects, for example to `www`. It stopped after one page.
 - A linked page that redirects off the site or into an excluded path is left out of a crawl, and `warnings` names it with the address it led to. `robots.txt` counts for that address as well.
 - A host with and without a leading `www.` is one site for a crawl. Each still has its own `robots.txt`.
@@ -140,12 +153,16 @@
 - **`failure_rate_5m` in the circuit breaker's numbers.** It was always 0, because nothing was ever counted for it.
 
 ### Security
+- The container of `docker-compose.yml` has a read-only file system, no new privileges, and one capability in place of the default set. It can run as a normal user: set `HUGINN_CONTAINER_USER`. An existing volume needs one command first, see `docs/DOCKER.md`. Without the setting it runs as root, as before.
+- A page that StarSearch refuses because the site's certificate is not valid is the error `ssl_error`. It is asked for once, and Playwright does not step in.
+- **A server without a key serves only this machine.** It refuses requests that call it by any name but `localhost` or a loopback address (421), and pages of other sites (403). A web page could reach it through a name that points at 127.0.0.1. `huginn serve` no longer starts on another address without a key. Nothing changes for a server with a key.
 - `robots.txt` is fetched only from public addresses, checked again at each redirect, like a page.
 - Pages stand between markers with a random code in what a model is asked, so that a page cannot pass for the question or for another page.
 - `/v1/map` checks each address on the way to a sitemap: `robots.txt`, the index, the sitemap and where they lead. A private one is refused. It asked them without a check.
 - Raised the locked packages with known vulnerabilities: aiohttp, black, certifi, filelock, mcp, multidict, oauthlib, opentelemetry-api, pyasn1, PyJWT, soupsieve and urllib3.
 - `orjson` has three open advisories and no fixed version. It comes with ChromaDB, and the way Huginn uses ChromaDB does not call it.
 - Queries, fragments, user names and passwords in addresses are kept out of logs and errors. Failed jobs no longer repeat a library's error text.
+  This now also holds for streams, schedules, Playwright and its actions. A failed job is logged with the lines of code it passed through, and without the text of the error.
 - A PDF is fetched only from public addresses, checked again at each redirect, and read in a separate process with a time limit.
 - On Python older than 3.11.5, pip installs a `soupsieve` with known faults, because no fixed version runs there.
 - A public page can no longer lead Huginn to a private address. Each redirect is checked in light mode and for a PDF. Without StarSearch, every connection of the browser is checked too: redirects, frames, scripts, workers, WebSockets and WebRTC. A site with one dead address still opens at once through the next one. `browser.allow_private_network` still turns this off.

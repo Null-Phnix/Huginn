@@ -367,8 +367,15 @@ def test_heading_that_is_a_link_is_given_as_it_stands():
     "unit",
     ["[", "[[]", '](/a "', "](/(", "- [a b](https://x.example/a)\n", "| a | b |\n", "| a b ", "- ^ a\n\ntext a. ", "- [[[", "a. ", ".*", "\n"],
 )
-def test_two_megabytes_take_seconds(unit):
-    markdown = unit * (2_000_000 // len(unit))
-    began = time.process_time()
-    read_relevant(markdown, "title a word", 8_000, "Title")
-    assert time.process_time() - began < 10
+def test_a_page_four_times_as_long_takes_about_four_times_as_long(unit):
+    """And not sixteen times. Growth is the same on a slow machine, and seconds are not."""
+
+    def took(size):
+        markdown, tries = unit * (size // len(unit)), []
+        for _ in range(2):  # The faster one, because the first also warms up.
+            began = time.process_time()
+            read_relevant(markdown, "title a word", 8_000, "Title")
+            tries.append(time.process_time() - began)
+        return min(tries)
+
+    assert took(1_000_000) < 9 * took(250_000)

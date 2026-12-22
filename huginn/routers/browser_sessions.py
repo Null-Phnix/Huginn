@@ -34,10 +34,10 @@ from ..models import (
     BrowserSessionCreateRequest,
     BrowserSessionListResponse,
     BrowserSessionResponse,
+    ErrorCode,
 )
 from ..proxy import ProxyConfigurationError, ProxyEndpoint, ProxyUnavailable
 from ..session_downloads import (
-    STARSEARCH_DOWNLOADS_VERSION,
     PieceError,
     checked_began,
     checked_downloads,
@@ -178,8 +178,7 @@ def _starsearch_without_downloads() -> HTTPException:
     return _download_error(
         502,
         "starsearch_downloads_unsupported",
-        "This StarSearch daemon has no download commands. Update StarSearch to "
-        f"{STARSEARCH_DOWNLOADS_VERSION} or newer.",
+        "This StarSearch daemon has no download commands. Update StarSearch.",
         layer="starsearch",
     )
 
@@ -201,6 +200,58 @@ _SESSION_GONE = frozenset({"SessionNotFound", "SessionClosed"})
 
 def _session_is_gone(exc: Exception) -> bool:
     return daemon_category(exc) in _SESSION_GONE
+
+
+# Commands that change the page or act on the site. A failed one may have done so already.
+_ACTING_COMMANDS = frozenset({
+    BrowserCommand.CLICK,
+    BrowserCommand.TYPE,
+    BrowserCommand.PRESS,
+    BrowserCommand.SCROLL,
+    BrowserCommand.EVALUATE,
+    BrowserCommand.GO_BACK,
+    BrowserCommand.GO_FORWARD,
+})
+
+# What StarSearch refuses before it touches the page, each time it is asked.
+_ALWAYS_REFUSED = frozenset({"CapabilityDenied", "InjectionDetected"})
+
+_TYPED_AT_MOST = re.compile(r"StarSearch type failed: TypeIncomplete: (at most \d+ of \d+ characters)\b")
+
+
+async def _typed_nothing(exc: Exception) -> bool:
+    """Whether a failed ``type`` left the field as it was.
+
+    An older daemon says TypeFailed also when a part was typed. The one that
+    tells the two apart came with ``press_key``.
+    """
+    return daemon_category(exc) == "TypeFailed" and "press_key" in ((await daemon_status()).get("features") or [])
+
+
+def _command_error(command: BrowserCommand, exc: Exception, *, not_done: bool = False) -> HTTPException:
+    """The answer for a failed command. Retryable only when a second try cannot do a thing twice."""
+    category = daemon_category(exc)
+    code, message, retryable = "browser_command_failed", _safe_daemon_error(exc), False
+    if category in _SESSION_GONE:
+        message += ". StarSearch no longer has this session. Open a new one."
+    elif category == "TypeIncomplete":
+        code = "type_incomplete"
+        typed = _TYPED_AT_MOST.match(text_of(exc))
+        message = (
+            f"Only a part of the text was typed{f', {typed.group(1)}' if typed else ''}. "
+            "Read or clear the field before you type again."
+        )
+    elif command == BrowserCommand.PRESS and is_unknown_command(exc):
+        code = "starsearch_press_unsupported"
+        message = "This StarSearch daemon cannot press a key. Nothing was pressed. Update StarSearch."
+    elif not_done or command not in _ACTING_COMMANDS or category == "ElementNotFound":
+        retryable = category not in _ALWAYS_REFUSED
+    elif category not in _ALWAYS_REFUSED:
+        message += ". It may have been done all the same. Look at the page before you do it again."
+    return HTTPException(
+        status_code=502,
+        detail={"code": code, "message": message, "layer": "starsearch", "retryable": retryable},
+    )
 
 
 # A daemon category mapped to the status, the code, and whether to ask again.
@@ -601,6 +652,10 @@ def _command_payload(session_id: str, req: BrowserSessionCommandRequest) -> dict
             text=_require(req.text, "text", req.command),
             human=req.human,
         )
+    elif req.command == BrowserCommand.PRESS:
+        payload.update(cmd="press_key", key=_require(req.key, "key", req.command))
+        if req.selector is not None:
+            payload["selector"] = _require(req.selector, "selector", req.command)
     elif req.command == BrowserCommand.SCROLL:
         payload.update(direction=req.direction, amount=req.amount)
     elif req.command == BrowserCommand.WAIT_FOR:
@@ -626,9 +681,8 @@ def _command_payload(session_id: str, req: BrowserSessionCommandRequest) -> dict
                 },
             )
         # Only the matching elements' outer HTML, instead of the whole page
-        # (which ran to millions of characters on shop pages, Scriptorium
-        # blackreach#2). Needs a StarSearch daemon that supports it; older
-        # daemons answer with the full page.
+        # (which ran to millions of characters on shop pages). Needs a
+        # StarSearch daemon that supports it; older daemons answer with the full page.
         payload["selector"] = req.selector
     return payload
 
@@ -983,18 +1037,17 @@ def create_browser_sessions_router(config: HuginnConfig, verify_api_key) -> APIR
                         "what it holds.",
                         layer="starsearch",
                     ) from exc
-                message = _safe_daemon_error(exc)
-                if gone:
-                    message += ". StarSearch no longer has this session. Open a new one."
-                raise HTTPException(
-                    status_code=502,
-                    detail={
-                        "code": "browser_command_failed",
-                        "message": message,
-                        "layer": "starsearch",
-                        "retryable": not gone,
-                    },
-                ) from exc
+                if category == "CertificateInvalid":
+                    raise HTTPException(
+                        status_code=502,
+                        detail={
+                            "code": ErrorCode.SSL_ERROR.value,
+                            "message": own_words(exc, req.url),
+                            "layer": "starsearch",
+                            "retryable": False,
+                        },
+                    ) from exc
+                raise _command_error(req.command, exc, not_done=await _typed_nothing(exc)) from exc
             _touch(metadata)
             lease = metadata.get("proxy_lease")
             if lease and _proves_proxy_egress(req):

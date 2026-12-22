@@ -409,7 +409,7 @@ async def test_scrape_answer_names_a_bot_check(monkeypatch):
     wall = ScrapeData(metadata={"status_code": 429, "blocked_by": "cloudflare"})
     monkeypatch.setattr(Scraper, "scrape", AsyncMock(return_value=wall))
     monkeypatch.setattr(get_state(), "browser", object())
-    async with AsyncClient(transport=ASGITransport(app=create_app(HuginnConfig())), base_url="http://test") as client:
+    async with AsyncClient(transport=ASGITransport(app=create_app(HuginnConfig())), base_url="http://127.0.0.1") as client:
         one = (await client.post("/v1/probe", json={"url": "https://x.example/wall"})).json()
         many = (await client.post("/v1/flock", json={"urls": ["https://x.example/wall"]})).json()
     assert one["error_code"] == "captcha_detected"

@@ -23,6 +23,7 @@ from anyio import CapacityLimiter, fail_after
 from anyio.lowlevel import RunVar
 from bs4.dammit import EncodingDetector
 
+from ._branding import ua
 from .page_content import absolute_link
 from .security import (
     PinnedResolver,
@@ -43,10 +44,7 @@ _reader_limit: RunVar[CapacityLimiter] = RunVar("pdf_reader_limit")
 # How a complete PDF ends. An HTML page that quotes one still has tags to close.
 _PDF_END = re.compile(rb"startxref\s+\d+\s+%%EOF[^<]*\Z")
 _REDIRECT_STATUSES = {301, 302, 303, 307, 308}
-_HEADERS = {
-    "User-Agent": "Huginn/Bot (+https://huginn.dev/bot)",
-    "Accept": "application/pdf,*/*;q=0.5",
-}
+_ACCEPT = "application/pdf,*/*;q=0.5"
 
 
 class DocumentError(RuntimeError):
@@ -139,7 +137,7 @@ async def fetch_file(
     """
     try:
         visit = _follow(
-            url, allow_private, max_bytes, headers or _HEADERS, callers_headers or {}, proxy, with_error_pages
+            url, allow_private, max_bytes, headers or {"User-Agent": ua(), "Accept": _ACCEPT}, callers_headers or {}, proxy, with_error_pages
         )
         return await asyncio.wait_for(visit, timeout)
     except (aiohttp.ClientError, OSError, asyncio.TimeoutError, UnresolvedHostnameError) as exc:

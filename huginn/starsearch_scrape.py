@@ -22,7 +22,7 @@ import time
 import urllib.parse
 from dataclasses import dataclass
 from functools import partial
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, get_args
 
 import markdownify
 import soupsieve
@@ -32,8 +32,14 @@ from . import browser_places
 from .browser_places import BrowserBusyError, is_browser_full, when_free
 from .config import read_secret_file
 from .documents import PDF_CONTENT_TYPE
-from .errors import HuginnRuntimeError, HuginnValueError, StarSearchError
-from .models import OutputFormat, ScrapeData
+from .errors import (
+    CertificateInvalidError,
+    HuginnRuntimeError,
+    HuginnValueError,
+    StarSearchError,
+    daemon_error,
+)
+from .models import NamedKey, OutputFormat, ScrapeData
 from .page_actions import Progress, action_type
 from .page_content import (
     absolute_links,
@@ -127,7 +133,7 @@ _PRESS_SCRIPT = r"""((selector, key) => {
   return outcome;
 })"""
 # The keys that the daemon's press_key knows.
-_REAL_KEYS = frozenset({"Enter", "Tab", "Escape", "Backspace", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"})
+_REAL_KEYS = frozenset(get_args(NamedKey))
 # Before a key: keep the events it leads to. Seen on their way down, because a page can stop them on their way up.
 _WATCH_KEY_SCRIPT = """(() => {
   const seen = window[Symbol.for('press')] = {};
@@ -296,9 +302,9 @@ class StarSearchEmptyPageError(RuntimeError):
 
 
 # What the daemon answers when a visit became a download and not a page.
-# DownloadRefused: the session has downloads off, as every scrape's session has
-# (StarSearch change 981). AmbiguousDownload: the session has downloads on and
-# the daemon could not read which downloads began. Either way there is no page.
+# DownloadRefused: the session has downloads off, as every scrape's session has.
+# AmbiguousDownload: the session has downloads on and the daemon could not read
+# which downloads began. Either way there is no page.
 _DOWNLOAD_CATEGORIES = frozenset({"DownloadRefused", "AmbiguousDownload"})
 
 
@@ -450,8 +456,8 @@ def check_picked_elements(**options: Optional[List[str]]) -> None:
 _TIMEOUT_CATEGORIES = frozenset({"NavigationTimeout", "WaitForTimeout", "WaitForNavigationTimeout"})
 
 
-def _response_error(response: dict, command: str) -> StarSearchError:
-    error = StarSearchError(command, response.get("error"), response.get("detail"))
+def _response_error(response: dict, command: str) -> HuginnRuntimeError:
+    error = daemon_error(command, response.get("error"), response.get("detail"))
     if daemon_category(error) in _TIMEOUT_CATEGORIES:
         return StarSearchTimeoutError(command, response.get("error"), response.get("detail"))
     return error
@@ -590,6 +596,10 @@ async def _fetch_page(
                 progress.may_have_acted = acted_before
             raise
 
+    async def knows(feature: str) -> bool:
+        status = await send({"v": 1, "cmd": "status"})
+        return feature in ((status.get("result") or {}).get("features") or [])
+
     async def check_selector(where: str, selector: str) -> None:
         """Ask the browser, which knows more CSS than Huginn. The daemon would wait in vain for a bad one."""
         script = (
@@ -614,10 +624,6 @@ async def _fetch_page(
         """When the page in the browser began. None while it moves to another one."""
         reply = await send({"v": 1, "cmd": "evaluate", "sid": sid, "script": "performance.timeOrigin"})
         return (reply.get("result") or {}).get("value") if reply.get("ok") else None
-
-    async def knows(feature: str) -> bool:
-        status = await send({"v": 1, "cmd": "status"})
-        return feature in ((status.get("result") or {}).get("features") or [])
 
     async def key_outcome() -> str:
         """What a key press led to. "leaving" when the page makes way for another one, or already did."""
@@ -825,7 +831,7 @@ async def _fetch_page(
             html, content_url, state = await read_document()
             for _ in range(EMPTY_CONTENT_RETRIES):
                 # A redirect (server or client side) can leave the page between
-                # documents for a moment (Scriptorium blackreach#2). A document in
+                # documents for a moment. A document in
                 # Chromium's viewer stays blank, so do not wait for one.
                 if state.content_type == PDF_CONTENT_TYPE or not await asyncio.to_thread(
                     _needs_another_look, html
@@ -1144,8 +1150,10 @@ async def scrape(
             if notes := navigation.get("notes"):
                 result.metadata["notes"] = notes
             return result
-        except (BrowserBusyError, InvalidSelectorError):
-            raise  # The time to wait for a session is used up, or the caller has to change the request.
+        except (BrowserBusyError, InvalidSelectorError, CertificateInvalidError):
+            # The time to wait for a session is used up, the caller has to change the request,
+            # or a new session would get the same answer.
+            raise
         except StarSearchEmptyPageError as blank:
             if navigation.get("refused") and blank.status != 429:
                 raise StarSearchEmptyPageError(url, navigation.get("refused_at"), 429) from blank

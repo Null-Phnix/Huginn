@@ -156,7 +156,7 @@ class TestMakeVerifyAPIKey:
         verify = make_verify_api_key(config)
         # No authorization header → 401
         with pytest.raises(HTTPException) as exc:
-            await verify(authorization=None)
+            await verify(request=None, authorization=None)
         assert exc.value.status_code == 401
 
     @pytest.mark.asyncio
@@ -165,7 +165,7 @@ class TestMakeVerifyAPIKey:
         config = HuginnConfig()
         config.server.api_key = "secret-key"
         verify = make_verify_api_key(config)
-        result = await verify(authorization="Bearer secret-key")
+        result = await verify(request=None, authorization="Bearer secret-key")
         assert result is True
 
     @pytest.mark.asyncio
@@ -177,7 +177,7 @@ class TestMakeVerifyAPIKey:
         config.server.api_key = "secret-key"
         verify = make_verify_api_key(config)
         with pytest.raises(HTTPException) as exc:
-            await verify(authorization="Bearer wrong-key")
+            await verify(request=None, authorization="Bearer wrong-key")
         assert exc.value.status_code == 401
 
 

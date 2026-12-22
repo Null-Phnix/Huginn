@@ -159,7 +159,7 @@ def config() -> HuginnConfig:
 
 
 def _client(config: HuginnConfig) -> AsyncClient:
-    return AsyncClient(transport=ASGITransport(app=create_app(config)), base_url="http://test")
+    return AsyncClient(transport=ASGITransport(app=create_app(config)), base_url="http://127.0.0.1")
 
 
 async def _open(client: AsyncClient, **options) -> dict:
@@ -387,7 +387,7 @@ async def test_an_old_starsearch_is_refused_when_the_session_opens(daemon, confi
     detail = response.json()["detail"]
     assert response.status_code == 502
     assert detail["code"] == "starsearch_downloads_unsupported"
-    assert "307c10d" in detail["message"]
+    assert "Update StarSearch" in detail["message"]
     assert [call["cmd"] for call in daemon.calls] == [
         "new_session",
         "list_downloads",
@@ -553,6 +553,67 @@ async def test_a_command_that_fails_for_another_reason_keeps_the_session(daemon,
     assert SID in get_state().browser_sessions
 
 
+INCOMPLETE = "at most 6 of 10 characters were typed: Secret lost. Read or clear the field before typing again"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("command", "error", "detail", "code", "retryable", "says"), [
+    # A second try would put the text in twice.
+    ("type", "TypeIncomplete", INCOMPLETE, "type_incomplete", False, "at most 6 of 10 characters"),
+    ("type", "TypeIncomplete", "Secret", "type_incomplete", False, "Read or clear the field"),
+    # Nobody knows whether these were done.
+    ("type", "TypeFailed: Secret", None, "browser_command_failed", False, "Look at the page"),
+    ("click", "ClickFailed: Secret", None, "browser_command_failed", False, "Look at the page"),
+    ("scroll", "ScrollFailed: Secret", None, "browser_command_failed", False, "Look at the page"),
+    ("evaluate", "EvaluateFailed: Secret", None, "browser_command_failed", False, "Look at the page"),
+    ("go_back", "GoBackFailed: Secret", None, "browser_command_failed", False, "Look at the page"),
+    ("go_forward", "GoForwardFailed: Secret", None, "browser_command_failed", False, "Look at the page"),
+    # The page was not touched, and the element may still come.
+    ("click", "ElementNotFound", None, "browser_command_failed", True, "ElementNotFound"),
+    # The page was not touched, and the answer stays the same.
+    ("click", "CapabilityDenied", None, "browser_command_failed", False, "CapabilityDenied"),
+    ("get_cookies", "CapabilityDenied", None, "browser_command_failed", False, "CapabilityDenied"),
+    # These change nothing.
+    ("hover", "HoverFailed: Secret", None, "browser_command_failed", True, "HoverFailed"),
+    ("wait_for", "WaitForTimeout", None, "browser_command_failed", True, "WaitForTimeout"),
+    ("get_content", "GetContentFailed: Secret", None, "browser_command_failed", True, "GetContentFailed"),
+    ("screenshot", "ScreenshotFailed: Secret", None, "browser_command_failed", True, "ScreenshotFailed"),
+])
+async def test_a_failed_command_may_be_repeated_only_when_that_does_nothing_twice(
+    daemon, config, command, error, detail, code, retryable, says
+):
+    async with _client(config) as client:
+        await _open(client, allow_evaluate=True)
+        daemon.errors[command] = (error, detail)
+        fields = {"selector": "#a", "text": "0123456789"}
+        if command == "evaluate":
+            fields = {"script": "1"}
+        elif command in {"scroll", "go_back", "go_forward", "get_content", "get_cookies", "screenshot"}:
+            fields = {}
+        response = await client.post(
+            f"/v1/browser/sessions/{SID}/commands", json={"command": command, **fields}, headers=AUTH
+        )
+
+    answer = response.json()["detail"]
+    assert (response.status_code, answer["code"], answer["retryable"]) == (502, code, retryable)
+    assert says in answer["message"] and "Secret" not in answer["message"]
+    assert ("Look at the page" in answer["message"]) == (says == "Look at the page")
+    assert SID in get_state().browser_sessions
+
+
+@pytest.mark.asyncio
+async def test_a_visit_to_a_site_with_an_invalid_certificate_says_so_and_keeps_the_session(daemon, config):
+    async with _client(config) as client:
+        await _open(client, allow_downloads=True)
+        daemon.errors["navigate"] = ("CertificateInvalid", "the site's certificate is not valid: net::ERR_CERT_DATE_INVALID")
+        response = await _navigate(client, "https://expired.example/")
+
+    detail = response.json()["detail"]
+    assert (response.status_code, detail["code"], detail["retryable"]) == (502, "ssl_error", False)
+    assert "certificate is not valid" in detail["message"] and "ERR_CERT_DATE_INVALID" in detail["message"]
+    assert SID in get_state().browser_sessions
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("category", ["SessionNotFound", "SessionClosed"])
 async def test_closing_a_session_the_daemon_no_longer_has_is_already_closed(daemon, config, category):
@@ -699,7 +760,7 @@ async def test_a_list_of_downloads_that_is_not_one_is_refused(daemon, config, li
 
 @pytest.mark.asyncio
 async def test_a_list_in_the_shape_from_before_ids_is_refused(daemon, config, monkeypatch):
-    """`files` with names is what change 949 gave. No merged daemon ever did."""
+    """`files` with names was an early shape. No released daemon gave it."""
     async with _client(config) as client:
         await _open(client, allow_downloads=True)
 

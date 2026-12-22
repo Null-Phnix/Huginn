@@ -22,7 +22,7 @@ from urllib.parse import urlparse
 
 from .browser import BrowserManager
 from .documents import fetch_file
-from .errors import is_own_fault, text_of
+from .errors import is_own_fault
 from .models import OutputFormat, ScrapeData
 from .scraper import Scraper
 from .utils import scrape_failure
@@ -390,7 +390,7 @@ class Crawler:
             if run.on_progress:
                 run.on_progress(run.result.completed, len(run.result.queued))
         except Exception as e:
-            logger.error(f"Crawl error on {shown(url)}: {text_of(e)}")
+            logger.error(f"Crawl error on {shown(url)}: {own_words(e)}", exc_info=is_own_fault(e))
             run.result.errors.append(f"{shown(url)}: {own_words(e)}")
 
     async def _read(self, url: str, run: _Run) -> Optional[ScrapeData]:

@@ -11,19 +11,25 @@ Output: benchmarks/results/latest.json + stdout table
 
 import asyncio
 import json
+import os
+import platform
 import sys
 import time
 import tracemalloc
 from dataclasses import asdict, dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, List
 
 # Add project root to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from huginn import __version__
 from huginn.crawler import Crawler
 from huginn.models import ScrapeData
+
+# Each scenario runs this often, and the run with the middle time counts.
+RUNS = 9
 
 
 @dataclass
@@ -184,9 +190,10 @@ async def main():
         graph = builder("http://example.com", **kwargs)
         print(f"Running {name} (concurrency={concurrency}, depth={depth}, max_pages={max_pages}) ...", end=" ")
         sys.stdout.flush()
-        result = await run_benchmark(name, graph, concurrency, depth, max_pages)
+        runs = [await run_benchmark(name, graph, concurrency, depth, max_pages) for _ in range(RUNS)]
+        result = sorted(runs, key=lambda run: run.elapsed_sec)[RUNS // 2]
         results.append(result)
-        print(f"{result.elapsed_sec}s — {result.pages_per_sec} pages/sec")
+        print(f"{result.elapsed_sec}s, {result.pages_per_sec} pages/sec")
 
     print()
     print("-" * 80)
@@ -196,26 +203,13 @@ async def main():
         print(f"{r.name:<20} {r.concurrency:<8} {r.pages:<8} {r.elapsed_sec:<10} {r.pages_per_sec:<10} {r.peak_mb:<10}")
     print("-" * 80)
 
-    # Save JSON
-    results_dir = Path(__file__).parent / "results"
-    results_dir.mkdir(exist_ok=True)
-    timestamp = datetime.now(datetime.timezone.utc).strftime("%Y%m%d_%H%M%S")
-    out_path = results_dir / f"{timestamp}.json"
-    with open(out_path, "w") as f:
-        json.dump({
-            "timestamp": datetime.now(datetime.timezone.utc).isoformat(),
-            "huginn_version": "1.2.0",
-            "results": [asdict(r) for r in results],
-        }, f, indent=2)
-
-    # Also write "latest.json" symlink-ish (just overwrite)
-    latest = results_dir / "latest.json"
-    with open(latest, "w") as f:
-        json.dump({
-            "timestamp": datetime.now(datetime.timezone.utc).isoformat(),
-            "huginn_version": "1.2.0",
-            "results": [asdict(r) for r in results],
-        }, f, indent=2)
+    out_path = Path(__file__).parent / "results" / "latest.json"
+    out_path.write_text(json.dumps({
+        "date": datetime.now(timezone.utc).date().isoformat(),
+        "machine": f"{platform.system()} {platform.machine()}, {os.cpu_count()} CPU threads, Python {platform.python_version()}",
+        "huginn_version": __version__,
+        "results": [asdict(r) for r in results],
+    }, indent=2) + "\n")
 
     print(f"\nResults saved to {out_path}")
 

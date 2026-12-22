@@ -937,7 +937,7 @@
           "Research"
         ],
         "summary": "Evidence",
-        "description": "Search, read the best pages, and return what stands first and the passages that fit.\n\nWith *urls*, each of those pages is read and nothing is searched or\nreplaced, so ``max_sources`` applies to a search only.\nNo model is used, so the text is always quoted from the page, without the\naddresses of its links and images.",
+        "description": "Search, read the best pages, and return what stands first and the passages that fit.\n\nWith *urls*, each of those pages is read and nothing is searched or\nreplaced, so ``max_sources`` applies to a search only. A page that a\nsearch found and that just timed out is left out for three minutes,\nunless this request gives it more time. ``skipped`` names it.\nNo model is used, so the text is always quoted from the page, without the\naddresses of its links and images.",
         "operationId": "evidence_v1_evidence_post",
         "parameters": [
           {
@@ -3999,6 +3999,7 @@
           "navigate",
           "click",
           "type",
+          "press",
           "scroll",
           "hover",
           "wait_for",
@@ -4555,13 +4556,23 @@
             "anyOf": [
               {
                 "type": "string",
-                "maxLength": 128
+                "enum": [
+                  "Enter",
+                  "Tab",
+                  "Escape",
+                  "Backspace",
+                  "ArrowUp",
+                  "ArrowDown",
+                  "ArrowLeft",
+                  "ArrowRight"
+                ]
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Key"
+            "title": "Key",
+            "description": "The key for the command press."
           },
           "direction": {
             "type": "string",
@@ -8034,7 +8045,8 @@
           "skipTlsVerification": {
             "type": "boolean",
             "title": "Skiptlsverification",
-            "default": true
+            "description": "Read a site whose certificate is not valid, such as a self-signed one. Only Playwright can do that. StarSearch always checks the certificate, and the page fails with ssl_error. Where StarSearch runs, render_mode \"light\" lets Playwright read the page, unless the server turned that off.",
+            "default": false
           },
           "mobile": {
             "type": "boolean",
@@ -8240,8 +8252,8 @@
           "skipTlsVerification": {
             "type": "boolean",
             "title": "Skiptlsverification",
-            "description": "Skip TLS certificate verification. Default True (matches Firecrawl).",
-            "default": true
+            "description": "Read a site whose certificate is not valid, such as a self-signed one. Only Playwright can do that. StarSearch always checks the certificate, and the page fails with ssl_error. Where StarSearch runs, render_mode \"light\" lets Playwright read the page, unless the server turned that off.",
+            "default": false
           },
           "summary": {
             "type": "boolean",

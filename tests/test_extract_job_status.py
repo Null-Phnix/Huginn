@@ -206,7 +206,7 @@ class TestExtractStatusOverHttp:
         await state.job_store.update_job(job_id, status="failed", error="All 3 extraction attempts failed")
 
         app = create_app(HuginnConfig())
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1") as client:
             body = (await client.get(f"{route}/{job_id}")).json()
 
         assert body["success"] is False
