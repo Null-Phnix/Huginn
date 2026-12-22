@@ -46,6 +46,8 @@ _AUTOMATIC_ENGINES = ("bing", "duckduckgo")
 # What an engine answers when it wants fewer requests.
 _REFUSALS = frozenset({"captcha_detected", "rate_limited"})
 _LONGEST_PAUSE = 3600.0
+# Bing can answer a visitor it distrusts with "no results". One such page looks like an honest one.
+_HIDES_REFUSALS = frozenset({"bing"})
 
 
 @dataclass
@@ -69,7 +71,8 @@ class SearchEngineHealthRegistry:
     daemon/container restart provides a clean probe window, while every search
     response exposes the current evidence. Two consecutive failures open an
     engine for 30 seconds; the other independent rendered engine remains
-    eligible. One bot check or HTTP 429 opens it at once for block_pause_seconds,
+    eligible. An answer that is empty or does not fit is no failure, and no
+    success that would end a streak of them. One bot check or HTTP 429 opens it at once for block_pause_seconds,
     and for twice as long each time it happens again before a success.
     """
 
@@ -132,15 +135,25 @@ class SearchEngineHealthRegistry:
             state.success_ema = state.success_ema * 0.7 + 0.3
             state.latency_ema_ms = state.latency_ema_ms * 0.7 + max(0, latency_ms) * 0.3
 
-    def record_failure(self, engine: str, latency_ms: int, error_code: str) -> None:
-        now = time.monotonic()
+    def record_answer(self, engine: str, latency_ms: int) -> None:
+        """Count an attempt that is neither a success nor a failure, such as an empty answer."""
         with self._lock:
             state = self._states[engine]
             state.attempts += 1
+            state.latency_ema_ms = state.latency_ema_ms * 0.7 + max(0, latency_ms) * 0.3
+
+    def record_failure(self, engine: str, latency_ms: int, error_code: str) -> None:
+        self.record_answer(engine, latency_ms)
+        self.blame(engine, error_code)
+
+    def blame(self, engine: str, error_code: str) -> None:
+        """Count an attempt that is already recorded as a failure, and pause the engine when that is due."""
+        now = time.monotonic()
+        with self._lock:
+            state = self._states[engine]
             state.consecutive_failures += 1
             state.last_error_code = error_code
             state.success_ema *= 0.7
-            state.latency_ema_ms = state.latency_ema_ms * 0.7 + max(0, latency_ms) * 0.3
             pause = self.cooldown_seconds if state.consecutive_failures >= self.failure_threshold else 0.0
             if error_code in _REFUSALS:
                 longer = self.block_pause_seconds * 2 ** min(state.refusals, 16)
@@ -453,11 +466,18 @@ class Searcher:
                     break  # Another engine needs the same browser.
                 continue
             if found.fits:
+                self._doubt_empty_answers(request)
                 return found
             # On a tie the engine asked first, the healthier one, stays.
             if best is None or found.share > best.share:
                 best = found
         return best
+
+    def _doubt_empty_answers(self, request: _Request) -> None:
+        """Blame an engine that hides refusals for its "no results" when another engine found some."""
+        for attempt in request.attempts:
+            if attempt.status == "empty" and attempt.engine in _HIDES_REFUSALS:
+                self.health_registry.blame(attempt.engine, "empty_results")
 
     async def _ask_in_turn(self, request: _Request, engine: str) -> Optional[_Found]:
         """One engine's answer, from memory or on its next turn. Notes how it went."""
@@ -524,23 +544,22 @@ class Searcher:
             logger.warning("StarSearch->%s search failed: %s", engine, text_of(exc))
             raise self._failed(engine, started, self._classify_engine_error(exc)) from exc
         if not results:
-            logger.warning("StarSearch->%s yielded no parseable web results", engine)
-            message = f"{engine} rendered successfully but yielded no web results"
-            raise self._failed(engine, started, SearchEngineError(code="empty_results", message=message), "empty")
+            latency_ms = _since(started)
+            self.health_registry.record_answer(engine, latency_ms)
+            error = SearchEngineError(code="empty_results", message=f"{engine} says it has no results for this")
+            raise _FailedAttemptError(error, status="empty", latency_ms=latency_ms)
         self._report_proxy_success()
         if fits:
             self.health_registry.record_success(engine, _since(started))
         else:
             logger.warning("StarSearch->%s results do not fit the question", engine)
-            self.health_registry.record_failure(engine, _since(started), "irrelevant_results")
+            self.health_registry.record_answer(engine, _since(started))
         return results
 
-    def _failed(
-        self, engine: str, started: float, error: SearchEngineError, status: str = "error"
-    ) -> _FailedAttemptError:
+    def _failed(self, engine: str, started: float, error: SearchEngineError) -> _FailedAttemptError:
         latency_ms = _since(started)
         self.health_registry.record_failure(engine, latency_ms, error.code)
-        return _FailedAttemptError(error, status=status, latency_ms=latency_ms)
+        return _FailedAttemptError(error, latency_ms=latency_ms)
 
     def _describe(self, request: _Request, found: Optional[_Found]) -> SearchMetadata:
         tried = [attempt for attempt in request.attempts if attempt.status != "circuit_open"]

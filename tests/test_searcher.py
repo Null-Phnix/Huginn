@@ -600,7 +600,7 @@ async def test_engine_that_answers_another_question_is_passed_over(monkeypatch):
     searcher, results = await _search(monkeypatch, {"duckduckgo": JUNK, "bing": GOOD})
     assert results[0].metadata["engine"] == "bing"
     assert searcher.last_metadata.attempts[0].error.code == "irrelevant_results"
-    assert searcher.last_metadata.engines["duckduckgo"].consecutive_failures == 1
+    assert searcher.last_metadata.engines["duckduckgo"].consecutive_failures == 0
     assert searcher.last_metadata.low_relevance is False
 
 
@@ -652,6 +652,60 @@ async def test_page_with_no_results_is_still_only_empty(monkeypatch):
     searcher = Searcher(browser=None, health_registry=SearchEngineHealthRegistry())
     await searcher.search(QUESTION, scrape_results=False)
     assert searcher.last_metadata.attempts[0].error.code == "empty_results"
+
+
+NOTHING = '<body><ol id="b_results"><li class="b_no"><h1>There are no results for <strong>x</strong></h1></li></ol></body>'
+UNREADABLE = "<body><h1>Search</h1><p>A new design, where pages with no results look another way.</p></body>"
+
+
+@pytest.fixture
+def search_pages(monkeypatch):
+    """A search in which each engine shows the page given for it. All of them share one health record."""
+    health = SearchEngineHealthRegistry()
+    monkeypatch.setenv("HUGINN_STARSEARCH_TCP", "127.0.0.1:1")
+
+    async def run(query, engine="auto", **pages):
+        async def fetch(addr, url, **_):
+            return pages["bing" if "bing.com" in url else "duckduckgo"], None, {}
+
+        monkeypatch.setattr(starsearch_scrape, "_fetch_page", fetch)
+        searcher = Searcher(browser=None, health_registry=health)
+        await searcher.search(query, scrape_results=False, engine=engine)
+        return searcher.last_metadata
+
+    run.health = health
+    return run
+
+
+@pytest.mark.parametrize("page", [NOTHING, GOOD_PAGE], ids=["no results", "results that do not fit"])
+async def test_answers_without_use_pause_no_engine_for_the_next_caller(search_pages, page):
+    for query in ("zzqx one", "zzqx two", "zzqx three"):
+        metadata = await search_pages(query, bing=page, duckduckgo=NOTHING)
+        assert [attempt.status for attempt in metadata.attempts] == ["empty", "empty" if page is NOTHING else "error"]
+    assert {engine.consecutive_failures for engine in metadata.engines.values()} == {0}
+    assert metadata.engines["bing"].attempts == 3
+
+
+async def test_page_that_does_not_say_there_are_no_results_counts_against_the_engine(search_pages):
+    for query in ("zzqx one", "zzqx two"):
+        metadata = await search_pages(query, bing=UNREADABLE, duckduckgo=NOTHING)
+    assert metadata.attempts[1].error.code == "upstream_error"
+    assert metadata.engines["bing"].status == "open"
+    assert metadata.engines["duckduckgo"].status == "healthy"
+
+
+async def test_bing_that_has_no_results_where_another_engine_has_them_is_doubted(search_pages):
+    found = (
+        '<div class="result results_links web-result"><a class="result__a" href="https://journal.example/1">'
+        "Melatonin and sleep onset</a></div>"
+    )
+    search_pages.health.record_failure("duckduckgo", 0, "timeout")  # So Bing goes first.
+    metadata = await search_pages("melatonin sleep", bing=NOTHING, duckduckgo=found)
+    assert [attempt.status for attempt in metadata.attempts] == ["empty", "success"]
+    bing = metadata.engines["bing"]
+    assert (bing.attempts, bing.consecutive_failures, bing.last_error_code) == (1, 1, "empty_results")
+    metadata = await search_pages("melatonin onset", bing=NOTHING, duckduckgo=found)
+    assert [attempt.engine for attempt in metadata.attempts] == ["duckduckgo"]
 
 
 def test_broken_address_does_not_lose_the_other_results():

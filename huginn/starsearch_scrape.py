@@ -1130,6 +1130,17 @@ def _parse_ddg_serp(html: str, limit: int) -> List[Dict[str, str]]:
     return out
 
 
+# How the line above an empty list begins. A result can hold such words too, but further on.
+# A line in another language is not known, so that page counts as unreadable.
+_NO_RESULTS = re.compile(
+    r"\s*(?:(?:there (?:are|were)\s+)?no\s+(?:more\s+|web\s+)?results|not many great matches)\b", re.IGNORECASE
+)
+
+
+def _says_no_results(page: BeautifulSoup) -> bool:
+    return any(_NO_RESULTS.match(line) for line in (page.body or page).stripped_strings)
+
+
 STARSEARCH_SEARCH_ENGINES = {
     "bing": {
         "url": "https://www.bing.com/search?q={query}",
@@ -1160,8 +1171,8 @@ async def search_web(
     The engine URL is explicit and never substituted. A failure before the
     engine was contacted is tried again. Later ones are raised at once: a second
     request belongs to another turn in the search queue. An HTTP error and a
-    blank page are failures too, so Huginn can tell an unhealthy engine from a
-    valid empty result set. A bot check or a 429 is a SearchBlockedError. *params* are more
+    blank page are failures too, and so is a page with no results that does not
+    say so. An empty list means that the engine said it has none. A bot check or a 429 is a SearchBlockedError. *params* are more
     options for the engine's address, such as its time range.
     """
     config = STARSEARCH_SEARCH_ENGINES.get(engine)
@@ -1190,6 +1201,8 @@ async def search_web(
             results = config["parser"](html, limit)
             if not results and shows_nothing(page):
                 raise HuginnRuntimeError(f"{engine} returned an empty rendered document")
+            if not results and not _says_no_results(page):
+                raise HuginnRuntimeError(f"{engine} gave a page that shows no results and does not say there are none")
             return [{**result, "_egress": egress} for result in results]
         except SearchBlockedError:
             raise
