@@ -305,7 +305,7 @@ those clients add. A Firecrawl option that Huginn does not have is refused too.
 | `/v1/search` | POST | Browser-rendered keyless search. `search_options` takes `country`, `language` and `tbs` (a time range). An engine that can keep to them goes first, and `metadata.ignored_filters` names each one the results do not keep to. When an automatic search finds nothing, look in `metadata.attempts` instead. All callers share one queue: an engine gets one search at a time, with a pause after each. The same search within some minutes is answered from memory (`metadata.cached`). When no engine has a turn in time the answer is `search_busy` with `retry_after_seconds`, never an empty list. `metadata.fit` of a result says whether it fits the question (`full`, `partial` or `none`), and the page of a result with `none` is not read. `browser_busy` means that every session of the local browser stayed taken |
 | `/v1/search/engines` | GET | Live health scores and circuit state of each search engine |
 | `/v1/scrape` | POST | Scrape one URL with formats/actions/screenshot. `max_chars` and `start_char` read a long page in parts, and `page_version` from the last part makes sure the page is still the same; `query` returns the introduction, the info table and the passages that fit a question, and leaves lists of sources and menus out unless the question asks for sources or nothing else fits. `link_text_only` leaves the addresses and titles of links and images out. PDFs are read as text. When Stack Exchange, PubMed or PMC refuses the browser, markdown comes from the site's own free API and `metadata.official_source` names it. A request with a proxy, cookies, headers, actions, element selectors or change tracking gets the refusal |
-| `/v1/crawl` | POST | Start a crawl job. It returns at most `limit` pages of the site the start page led to. `webhook_url` gets a POST when the job ends. Webhooks go only to public addresses |
+| `/v1/crawl` | POST | Start a crawl job. It returns at most `limit` pages of the site the start page led to. A linked page that redirects out of that site, or to where `robots.txt` or the paths of the request do not allow, is left out. `webhook_url` gets a POST when the job ends, also when a stop of the service cut it off. Webhooks go only to public addresses |
 | `/v1/crawl/{id}` | GET | Poll a crawl job. A crawl that read no page is `failed` with `error`. When some pages failed it is `completed` with `partial: true`, and `warnings` names each page that was not read |
 | `/v1/crawl/{id}`, `/v1/crawl/{id}/cancel` | DELETE, POST | Cancel a crawl job. One that is over keeps its result, and `status` says how it ended |
 | `/v1/map` | POST | List the URLs of a site |
@@ -356,9 +356,9 @@ those clients add. A Firecrawl option that Huginn does not have is refused too.
 | `/v1/watch/{url}/check` | POST | Manual check |
 | `/v1/watch/{url}` | DELETE | Stop watching |
 | `/v1/watches` | GET | List all watches |
-| `/v1/schedule` | POST/GET | Create or list cron and interval schedules. `job_type` is `sweep`, `distill` or `flock`, and `request` is the body of that job. Times are UTC. A schedule skips a turn while its last job still runs. `webhook_url` hears of each start, with the `job_id` |
+| `/v1/schedule` | POST/GET | Create or list cron and interval schedules. `job_type` is `sweep`, `distill` or `flock`, and `request` is the body of that job. Times are UTC. A schedule skips a turn while its last job still runs. After the last turn of a cron with a year, `next_run` is empty. `webhook_url` hears of each start, with the `job_id` |
 | `/v1/schedule/{id}` | GET/DELETE | Read or delete a schedule |
-| `/v1/schedule/{id}/pause`, `/v1/schedule/{id}/resume` | POST | Pause or resume a schedule |
+| `/v1/schedule/{id}/pause`, `/v1/schedule/{id}/resume` | POST | Pause or resume a schedule. Resume answers 400 when it can never run again |
 
 ### Jobs, Replay & Circuit Breakers
 

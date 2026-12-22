@@ -1096,7 +1096,7 @@ paths:
       tags:
       - Schedule
       summary: Resume Schedule
-      description: Resume a schedule.
+      description: Resume a schedule. One that can never run again is a 400.
       operationId: resume_schedule_v1_schedule__schedule_id__resume_post
       parameters:
       - name: schedule_id
