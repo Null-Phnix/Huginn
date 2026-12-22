@@ -163,6 +163,26 @@ class TestGather:
         assert skipped[0].url == "https://b.example/b"
         assert "already a source" in skipped[0].reason
 
+    async def test_password_in_a_repeated_address_is_not_repeated(self):
+        found = [*urls("a"), Candidate("https://alice:Secret@b.example/b"), *urls("c")]
+        _, skipped = await gather(found, reader(b=page("https://a.example/a")), 2, distinct=True)
+        assert [s.url for s in skipped] == ["https://b.example/b"]
+
+    async def test_page_read_after_enough_others_is_named(self, monkeypatch):
+        """The stand-in for a slow page is ready in the same moment as that page."""
+        monkeypatch.setattr(evidence_module, "SLOW_AFTER", 0.01)
+        stand_in_opened = asyncio.Event()
+
+        async def fetch(url):
+            if url[8] == "b":
+                stand_in_opened.set()
+            await stand_in_opened.wait()
+            return page(url)
+
+        sources, skipped = await asyncio.wait_for(gather(urls("a", "b"), fetch, 1), 5)
+        assert [s.url[8] for s in sources] == ["a"]
+        assert [(s.url[8], s.reason) for s in skipped] == [("b", "Enough other pages had already been read")]
+
     async def test_redirects_do_not_get_around_the_limit_for_a_site(self):
         fetch = reader(**{name: page(f"https://www.one.example/{name}") for name in "abc"})
         sources, skipped = await gather(urls("a", "b", "c", "d"), fetch, 3, distinct=True)
