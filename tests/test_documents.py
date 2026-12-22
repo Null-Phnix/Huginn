@@ -6,6 +6,7 @@ import socket
 import subprocess
 import sys
 import time
+import zlib
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -112,6 +113,45 @@ def reader(monkeypatch, tmp_path):
         monkeypatch.setattr(documents, "_READER", path)
 
     return install
+
+
+def small_file_with_much_text(megabytes):
+    """A PDF of one page whose text packs very well."""
+    pack = zlib.compressobj(9)
+    line = b"BT /F 8 Tf 40 700 Td (some words to read here again and again) Tj ET\n"
+    text = b"".join(pack.compress(line * 14_000) for _ in range(megabytes)) + pack.flush()
+    objects = [
+        b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 600 800]/Contents 4 0 R/Resources<</Font<</F 5 0 R>>>>>>",
+        b"<</Length %d/Filter/FlateDecode>>stream\n%b\nendstream" % (len(text), text),
+        b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
+    ]
+    body = b"".join(b"%d 0 obj\n%b\nendobj\n" % numbered for numbered in enumerate(objects, 1))
+    return b"%PDF-1.4\n" + body + b"trailer<</Size 6/Root 1 0 R>>\n%%EOF"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Only Linux can limit the memory of a process this way")
+class TestReaderMemory:
+    async def test_small_file_that_takes_much_memory_is_refused_and_says_so(self, monkeypatch):
+        monkeypatch.setattr(documents, "READER_MEMORY_MB", 300)
+        file = small_file_with_much_text(100)
+        assert len(file) < 1_000_000
+        with pytest.raises(DocumentError, match="PDF needs more than the 300 MB of memory"):
+            await read_pdf(file, "u", timeout=100)
+
+    @pytest.mark.parametrize(("before", "says"), [
+        ("def refuse(*_): raise OSError('no'); resource.setrlimit = refuse", "the system did not limit the memory"),
+        ("resource.setrlimit(resource.RLIMIT_AS, (700 << 20, 700 << 20))", "Bread"),  # Less than was asked for, and nobody can raise it.
+    ])
+    def test_reader_works_only_with_a_limit_on_its_memory(self, before, says):
+        program = f"import resource, sys\n{before.replace('; ', chr(10), 1)}\nfrom huginn import pdf_reader\npdf_reader.main(768)"
+        done = subprocess.run([sys.executable, "-c", program], input=pdf_bytes("Bread"), capture_output=True, timeout=30)
+        assert says in done.stdout.decode()
+
+    async def test_long_document_is_read_with_a_third_of_the_limit(self, monkeypatch):
+        monkeypatch.setattr(documents, "READER_MEMORY_MB", 256)
+        pdf = await read_pdf(pdf_bytes(*(f"Page {n} " + "\nwords in a line" * 60 for n in range(400))), "u", timeout=100)
+        assert pdf.page_count == 400 and "Page 399" in pdf.markdown
 
 
 class TestReaderProcess:

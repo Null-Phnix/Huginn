@@ -40,6 +40,8 @@ MAX_DOCUMENT_BYTES = 50 * 1024 * 1024
 MAX_REDIRECTS = 5
 # Each PDF is read in a process of its own, this many at a time.
 MAX_READERS = 2
+# The memory that one of them may take, in MB. A book of 400 pages and 48 MB takes 360.
+READER_MEMORY_MB = 768
 _READER = Path(__file__).with_name("pdf_reader.py")
 _reader_limit: RunVar[CapacityLimiter] = RunVar("pdf_reader_limit")
 # How a complete PDF ends. An HTML page that quotes one still has tags to close.
@@ -229,6 +231,7 @@ async def _run_reader(body: bytes, timeout: float) -> dict[str, Any]:
         process = await asyncio.create_subprocess_exec(
             sys.executable,
             str(_READER),
+            str(READER_MEMORY_MB),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
@@ -267,8 +270,9 @@ async def _run_reader(body: bytes, timeout: float) -> dict[str, Any]:
 async def read_pdf(body: bytes, url: str, *, timeout: float = 30.0) -> PdfText:
     """Return the text of a PDF with a heading for each page, so a caller can cite one.
 
-    Raises DocumentError for a damaged or locked file, and for a scan with no
-    text layer: an empty result would look like an empty document.
+    Raises DocumentError for a damaged or locked file, for one that needs too
+    much memory, and for a scan with no text layer: an empty result would look
+    like an empty document.
     """
     answer = await _run_reader(body, timeout)
     if "error" in answer:
