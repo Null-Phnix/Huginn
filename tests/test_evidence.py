@@ -201,6 +201,13 @@ class TestRoute:
         assert [s["url"] for s in answer["sources"]] == ["https://a.example/a"]
         assert [s["url"] for s in answer["skipped"]] == ["https://[invalid"]
 
+    async def test_result_that_shares_no_word_is_not_read(self, ask):
+        found = [{"url": "https://a.example/a", "fit": "partial"}, {"url": "https://b.example/b", "fit": "none"}]
+        ask.asked["found"] = SearchResponse(success=True, data=[SearchResultItem(metadata=item) for item in found])
+        answer = await ask()
+        assert [page.url for page in ask.asked["pages"]] == ["https://a.example/a"]
+        assert "share no word" in answer["skipped"][0]["reason"]
+
     async def test_question_is_used_to_search_and_to_read(self, ask):
         answer = await ask(max_sources=2, chars_per_source=900)
         assert [s["url"] for s in answer["sources"]] == ["https://a.example/a", "https://b.example/b"]

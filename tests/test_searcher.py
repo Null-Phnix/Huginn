@@ -2,11 +2,12 @@
 Tests for Huginn Searcher — Search engine configuration, result parsing.
 """
 
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from huginn import starsearch_scrape
+from huginn.models import ScrapeData
 from huginn.proxy import ProxyEndpoint, StaticProxyProvider
 from huginn.searcher import (
     SearchEngineHealthRegistry,
@@ -545,6 +546,47 @@ async def _search(monkeypatch, answers, query=None, **kwargs):
     monkeypatch.setattr(starsearch_scrape, "search_web", fake_search)
     searcher = Searcher(browser=None, health_registry=SearchEngineHealthRegistry())
     return searcher, await searcher.search(query or QUESTION, scrape_results=False, **kwargs)
+
+
+MIXED = [
+    {"title": "Dictionary", "link": "https://a.example/none", "snippet": "A list of verbs."},
+    {"title": "Sleep", "link": "https://a.example/partial", "snippet": "Beds."},
+    {"title": "Melatonin and sleep onset", "link": "https://a.example/full", "snippet": "Adults slept."},
+    {"title": "Improving sleep latency", "link": "https://a.example/full-2", "snippet": "Melatonin."},
+]
+
+
+async def test_results_that_fit_come_first(monkeypatch):
+    _, results = await _search(monkeypatch, {"duckduckgo": MIXED})
+    assert [(r.metadata["url"][18:], r.metadata["fit"]) for r in results] == [
+        ("full", "full"), ("full-2", "full"), ("partial", "partial"), ("none", "none"),
+    ]
+    _, two = await _search(monkeypatch, {"duckduckgo": MIXED}, limit=2)
+    assert [r.metadata["fit"] for r in two] == ["full", "full"]
+
+
+async def test_page_that_shares_no_word_is_listed_and_not_read(monkeypatch):
+    read = []
+
+    async def scrape(url, **_):
+        read.append(url[18:])
+        return ScrapeData(markdown="Text", metadata={"status_code": 200})
+
+    async def fake_search(*_, **__):
+        return MIXED
+
+    monkeypatch.setattr(starsearch_scrape, "search_web", fake_search)
+    searcher = Searcher(browser=None, health_registry=SearchEngineHealthRegistry())
+    searcher.scraper = MagicMock(scrape=scrape)
+    results = await searcher.search(QUESTION)
+    assert read == ["full", "full-2", "partial"]
+    assert [bool(r.markdown) for r in results] == [True, True, True, False]
+    assert results[-1].metadata["snippet"] == "A list of verbs."
+
+
+def test_forms_of_a_word_are_one_word():
+    sinking = [{"title": "Sinking of the Titanic", "link": "https://a.example/", "snippet": ""}]
+    assert fitting_share("On what date did the Titanic sink?", sinking) == 1
 
 
 async def test_engine_without_the_one_word_asked_for_is_passed_over(monkeypatch):

@@ -30,7 +30,8 @@ from .models import (
     SearchMetadata,
     SearchResultItem,
 )
-from .reading import content_words, fair_share
+from .question import search_words, stems
+from .reading import fair_share
 from .scraper import Scraper
 from .search_filters import EngineFilters, SearchFilters, filters_for
 from .search_queue import EngineNotAskedError, Question, SearchBusyError, SearchQueue
@@ -207,27 +208,40 @@ def _pairs(word: str) -> set[str]:
     return {word[i : i + 2] for i in range(max(1, len(word) - 1))}
 
 
-def fitting_share(query: str, results: List[Dict[str, Any]]) -> float:
-    """Share of the results that hold a fair part of the question's words, 0 to 1.
+def result_fits(query: str, results: List[Dict[str, Any]]) -> List[str]:
+    """How well each result fits the question: "full", "partial" or "none".
 
-    An engine that distrusts a visitor can return a full page of results for
-    one word of the question, and they look like a success. A question with no
-    such word cannot be judged, so everything fits it. Where words are written
-    without spaces, pairs of characters are compared in place of words.
+    A full fit holds a fair part of the question's words, and "none" not a single
+    one. A question of small words cannot be judged, so everything fits it.
+    Where words are written without spaces, pairs of characters are compared in
+    place of words.
     """
-    words = content_words(query)
-    if not words or not results:
-        return 1.0
+    words = stems(" ".join(search_words(query)))
     unspaced = {word for word in words if _NO_SPACES.search(word)}
     pairs = {pair for word in unspaced for pair in _pairs(word)}
     spaced = words - unspaced
     needed = fair_share(spaced | pairs)
-    fitting = 0
+    fits = []
     for result in results:
         text = _result_text(result)
-        shared = len(spaced & content_words(text)) + sum(1 for pair in pairs if pair in text.lower())
-        fitting += shared >= needed
-    return fitting / len(results)
+        shared = len(spaced & stems(text)) + sum(1 for pair in pairs if pair in text.lower())
+        fits.append("full" if shared >= needed else "partial" if shared else "none")
+    return fits
+
+
+def fitting_share(query: str, results: List[Dict[str, Any]]) -> float:
+    """Share of the results that fit the question, 0 to 1.
+
+    An engine that distrusts a visitor can return a full page of results for
+    one word of the question, and they look like a success.
+    """
+    return result_fits(query, results).count("full") / len(results) if results else 1.0
+
+
+def _best_fit_first(query: str, results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The results with their fit. Those that fit alike keep the engine's order."""
+    marked = [{**result, "fit": fit} for result, fit in zip(results, result_fits(query, results))]
+    return sorted(marked, key=lambda result: ("full", "partial", "none").index(result["fit"]))
 
 
 def _since(started: float) -> int:
@@ -398,11 +412,13 @@ class Searcher:
                 raise SearchBusyError(min(error.retry_after_seconds for error in busy))
             logger.error("All eligible StarSearch-rendered search engines failed")
             return []
-        logger.info("Using StarSearch->%s for query with %d results", found.engine, len(found.results[:limit]))
-        if scrape_results:
-            annotated = [{**r, "engine": found.engine, "render_mode": "starsearch"} for r in found.results[:limit]]
-            return await self._scrape_results(annotated, scrape_formats, scrape_kwargs)
-        return [self._listed(result, found.engine) for result in found.results[:limit]]
+        results = _best_fit_first(query, found.results)[:limit]
+        logger.info("Using StarSearch->%s for query with %d results", found.engine, len(results))
+        # A page that shares no word with the question is listed, and not read.
+        to_read = [result for result in results if scrape_results and result["fit"] != "none"]
+        annotated = [{**result, "engine": found.engine, "render_mode": "starsearch"} for result in to_read]
+        read = await self._scrape_results(annotated, scrape_formats, scrape_kwargs) if to_read else []
+        return read + [self._listed(result, found.engine) for result in results if result not in to_read]
 
     def _question(self, request: _Request, engine: str) -> Question:
         return Question(
@@ -553,6 +569,7 @@ class Searcher:
                 "title": result.get("title", ""),
                 "url": result.get("link", ""),
                 "snippet": result.get("snippet", ""),
+                "fit": result.get("fit"),
                 "engine": engine,
                 "render_mode": "starsearch",
                 "egress": self._egress_metadata(result.get("_egress")),
@@ -599,6 +616,7 @@ class Searcher:
                             "title": result.get("title", ""),
                             "url": result.get("link", ""),
                             "snippet": result.get("snippet", ""),
+                            "fit": result.get("fit"),
                             "engine": result.get("engine", ""),
                             "render_mode": result.get("render_mode", "starsearch"),
                             **(data.metadata or {}),
@@ -614,6 +632,7 @@ class Searcher:
                             "title": result.get("title", ""),
                             "url": result.get("link", ""),
                             "snippet": result.get("snippet", ""),
+                            "fit": result.get("fit"),
                             "engine": result.get("engine", ""),
                             "render_mode": result.get("render_mode", "starsearch"),
                         }

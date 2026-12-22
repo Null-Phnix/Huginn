@@ -40,7 +40,7 @@ class _Pages:
 
     candidates: list[Candidate]
     searched: Optional[str] = None
-    broken: list[SkippedSource] = field(default_factory=list)  # Results of the search that nobody can open.
+    not_read: list[SkippedSource] = field(default_factory=list)  # Results of the search that were left out.
     warnings: list[str] = field(default_factory=list)
     cached: bool = False
     error: Optional[str] = None
@@ -74,13 +74,13 @@ def _from_search(found: SearchResponse) -> _Pages:
         [
             Candidate(r["url"], r["title"] if isinstance(r.get("title"), str) else "")
             for r in results
-            if web_parts(r.get("url"))
+            if web_parts(r.get("url")) and r.get("fit") != "none"
         ],
         searched="web",
-        broken=[
-            SkippedSource(url=without_credentials(r["url"]), reason="It is not a usable web address")
+        not_read=[
+            SkippedSource(url=without_credentials(r["url"]), reason=reason)
             for r in results
-            if isinstance(r.get("url"), str) and not web_parts(r["url"])
+            if isinstance(r.get("url"), str) and (reason := _why_not_read(r))
         ],
         cached=bool(found.metadata and found.metadata.cached),
         retry_after=found.retry_after_seconds,
@@ -94,6 +94,14 @@ def _from_search(found: SearchResponse) -> _Pages:
     if pages.error:
         pages.candidates = []  # Passages from pages about something else would read like evidence.
     return pages
+
+
+def _why_not_read(result: dict[str, Any]) -> Optional[str]:
+    if not web_parts(result["url"]):
+        return "It is not a usable web address"
+    if result.get("fit") == "none":
+        return "Its title and snippet share no word with the question"
+    return None
 
 
 async def _ask_official_sources(question: str, pages: _Pages) -> None:
@@ -157,7 +165,7 @@ def create_evidence_router(config: HuginnConfig, verify_api_key) -> APIRouter:
                     req,
                     pages,
                     success=False,
-                    skipped=pages.broken,
+                    skipped=pages.not_read,
                     error=pages.error,
                     error_code=pages.error_code,
                     retry_after_seconds=pages.retry_after,
@@ -175,7 +183,7 @@ def create_evidence_router(config: HuginnConfig, verify_api_key) -> APIRouter:
 
         with shared_places() as reader:
             sources, skipped = await gather(pages.candidates, fetch, wanted, distinct=req.urls is None)
-        skipped = pages.broken + skipped
+        skipped = pages.not_read + skipped
         if not sources:
             return _no_evidence(req, pages, skipped, reader.refused)
         return _answer(req, pages, success=True, sources=sources, skipped=skipped)
