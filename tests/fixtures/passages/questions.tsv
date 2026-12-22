@@ -6,7 +6,7 @@ fall_of_the_berlin_wall	Fall of the Berlin Wall - Wikipedia	On what date did the
 fall_of_the_berlin_wall	Fall of the Berlin Wall - Wikipedia	Who held the press conference about the new travel rules?	Schabowski	yes	yes	yes	yes	yes	yes	yes	yes	yes
 titanic	Titanic - Wikipedia	Who built the Titanic?	Harland and Wolff	yes	yes	yes	yes	yes	yes	yes	yes	yes
 titanic	Titanic - Wikipedia	How many funnels did the Titanic have?	four funnels|[Ff]our.{0,30}funnel	yes	yes	yes	yes	yes	yes	yes	yes	yes
-lake_baikal	Lake Baikal - Wikipedia	How deep is Lake Baikal?	1,6\d\d	no	yes	yes	no	yes	yes	yes	yes	yes
+lake_baikal	Lake Baikal - Wikipedia	How deep is Lake Baikal?	1,6\d\d	no	yes	yes	yes	yes	yes	yes	yes	yes
 lake_baikal	Lake Baikal - Wikipedia	Which seal lives in Lake Baikal?	[Nn]erpa|Baikal seal	yes	yes	yes	yes	yes	yes	yes	yes	yes
 lake_baikal	Lake Baikal - Wikipedia	When did the pulp and paper mill at Baykalsk close?	2013|2008	yes	yes	yes	yes	yes	yes	yes	yes	yes
 penicillin	Penicillin - Wikipedia	Who discovered penicillin?	Fleming	yes	yes	yes	yes	yes	yes	yes	yes	yes
@@ -15,7 +15,7 @@ rust	Rust (programming language) - Wikipedia	Who created the Rust programming la
 rust	Rust (programming language) - Wikipedia	What is the package manager of Rust called?	Cargo	yes	yes	yes	yes	yes	yes	yes	yes	yes
 rust	Rust (programming language) - Wikipedia	Which file extensions does Rust use?	\.rs	yes	yes	yes	yes	yes	yes	yes	yes	yes
 list_of_largest_cities	List of largest cities - Wikipedia	What is the population of Tokyo?	37,\d\d\d,\d\d\d|37 ?[.,]	yes	yes	yes	yes	yes	yes	yes	yes	yes
-list_of_largest_cities	List of largest cities - Wikipedia	How is a metropolitan area defined?	commut|economic	no	no	yes	yes	yes	yes	yes	yes	yes
+list_of_largest_cities	List of largest cities - Wikipedia	How is a metropolitan area defined?	commut|economic	no	no	yes	no	yes	yes	yes	yes	yes
 de_zugspitze	Zugspitze – Wikipedia	Wie hoch ist die Zugspitze?	2962	no	yes	yes	yes	yes	yes	yes	yes	yes
 de_zugspitze	Zugspitze – Wikipedia	Wer bestieg die Zugspitze als Erster?	Naus	yes	yes	yes	yes	yes	yes	yes	yes	yes
 mdn_fetch	Window: fetch() method - Web APIs | MDN	What does fetch() return?	Promise	yes	yes	yes	yes	yes	yes	yes	yes	yes
@@ -37,7 +37,7 @@ krakatoa	1883 eruption of Krakatoa - Wikipedia	When did Krakatoa erupt?	August 1
 krakatoa	1883 eruption of Krakatoa - Wikipedia	How many people died in the eruption of Krakatoa?	36,\d\d\d	no	no	no	yes	yes	yes	yes	yes	yes
 krakatoa	1883 eruption of Krakatoa - Wikipedia	How far away was the explosion heard?	3,000 (miles|mi|kilomet)|4,800|Rodrigues	yes	yes	yes	yes	yes	yes	yes	yes	yes
 krakatoa	1883 eruption of Krakatoa - Wikipedia	How high were the tsunami waves?	(30|41|46|37) (m|metres)	yes	yes	yes	yes	yes	yes	yes	yes	yes
-golden_gate_bridge	Golden Gate Bridge - Wikipedia	How long is the Golden Gate Bridge?	8,981|1\.7.mi|2,7\d\d	no	no	no	no	no	yes	no	no	no
+golden_gate_bridge	Golden Gate Bridge - Wikipedia	How long is the Golden Gate Bridge?	8,981|1\.7.mi|2,7\d\d	no	no	no	yes	yes	yes	yes	yes	yes
 golden_gate_bridge	Golden Gate Bridge - Wikipedia	What is the color of the Golden Gate Bridge called?	[Ii]nternational [Oo]range	yes	yes	yes	yes	yes	yes	yes	yes	yes
 golden_gate_bridge	Golden Gate Bridge - Wikipedia	Who was the chief engineer of the Golden Gate Bridge?	Strauss	yes	yes	yes	yes	yes	yes	yes	yes	yes
 golden_gate_bridge	Golden Gate Bridge - Wikipedia	In what year did the Golden Gate Bridge open?	1937	no	no	yes	yes	yes	yes	yes	yes	yes

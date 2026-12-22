@@ -29,7 +29,7 @@ from .models import (
     SearchMetadata,
     SearchResultItem,
 )
-from .question import search_words, stem
+from .question import search_words
 from .reading import fair_share
 from .scraper import Scraper
 from .search_filters import EngineFilters, SearchFilters, filters_for
@@ -43,7 +43,7 @@ from .utils import (
     scrape_failure,
 )
 from .web_address import own_words
-from .words import count_words, split_words
+from .words import count_words, stemmed_words
 
 logger = logging.getLogger(__name__)
 
@@ -221,21 +221,17 @@ def _result_text(result: Any) -> str:
     return " ".join("" if result.get(k) is None else result[k] for k in ("title", "snippet", "link"))
 
 
-def _stems(text: str) -> list[str]:
-    return [stem(word) for word in split_words(text)]
-
-
 def result_fits(query: str, results: List[Dict[str, Any]]) -> List[str]:
     """How well each result fits the question: "full", "partial" or "none".
 
     A full fit holds a fair part of the question's words, and "none" not a single
     one. A question of small words cannot be judged, so everything fits it.
     """
-    words = set(_stems(" ".join(search_words(query))))
+    words = set(stemmed_words(" ".join(search_words(query))))
     needed = fair_share(words)
     fits = []
     for result in results:
-        shared = len(count_words(words, _stems(_result_text(result))))
+        shared = len(count_words(words, stemmed_words(_result_text(result))))
         fits.append("full" if shared >= needed else "partial" if shared else "none")
     return fits
 
