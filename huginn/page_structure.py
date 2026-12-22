@@ -23,12 +23,15 @@ _AUTOLINK = re.compile(r"(?<=<)(?:https?://|mailto:)[^<>\s]*(?=>)")
 # Stands for each character of an address. It is no letter and no space, so it makes
 # no word, and a text is not cut there while there is a better place.
 _BLANK = "\0"
+_LINK = re.compile(r"\]\(\0")
 _LINK_TEXT = re.compile(r"\[((?:[^\[\]]|\[[^\[\]]*\])*)\]\(\0")
+_IMAGE_FIRST = re.compile(r"\s*\[?!\[")  # A caption, or a notice with its icon.
 _WORD = re.compile(r"\w+")
 _SENTENCE_END = re.compile(r"[.!?][)\"'*_\u201d\u2019]*(?:\s|\[|\Z)|[\u3002\uff01\uff1f]")
 
 _ITEM = re.compile(r"[ \t]*(?:(?:[-*+]|\d{1,3}[.)]|(\[\d{1,3}\]))[ \t]+|(?=[\^\u2191]))")
 _YEAR = re.compile(r"\b(?:1[5-9]|20)\d\d\b")
+_TAG = re.compile(r"\s*\[[^\[\]]{1,20}\](?!\()")  # "[RFC9110]" before the source it stands for.
 # What only a reference has, in any language: the arrow back to the text, or an identifier.
 _BACK_ARROW = re.compile(r"[\^\u2191]")
 _IDENTIFIER = re.compile(
@@ -54,6 +57,8 @@ _PROSE_SIZE = 30  # A shorter paragraph is a caption, a date or a button.
 _LONG_PROSE_SIZE = 160  # Navigation boxes hold short notes, and an article does not end in one.
 _MOSTLY_LINKS = 0.8
 _LINK_LIST_ITEMS = 4
+# Text that starts after more sections than this is no introduction.
+_OPENING_SECTIONS = 6
 _INFO_ROWS = 3
 
 
@@ -124,14 +129,22 @@ class _Block:
                 items[-1] += "\n" + line
         return items
 
-    @property
-    def is_prose(self) -> bool:
+    @cached_property
+    def is_sentence(self) -> bool:
         return (
             self.kind == "text"
-            and self.size >= _PROSE_SIZE
             and self.link_share < _MOSTLY_LINKS
+            and not _IMAGE_FIRST.match(self.text)
             and bool(_SENTENCE_END.search(self.text))
         )
+
+    @property
+    def is_prose(self) -> bool:
+        return self.size >= _PROSE_SIZE and self.is_sentence
+
+    @property
+    def is_long_prose(self) -> bool:
+        return self.size >= _LONG_PROSE_SIZE and self.is_sentence
 
 
 @dataclass
@@ -140,9 +153,15 @@ class _Section:
     name: str
     blocks: list[_Block]  # Its heading is the first.
 
-    @property
+    @cached_property
     def content(self) -> list[_Block]:
-        return [block for block in self.blocks if block.kind != "heading"]
+        """The blocks without the heading and an "edit" link below it."""
+        return [
+            block
+            for block in self.blocks
+            if block.kind != "heading"
+            and not (block.kind == "text" and block.size < _PROSE_SIZE and block.link_share >= _MOSTLY_LINKS)
+        ]
 
 
 def _line_kind(line: str, previous: str, after_blank: bool) -> str:
@@ -208,16 +227,22 @@ def _is_link_list(block: _Block) -> bool:
 
 def _looks_like_references(section: _Section) -> bool:
     """True when a section with a telling name holds sources, and not advice under "Notes"."""
-    items = [item for block in section.blocks if block.kind == "list" for item in block.items]
-    pointing = sum(bool("](" + _BLANK in item or _YEAR.search(item) or _is_citation(item)) for item in items)
-    prose = sum(block.size for block in section.blocks if block.is_prose)
-    lists = sum(block.size for block in section.blocks if block.kind in ("list", "table"))
-    return not section.content or (2 * pointing > len(items) and lists > prose)
+    pointing = other = 0
+    for block in section.content:
+        if block.kind == "table":
+            is_source = [block.link_share >= _MOSTLY_LINKS]
+        elif block.kind == "list":
+            is_source = [_is_citation(i) or bool(_LINK.search(i) or _YEAR.search(i)) for i in block.items]
+        else:
+            is_source = [bool(_TAG.match(block.text) or _is_citation(block.text))] if block.is_prose else []
+        pointing += sum(is_source)
+        other += len(is_source) - sum(is_source)
+    return pointing > other or not section.content
 
 
 def _plain_name(heading: str) -> str:
     """A heading without its number, its links and the "edit" mark behind it."""
-    name = re.sub(r"\[\W*edit\W*\]|\(\0*\)", "", heading.lower())
+    name = re.sub(r"\[\W{0,3}edit\W{0,3}\]|\(\0*\)", "", heading.lower())
     name = re.sub(r"^[\W_]*(?:\d+(?:\.\d+)*[.)]?\s+)?", "", name)
     return name.strip("*_[]:. \t")
 
@@ -236,13 +261,13 @@ def _mark_references(sections: list[_Section]) -> None:
 
 
 def _mark_links(blocks: list[_Block], names: Collection[str]) -> None:
-    """Mark link lists above the first and below the last prose, and lists of the page's headings.
+    """Mark link lists above the first text and below the last, and lists of the page's headings.
 
     On a page that is mostly link lists they are the content, so they stay.
     """
-    prose = [index for index, block in enumerate(blocks) if block.part is Part.BODY and block.is_prose]
-    first = prose[0] if prose else len(blocks)
-    last = max((index for index in prose if blocks[index].size >= _LONG_PROSE_SIZE), default=first)
+    body = [index for index, block in enumerate(blocks) if block.part is Part.BODY]
+    first = next((index for index in body if blocks[index].is_prose or blocks[index].kind == "table"), len(blocks))
+    last = max((index for index in body if blocks[index].is_long_prose), default=first)
     # What follows the references is never the content, however much it is.
     back = next(
         (index for index in range(last, len(blocks)) if blocks[index].part is Part.REFERENCES), len(blocks)
@@ -272,14 +297,13 @@ def _mark_lone_headings(sections: list[_Section]) -> None:
             section.blocks[0].part = content[0].part
 
 
-def _parts(blocks: list[_Block]) -> list[tuple[int, int, Part]]:
-    parts: list[tuple[int, int, Part]] = []
+def _parts(blocks: list[_Block], length: int) -> list[tuple[int, int, Part]]:
+    starts: list[tuple[int, Part]] = []
     for block in blocks:
-        if parts and parts[-1][2] is block.part:
-            parts[-1] = (parts[-1][0], block.end, block.part)
-        else:
-            parts.append((block.start, block.end, block.part))
-    return parts
+        if not starts or starts[-1][1] is not block.part:
+            starts.append((block.start if starts else 0, block.part))
+    ends = [start for start, _ in starts[1:]] + [length]
+    return [(start, end, part) for (start, part), end in zip(starts, ends)]
 
 
 # ---------------------------------------------------------------- what stands first
@@ -307,27 +331,42 @@ def _info_rows(block: _Block) -> list[Row]:
     return rows if len(rows) >= _INFO_ROWS and pairs >= 2 and 5 * wider <= len(rows) else []
 
 
-def _intro(section: _Section, subject: Collection[str]) -> tuple[int, int] | None:
+def _opening(sections: list[_Section]) -> list[_Section]:
+    """The sections that can hold the introduction: up to the first heading with a sentence below it."""
+    first = sections[:_OPENING_SECTIONS]
+    for index, section in enumerate(first):
+        if section.level and any(block.is_sentence for block in section.blocks):
+            return first[: index + 1]
+    return first
+
+
+def _intro(opening: list[_Section], subject: set[str], table_start: int) -> tuple[int, int] | None:
     """From the first paragraph about the page's subject to the end of its section."""
-    prose = [index for index, block in enumerate(section.blocks) if block.is_prose and block.part is Part.BODY]
+    prose = [
+        (section, index)
+        for section in opening
+        for index, block in enumerate(section.blocks)
+        if block.is_prose and block.part is Part.BODY
+    ]
     if not prose:
         return None
-    # A notice or a long caption may stand above the text that says what the page is about.
-    about = (index for index in prose if subject & set(_WORD.findall(section.blocks[index].text.lower())))
-    first = last = next(about, prose[0])
+    # Short lines above an info table are notices when there is text below it.
+    below = [(section, index) for section, index in prose if section.blocks[index].start > table_start]
+    if below and not any(section.blocks[index].is_long_prose for section, index in prose[: -len(below)]):
+        prose = below
+    # A short notice may stand above the text that says what the page is about.
+    for section, first in prose:
+        block = section.blocks[first]
+        if block.is_long_prose or subject & set(_WORD.findall(block.text.lower())):
+            break
+    else:
+        section, first = prose[0]
+    last = first
     for block in section.blocks[first + 1 :]:
         if block.kind == "table" or block.part is not Part.BODY:
             break
         last += 1
     return section.blocks[first].start, section.blocks[last].end
-
-
-def _opening(sections: list[_Section]) -> list[_Section]:
-    """The sections up to the first one that has a heading and a text. It is the last to hold an introduction."""
-    for index, section in enumerate(sections):
-        if section.level and any(block.kind == "text" for block in section.blocks):
-            return sections[: index + 1]
-    return sections
 
 
 def read_structure(page: str, headings: list[tuple[int, int, str]], subject: set[str]) -> Structure:
@@ -342,12 +381,12 @@ def read_structure(page: str, headings: list[tuple[int, int, str]], subject: set
     _mark_links(blocks, {_plain_name(section.name) for section in sections} - {""})
     _mark_lone_headings(sections)
     opening = _opening(sections)
-    intros = [_intro(section, subject) for section in opening]
-    place = next((index for index, intro in enumerate(intros) if intro), len(opening) - 1)
     tables = (
         _info_rows(block)
-        for section in opening[: place + 1]
+        for section in opening
         for block in section.blocks
         if block.kind == "table" and block.part is Part.BODY
     )
-    return Structure(_parts(blocks), intros[place], next(filter(None, tables), []))
+    info_rows = next(filter(None, tables), [])
+    intro = _intro(opening, subject, info_rows[0].start if info_rows else 0)
+    return Structure(_parts(blocks, len(page)), intro, info_rows)

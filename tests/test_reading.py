@@ -168,7 +168,7 @@ class TestQuery:
         page = section + "# Dog\n\nwoof\n\n" + section
         text, _ = read_relevant(page, "cat", 2 * len(section) + room)
         assert len(text) <= 2 * len(section) + room
-        assert ("[...]" in text) is (room >= len("\n\n[...]\n\n"))
+        assert (text.count(section) == 2) is (room >= len("\n\n[...]\n\n"))
 
     @pytest.mark.parametrize("second", ["Beta", "Alpha"])
     def test_neighbouring_sections_keep_their_own_ranges(self, second):

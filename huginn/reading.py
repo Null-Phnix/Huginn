@@ -33,17 +33,21 @@ _BREAKS = (
     _WORD_END,  # A cut inside a word would hide it from a question.
 )
 _OUTLINE_MAX = 60
-_PASSAGE_CHARS = 900
-_CUT_SMALLER = 8  # How many passages are cut again for a budget below that.
+_PASSAGE_CHARS = 500  # A paragraph or two, so that some fit next to the introduction.
+_CUT_SMALLER = 8  # How many passages are cut again for the room that is left.
+_WORTH_FILLING = 200  # A piece shorter than that rarely says something.
+_TITLE_BREAK = re.compile(r"\s+[-\u2013\u2014|\u00b7]\s+")
 _GAP = "\n\n[...]\n\n"
 # The part of the size that the introduction and the info table may fill together.
-# Short facts stand there, but a question about a detail needs its own passage, so
-# half is kept for that. At the default of 2,500 a whole passage fits in that half.
-_LEAD_SHARE = 0.5
+# Short facts stand there, but a detail stands further down. The larger part is for
+# the best passages, so a long introduction takes nothing from them. What the first
+# two leave over goes to the passages too. At the default of 2,500 three fit whole.
+_LEAD_SHARE = 0.4
 # A page without headings would be one long introduction.
 _INTRO_CHARS = 4_000
-# A question with one of these asks for the lists that are left out otherwise.
-_SOURCE_WORDS = frozenset("source reference citation bibliography footnote".split())
+# A question with one of these asks for the lists that are left out otherwise. The
+# singular "source" is not one of them: a river has a source.
+_SOURCE_WORDS = frozenset("sources references citations footnotes bibliography cite cites cited".split())
 _SOURCE_PHRASES = re.compile(r"\b(?:further reading|external links?|see also)\b", re.IGNORECASE)
 # Okapi BM25 with its usual constants.
 _K1, _B = 1.5, 0.75
@@ -54,6 +58,9 @@ _STOP_WORDS = frozenset(
     # What is left of "what's" and "don't".
     "s t".split()
 )
+# They ask, and say nothing about the passage. Whether a search result fits is
+# judged with content_words, which keeps them.
+_ASKING_WORDS = frozenset("did had has have been were many much".split())
 
 
 @dataclass(frozen=True)
@@ -209,6 +216,12 @@ def content_words(text: str) -> set[str]:
     return {_stem(word) for word in _WORD.findall(text.lower()) if word not in _STOP_WORDS}
 
 
+def _asked_words(query: str) -> set[str]:
+    """The words to look for on a page: "did" and "many" only ask, unless there is nothing else."""
+    words = content_words(query)
+    return words - _ASKING_WORDS or words
+
+
 def fair_share(words: set[str]) -> int:
     """How many of a question's words a search result must hold to be about it."""
     return min(len(words), max(2, math.ceil(len(words) / 3)))
@@ -228,7 +241,7 @@ def _whole_words(markdown: str, passage: _Passage) -> str:
 
 
 def _scores(passages: list[_Passage], markdown: str, query: str) -> list[float]:
-    terms = content_words(query)
+    terms = _asked_words(query)
     # Only the words asked for are counted, so a long page does not fill the memory.
     counts, sizes = [], []
     for passage in passages:
@@ -284,32 +297,26 @@ def _first_sentences(page: str, start: int, end: int, size: int) -> int | None:
     """Where the whole paragraphs or sentences end that fit *size*, or None."""
     if end - start <= size:
         return end
-    for kind in (_BREAKS[0], _BREAKS[2]):
-        ends = [match.end() for match in kind.finditer(page, start, start + size)]
-        if ends:
-            return ends[-1]
-    return None
+    ends = [match.end() for kind in (_BREAKS[0], _BREAKS[2]) for match in kind.finditer(page, start, start + size)]
+    return max(ends, default=None)
 
 
 def _add_lead(selection: _Selection, page: str, passages: list[_Passage], structure: Structure, wanted: set[str]) -> None:
     """Take the start of the introduction, and the rows of the info table, up to their share."""
     keep = int((selection.room - len(_GAP)) * (1 - _LEAD_SHARE))
     share = selection.room - keep - len(_GAP)
-    owners = {passage.start: passage for passage in passages}
     if structure.intro:
         start, end = structure.intro
-        end = min(end, start + _INTRO_CHARS)
         # The table needs its half of the share only when it has rows that fit.
         small = sum(row.end - row.start for row in structure.info_rows if row.end - row.start <= share // 2)
         until = (
-            _first_sentences(page, start, end, share - min(small, share // 2))
+            _first_sentences(page, start, end, min(_INTRO_CHARS, share - min(small, share // 2)))
             or _first_sentences(page, start, end, share)
             or _part_end(page, start, share)
         )
-        owner = _owner(passages, start)
-        selection.add(replace(owner, start=start, end=until), keep)
+        selection.add(replace(_owner(passages, start), start=start, end=until), keep)
     if structure.info_rows:
-        owner = owners[structure.info_rows[0].start]
+        owner = _owner(passages, structure.info_rows[0].start)
         for row in _rows_that_tell(page, structure.info_rows, wanted):
             selection.add(replace(owner, start=row.start, end=row.end), keep)
 
@@ -328,43 +335,57 @@ def _rows_that_tell(page: str, rows: list[Row], wanted: set[str]) -> list[Row]:
 
 
 def _asks_for_sources(query: str) -> bool:
-    return bool(_SOURCE_PHRASES.search(query) or _SOURCE_WORDS & content_words(query))
+    return bool(_SOURCE_PHRASES.search(query) or _SOURCE_WORDS.intersection(_WORD.findall(query.lower())))
 
 
-def _candidates(passages: list[_Passage], scores: list[float], query: str) -> list[_Passage]:
+def _that_fit(page: str, passages: list[_Passage], query: str) -> list[_Passage]:
+    """The passages that hold a word of the question, best first."""
+    return _best_first(passages, _scores(passages, page, query)) if passages else []
+
+
+def _candidates(page: str, passages: list[_Passage], query: str) -> list[_Passage]:
     """The passages that may answer, best first. Lists of links and of sources only when needed."""
-    ranked = _best_first(passages, scores)
-    body = [passage for passage in ranked if passage.part is Part.BODY]
-    return ranked if _asks_for_sources(query) or not body else body
+    body = [passage for passage in passages if passage.part is Part.BODY]
+    # Scored apart, so that a word is not taken for a common one because the sources repeat it.
+    found = [] if _asks_for_sources(query) else _that_fit(page, body, query)
+    return found or _that_fit(page, passages, query)
+
+
+def _cut_smaller(page: str, passages: list[_Passage], selection: _Selection, query: str) -> list[_Passage]:
+    """The first of the passages in pieces that fit the room left, best first.
+
+    Cutting the whole page into pieces of a few characters would need far more
+    memory than the page.
+    """
+    size = max(1, selection.room - len(_GAP))
+    pieces = [piece for passage in passages[:_CUT_SMALLER] for piece in _cut(page, passage, size)]
+    return _that_fit(page, pieces, query)
 
 
 def _select(markdown: str, query: str, max_chars: int, title: str) -> list[_Passage]:
     """The passages to hand over, in page order. None when no word of the question is found."""
     page = without_addresses(markdown)
     headings = _headings(page)
-    subject = _WORD.findall(f"{title} {query}".lower())
+    # The name of the site often follows the title, and each notice of the site has it.
+    subject = _WORD.findall(f"{_TITLE_BREAK.split(title)[0]} {query}".lower())
     structure = read_structure(page, headings, {word for word in subject if word not in _STOP_WORDS})
     parts = _passages(page, headings, structure)
     selection = _Selection(max_chars)
-    _add_lead(selection, page, parts, structure, content_words(query) - content_words(title))
+    _add_lead(selection, page, parts, structure, _asked_words(query) - content_words(title))
     lead = sorted(selection.passages, key=lambda passage: passage.start)
     rest = _without(parts, lead)
     pieces = [piece for passage in rest for piece in _cut(page, passage, _PASSAGE_CHARS)]
-    if not lead + pieces:
-        return []
-    scores = _scores(lead + pieces, page, query)
-    found = _candidates(lead + pieces, scores, query)
+    found = _candidates(page, lead + pieces, query)
     if not found:
         return []
-    found = [passage for passage in found if passage not in lead]
-    if selection.room < _PASSAGE_CHARS + len(_GAP) and found:
-        # Only the best passages are cut to the room left. Cutting the whole page into
-        # pieces of a few characters would need far more memory than the page.
-        size = max(1, selection.room - len(_GAP))
-        smaller = [piece for passage in found[:_CUT_SMALLER] for piece in _cut(page, passage, size)]
-        found = _best_first(smaller, _scores(smaller, page, query)) if smaller else []
-    for passage in found:
-        selection.add(passage)
+    taken = set(lead)
+    found = [passage for passage in found if passage not in taken]
+    if found and found[0].end - found[0].start > selection.room - len(_GAP):
+        found = _cut_smaller(page, found, selection, query)
+    waiting = [passage for passage in found if not selection.add(passage)]
+    if waiting and selection.room >= _WORTH_FILLING:
+        for passage in _cut_smaller(page, waiting, selection, query):
+            selection.add(passage)
     return sorted(selection.passages, key=lambda passage: passage.start)
 
 
