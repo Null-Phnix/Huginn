@@ -285,7 +285,25 @@ async def test_link_that_redirects_out_of_the_crawl_gives_nothing(client, site, 
     site.answers[f"{HOME}go"] = {"url": landed, "redirected": True}
     crawl = await ended(client, await start(client, "/v1/crawl", url=HOME, exclude_paths=["/skip"]))
     assert [page["metadata"]["url"] for page in crawl["data"]] == [HOME, f"{HOME}a"]
+    assert (crawl["partial"], crawl["warnings"]) == (True, [f"{HOME}go: redirected out of the crawl, to {landed}"])
     assert f"{HOME}behind" not in site.read
+
+
+@pytest.mark.parametrize("landed", ["https://www.site.example/x", f"{HOME}files/x.pdf"])
+async def test_link_that_redirects_within_the_site_is_kept(client, site, landed):
+    site.links[HOME] = [f"{HOME}go"]
+    site.answers[f"{HOME}go"] = {"url": landed, "redirected": True}
+    crawl = await ended(client, await start(client, "/v1/crawl", url=HOME))
+    assert (crawl["completed"], crawl["partial"]) == (2, False)
+
+
+@pytest.mark.parametrize(("first", "second"), [
+    (HOME, "https://www.site.example/a"), ("https://www.site.example/", f"{HOME}a"),
+])
+async def test_host_with_and_without_www_is_one_site(client, site, first, second):
+    site.links = {first: [second, "https://www.other.example/"], second: []}
+    await ended(client, await start(client, "/v1/crawl", url=first))
+    assert site.read == [first, second]
 
 
 @pytest.mark.parametrize(("start_page", "kept"), [(HOME, [HOME]), (f"{HOME}go", [])])
@@ -301,7 +319,7 @@ async def test_redirect_opens_no_way_past_robots_txt(client, site, monkeypatch, 
     site.links = {HOME: [f"{HOME}go"], f"{HOME}go": [f"{HOME}behind", "https://www.site.example/behind"]}
     site.answers[f"{HOME}go"] = {"url": landed, "redirected": True}
     crawl = await ended(client, await start(client, "/v1/crawl", url=start_page, allow_external_links=True))
-    assert crawl["warnings"] == [f"{landed}: blocked by robots.txt"]
+    assert crawl["warnings"] == [f"{HOME}go: redirected to {landed}, which robots.txt blocks"]
     assert [page["metadata"]["url"] for page in crawl["data"] or []] == kept
     assert site.read == [*kept, f"{HOME}go"]
 
