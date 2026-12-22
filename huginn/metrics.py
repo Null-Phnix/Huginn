@@ -13,7 +13,7 @@ All data is in-memory only — no external dependencies, no Redis.
 import logging
 import threading
 import time
-from typing import Callable, Dict, Optional
+from typing import Dict
 
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -25,29 +25,9 @@ _metrics: Dict[str, Dict[str, float]] = {}
 _metrics_lock = threading.Lock()
 
 
-def _get_endpoint_key(scope: Scope) -> str:
-    """Normalize endpoint path for metric grouping from ASGI scope."""
-    path = scope.get("path", "")
-    method = scope.get("method", "GET")
-    # Normalize /v1/proxy/123 → /v1/proxy/{id} style placeholders
-    parts = path.strip("/").split("/")
-    normalized = []
-    for part in parts:
-        if part and _looks_like_id(part):
-            normalized.append("{id}")
-        else:
-            normalized.append(part)
-    return f"{method.upper()} /" + "/".join(normalized)
-
-
-def _looks_like_id(s: str) -> bool:
-    """Check if a path segment looks like an ID."""
-    if len(s) < 8:
-        return False
-    return (
-        s.count("-") >= 2
-        or (s.replace("-", "").replace("_", "").isalnum() and not s.isalpha())
-    )
+def _route(scope: Scope) -> str:
+    """The route as Huginn declares it. The path of a request can hold an address or an id."""
+    return getattr(scope.get("route"), "path", "(no route)")
 
 
 def _get_or_create_metrics(key: str) -> Dict[str, float]:
@@ -110,8 +90,7 @@ class MetricsMiddleware:
     """
     ASGI middleware that tracks request latency and success/failure per endpoint.
 
-    Automatically normalizes dynamic path segments (IDs) to avoid high-cardinality
-    metric keys. Logs structured INFO at request completion.
+    Logs one line for each request: the method, the route, the status and the time.
     """
 
     def __init__(self, app: ASGIApp) -> None:
@@ -123,78 +102,19 @@ class MetricsMiddleware:
             return
 
         method = scope.get("method", "GET")
-        endpoint_key = _get_endpoint_key(scope)
-
         start = time.perf_counter()
-        success = False
+        status = 500  # Of a request that breaks before it answers.
 
         async def send_wrapper(message: dict) -> None:
-            nonlocal success
+            nonlocal status
             if message.get("type") == "http.response.start":
-                status_code = message.get("status", 500)
-                success = 200 <= status_code < 400
+                status = message.get("status", 500)
             await send(message)
 
         try:
             await self.app(scope, receive, send_wrapper)
-        except Exception:
-            success = False
-            raise
         finally:
             elapsed_ms = (time.perf_counter() - start) * 1000
-            record_call(method, endpoint_key, elapsed_ms, success)
-            logger.info(
-                "request_complete",
-                extra={
-                    "method": method,
-                    "endpoint": endpoint_key,
-                    "latency_ms": round(elapsed_ms, 3),
-                    "success": success,
-                },
-            )
-
-
-# ─── Decorator (optional explicit tracking) ───────────────────────────────────
-
-def track_request(endpoint_path: Optional[str] = None):
-    """
-    Decorator to explicitly track request latency and success/failure.
-
-    Usage:
-        @router.post("/v1/probe")
-        @track_request("/v1/probe")
-        async def scrape(...):
-            ...
-
-    Or with dynamic path resolution:
-        @track_request()
-        async def handler(request: Request, ...):
-            ...
-    """
-    def decorator(fn: Callable):
-        async def wrapper(request, *args, **kwargs):
-            path = endpoint_path or request.url.path
-            method = request.method
-            start = time.perf_counter()
-            success = False
-            try:
-                result = await fn(request, *args, **kwargs)
-                success = True
-                return result
-            except Exception:
-                success = False
-                raise
-            finally:
-                elapsed_ms = (time.perf_counter() - start) * 1000
-                record_call(method, path, elapsed_ms, success)
-                logger.info(
-                    "request_complete",
-                    extra={
-                        "method": method,
-                        "endpoint": path,
-                        "latency_ms": round(elapsed_ms, 3),
-                        "success": success,
-                    },
-                )
-        return wrapper
-    return decorator
+            route = _route(scope)  # Known once the request was routed.
+            record_call(method, route, elapsed_ms, 200 <= status < 400)
+            logger.info("%s %s %d in %.0f ms", method, route, status, elapsed_ms)

@@ -935,6 +935,7 @@ def serve_cmd(host, port, config, no_stealth, no_headless, api_key, log_level):
         host=cfg.server.host,
         port=cfg.server.port,
         log_level=cfg.log_level.lower(),
+        access_log=False,  # It repeats the query. metrics.py logs a line for each request.
     )
 
 
