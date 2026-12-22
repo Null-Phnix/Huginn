@@ -9,7 +9,7 @@ from typing import List
 from fastapi import APIRouter, Depends, HTTPException
 
 from ..config import HuginnConfig
-from ..models import ScheduleRequest, ScheduleResponse
+from ..models import ScheduleRequest, ScheduleResponse, SuccessResponse
 from ..state import get_state
 
 logger = logging.getLogger(__name__)
@@ -100,21 +100,21 @@ def create_schedule_router(config: HuginnConfig, verify_api_key) -> APIRouter:
             next_run=s.get("next_run"),
         )
 
-    @router.delete("/v1/schedule/{schedule_id}", tags=["Schedule"])
+    @router.delete("/v1/schedule/{schedule_id}", response_model=SuccessResponse, tags=["Schedule"])
     async def delete_schedule(schedule_id: str, auth=Depends(verify_api_key)):
         """Delete a schedule."""
         state = get_state()
         await state.scheduler.delete_schedule(schedule_id)
         return {"success": True}
 
-    @router.post("/v1/schedule/{schedule_id}/pause", tags=["Schedule"])
+    @router.post("/v1/schedule/{schedule_id}/pause", response_model=SuccessResponse, tags=["Schedule"])
     async def pause_schedule(schedule_id: str, auth=Depends(verify_api_key)):
         """Pause a schedule."""
         state = get_state()
         await state.scheduler.pause_schedule(schedule_id)
         return {"success": True}
 
-    @router.post("/v1/schedule/{schedule_id}/resume", tags=["Schedule"])
+    @router.post("/v1/schedule/{schedule_id}/resume", response_model=SuccessResponse, tags=["Schedule"])
     async def resume_schedule(schedule_id: str, auth=Depends(verify_api_key)):
         """Resume a schedule."""
         state = get_state()

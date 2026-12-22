@@ -14,6 +14,7 @@ from ..models import (
     CrawlStatusResponse,
     JobStatus,
     ScrapeData,
+    SuccessResponse,
 )
 from ..state import get_state, limiter
 
@@ -113,7 +114,7 @@ async def _do_cancel_crawl(job_id: str):
 def create_crawl_router(config: HuginnConfig, verify_api_key) -> APIRouter:
     router = APIRouter()
 
-    @router.post("/v1/sweep", tags=["Crawl"])
+    @router.post("/v1/sweep", response_model=CrawlStartResponse, tags=["Crawl"])
     async def start_sweep(req: CrawlRequest, auth=Depends(verify_api_key)):
         """Start an async crawl job. Returns job ID for polling, or streams if requested."""
         return await _do_start_sweep(req, config)
@@ -124,7 +125,7 @@ def create_crawl_router(config: HuginnConfig, verify_api_key) -> APIRouter:
         """Get crawl job status and results."""
         return await _do_get_sweep_status(job_id)
 
-    @router.delete("/v1/sweep/{job_id}", tags=["Crawl"])
+    @router.delete("/v1/sweep/{job_id}", response_model=SuccessResponse, tags=["Crawl"])
     @limiter.limit("100/minute")
     async def cancel_crawl(request: Request, job_id: str, auth=Depends(verify_api_key)):
         """Cancel a running crawl job."""

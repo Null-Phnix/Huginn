@@ -12,14 +12,22 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from ..config import HuginnConfig
 from ..models import (
     CrawlRequest,
+    CrawlStartResponse,
+    CrawlStatusResponse,
     DistillRequest,
+    DistillStartResponse,
+    DistillStatusResponse,
+    FlockCancelResponse,
     FlockRequest,
+    FlockStartResponse,
+    FlockStatusResponse,
     MapRequest,
     MapResponse,
     ScrapeRequest,
     ScrapeResponse,
     SearchRequest,
     SearchResponse,
+    SuccessResponse,
 )
 from ..state import get_state, limiter
 
@@ -40,27 +48,27 @@ def create_aliases_router(config: HuginnConfig, verify_api_key) -> APIRouter:
 
     # ─── Crawl aliases ─────────────────────────────────────────────────────
 
-    @router.post("/v1/crawl", tags=["Crawl"])
+    @router.post("/v1/crawl", response_model=CrawlStartResponse, tags=["Crawl"])
     async def crawl_alias(req: CrawlRequest, auth=Depends(verify_api_key)):
         """Firecrawl-compatible alias for /v1/sweep."""
         from .crawl import _do_start_sweep
         return await _do_start_sweep(req, config)
 
-    @router.get("/v1/crawl/{job_id}", tags=["Crawl"])
+    @router.get("/v1/crawl/{job_id}", response_model=CrawlStatusResponse, tags=["Crawl"])
     @limiter.limit("100/minute")
     async def crawl_status_alias(request: Request, job_id: str, auth=Depends(verify_api_key)):
         """Firecrawl-compatible alias for /v1/sweep/{job_id}."""
         from .crawl import _do_get_sweep_status
         return await _do_get_sweep_status(job_id)
 
-    @router.delete("/v1/crawl/{job_id}", tags=["Crawl"])
+    @router.delete("/v1/crawl/{job_id}", response_model=SuccessResponse, tags=["Crawl"])
     @limiter.limit("100/minute")
     async def crawl_cancel_alias(request: Request, job_id: str, auth=Depends(verify_api_key)):
         """Firecrawl-compatible alias for DELETE /v1/sweep/{job_id}."""
         from .crawl import _do_cancel_crawl
         return await _do_cancel_crawl(job_id)
 
-    @router.post("/v1/crawl/{job_id}/cancel", tags=["Crawl"])
+    @router.post("/v1/crawl/{job_id}/cancel", response_model=SuccessResponse, tags=["Crawl"])
     async def crawl_cancel_post_alias(request: Request, job_id: str, auth=Depends(verify_api_key)):
         """Firecrawl-compatible alias — POST to cancel a crawl."""
         from .crawl import _do_cancel_crawl
@@ -77,13 +85,13 @@ def create_aliases_router(config: HuginnConfig, verify_api_key) -> APIRouter:
 
     # ─── Extract aliases ───────────────────────────────────────────────────
 
-    @router.post("/v1/extract", tags=["Extract"])
+    @router.post("/v1/extract", response_model=DistillStartResponse, tags=["Extract"])
     async def extract_alias(req: DistillRequest, auth=Depends(verify_api_key)):
         """Firecrawl-compatible alias for /v1/distill."""
         from .extract import _do_start_distill
         return await _do_start_distill(req, config)
 
-    @router.get("/v1/extract/{job_id}", tags=["Extract"])
+    @router.get("/v1/extract/{job_id}", response_model=DistillStatusResponse, tags=["Extract"])
     @limiter.limit("100/minute")
     async def extract_status_alias(request: Request, job_id: str, auth=Depends(verify_api_key)):
         """Firecrawl-compatible alias for /v1/distill/{job_id}."""
@@ -101,7 +109,7 @@ def create_aliases_router(config: HuginnConfig, verify_api_key) -> APIRouter:
 
     # ─── Batch scrape alias ────────────────────────────────────────────────
 
-    @router.post("/v1/batch/scrape", tags=["Batch"])
+    @router.post("/v1/batch/scrape", response_model=FlockStartResponse, tags=["Batch"])
     @limiter.limit("10/minute")
     async def batch_scrape_alias(request: Request, req: FlockRequest, auth=Depends(verify_api_key)):
         """Start an asynchronous Firecrawl-style batch scrape job."""
@@ -125,7 +133,7 @@ def create_aliases_router(config: HuginnConfig, verify_api_key) -> APIRouter:
             "url": f"/v1/batch/scrape/{job_id}",
         }
 
-    @router.get("/v1/batch/scrape/{job_id}", tags=["Batch"])
+    @router.get("/v1/batch/scrape/{job_id}", response_model=FlockStatusResponse, tags=["Batch"])
     async def batch_scrape_status_alias(job_id: str, auth=Depends(verify_api_key)):
         """Firecrawl-compatible alias for batch scrape status — maps to job store."""
         state = get_state()
@@ -146,7 +154,7 @@ def create_aliases_router(config: HuginnConfig, verify_api_key) -> APIRouter:
             "error": job.get("error"),
         }
 
-    @router.delete("/v1/batch/scrape/{job_id}", tags=["Batch"])
+    @router.delete("/v1/batch/scrape/{job_id}", response_model=FlockCancelResponse, tags=["Batch"])
     async def cancel_batch_scrape_alias(job_id: str, auth=Depends(verify_api_key)):
         """Cancel an in-flight batch scrape."""
         state = get_state()

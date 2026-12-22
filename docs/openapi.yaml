@@ -1,6 +1,8 @@
 openapi: 3.1.0
 info:
   title: Huginn
+  description: "Huginn \u2014 Autonomous web scraping, crawling, and extraction API.\
+    \ Firecrawl-compatible, stealth-first, self-hosted."
   version: 1.3.0
 paths:
   /health:
@@ -15,7 +17,8 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
   /health/detailed:
     get:
       tags:
@@ -37,7 +40,8 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/DetailedHealthResponse'
         '422':
           description: Validation Error
           content:
@@ -56,7 +60,8 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/ReadinessResponse'
   /health/live:
     get:
       tags:
@@ -69,7 +74,8 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/LivenessResponse'
   /v1/circuit-breakers:
     get:
       tags:
@@ -98,7 +104,8 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/CircuitBreakersResponse'
         '422':
           description: Validation Error
           content:
@@ -133,7 +140,8 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/CircuitResetResponse'
         '422':
           description: Validation Error
           content:
@@ -162,7 +170,11 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                type: object
+                additionalProperties:
+                  $ref: '#/components/schemas/EndpointStats'
+                title: Response Metrics V1 Metrics Get
         '422':
           description: Validation Error
           content:
@@ -232,7 +244,8 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/CrawlStartResponse'
         '422':
           description: Validation Error
           content:
@@ -300,7 +313,8 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
         '422':
           description: Validation Error
           content:
@@ -413,7 +427,8 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/DistillStartResponse'
         '422':
           description: Validation Error
           content:
@@ -646,7 +661,8 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/JobListResponse'
         '422':
           description: Validation Error
           content:
@@ -680,7 +696,8 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
         '422':
           description: Validation Error
           content:
@@ -825,7 +842,8 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/UnwatchResponse'
         '422':
           description: Validation Error
           content:
@@ -890,7 +908,8 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/WatchListResponse'
         '422':
           description: Validation Error
           content:
@@ -1024,7 +1043,8 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
         '422':
           description: Validation Error
           content:
@@ -1058,7 +1078,8 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
         '422':
           description: Validation Error
           content:
@@ -1092,7 +1113,8 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
         '422':
           description: Validation Error
           content:
@@ -1120,7 +1142,8 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/TemplateListResponse'
         '422':
           description: Validation Error
           content:
@@ -1154,7 +1177,8 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/TemplateResponse'
         '422':
           description: Validation Error
           content:
@@ -1218,7 +1242,8 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/MemoryQueryResponse'
         '422':
           description: Validation Error
           content:
@@ -1255,7 +1280,8 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/MemoryReportsResponse'
         '422':
           description: Validation Error
           content:
@@ -1300,7 +1326,8 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/RelatedTopicsResponse'
         '422':
           description: Validation Error
           content:
@@ -1368,7 +1395,8 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/ReplayListResponse'
         '422':
           description: Validation Error
           content:
@@ -1396,7 +1424,8 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/ReplayStatsResponse'
         '422':
           description: Validation Error
           content:
@@ -1430,7 +1459,8 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/ReplayEntryResponse'
         '422':
           description: Validation Error
           content:
@@ -1467,7 +1497,8 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/ReplayCleanupResponse'
         '422':
           description: Validation Error
           content:
@@ -1536,7 +1567,8 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/CrawlStartResponse'
         '422':
           description: Validation Error
           content:
@@ -1570,7 +1602,8 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/CrawlStatusResponse'
         '422':
           description: Validation Error
           content:
@@ -1603,7 +1636,8 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
         '422':
           description: Validation Error
           content:
@@ -1637,7 +1671,8 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
         '422':
           description: Validation Error
           content:
@@ -1706,7 +1741,8 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/DistillStartResponse'
         '422':
           description: Validation Error
           content:
@@ -1740,7 +1776,8 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/DistillStatusResponse'
         '422':
           description: Validation Error
           content:
@@ -1809,7 +1846,8 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/FlockStartResponse'
         '422':
           description: Validation Error
           content:
@@ -1844,7 +1882,8 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/FlockStatusResponse'
         '422':
           description: Validation Error
           content:
@@ -1877,7 +1916,8 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/FlockCancelResponse'
         '422':
           description: Validation Error
           content:
@@ -2330,6 +2370,7 @@ components:
           - type: integer
           - type: 'null'
           title: Timeout
+      additionalProperties: false
       type: object
       required:
       - type
@@ -2436,6 +2477,7 @@ components:
           description: 'Safe default: report eligible inactive contexts without deleting
             them'
           default: true
+      additionalProperties: false
       type: object
       title: BrowserContextPruneRequest
     BrowserContextPruneResponse:
@@ -2504,6 +2546,7 @@ components:
           description: Must be true; recovery performs daemon-side process and profile-lock
             checks
           default: false
+      additionalProperties: false
       type: object
       title: BrowserContextRecoverRequest
     BrowserContextRecoverResponse:
@@ -2789,6 +2832,7 @@ components:
             maxItems: 200
           - type: 'null'
           title: Cookies
+      additionalProperties: false
       type: object
       required:
       - command
@@ -2923,6 +2967,7 @@ components:
         context_mode:
           $ref: '#/components/schemas/BrowserContextMode'
           default: open_or_create
+      additionalProperties: false
       type: object
       title: BrowserSessionCreateRequest
     BrowserSessionListResponse:
@@ -3029,6 +3074,28 @@ components:
       - human_level
       - egress
       title: BrowserSessionResponse
+    CircuitBreakersResponse:
+      properties:
+        success:
+          type: boolean
+          title: Success
+        open:
+          items:
+            $ref: '#/components/schemas/RefusingDomain'
+          type: array
+          title: Open
+        domains:
+          additionalProperties:
+            $ref: '#/components/schemas/DomainCircuit'
+          type: object
+          title: Domains
+      type: object
+      required:
+      - success
+      - open
+      - domains
+      title: CircuitBreakersResponse
+      description: GET /v1/circuit-breakers response.
     CircuitResetRequest:
       properties:
         domain:
@@ -3041,6 +3108,23 @@ components:
       title: CircuitResetRequest
       description: 'An unknown or empty field is refused: read as "no domain", it
         would reset every host.'
+    CircuitResetResponse:
+      properties:
+        success:
+          type: boolean
+          title: Success
+        reset:
+          items:
+            type: string
+          type: array
+          title: Reset
+          description: The hosts whose circuit was cleared
+      type: object
+      required:
+      - success
+      - reset
+      title: CircuitResetResponse
+      description: POST /v1/circuit-breakers/reset response.
     CrawlGraph:
       properties:
         nodes:
@@ -3071,6 +3155,12 @@ components:
       description: Directed graph of discovered pages and their interconnections.
     CrawlRequest:
       properties:
+        origin:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Origin
+          description: The name a Firecrawl client gives itself. Has no effect.
         url:
           type: string
           title: Url
@@ -3139,11 +3229,36 @@ components:
           - type: 'null'
           title: Maxconcurrency
           description: Per-job override of crawl concurrency (1-100).
+      additionalProperties: false
       type: object
       required:
       - url
       title: CrawlRequest
       description: POST /v1/crawl request body.
+    CrawlStartResponse:
+      properties:
+        success:
+          type: boolean
+          title: Success
+        id:
+          type: string
+          title: Id
+        url:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Url
+        error:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Error
+      type: object
+      required:
+      - success
+      - id
+      title: CrawlStartResponse
+      description: POST /v1/crawl response (async job started).
     CrawlStatusResponse:
       properties:
         success:
@@ -3204,6 +3319,56 @@ components:
       - status
       title: CrawlStatusResponse
       description: GET /v1/crawl/{id} response.
+    DetailedHealthResponse:
+      properties:
+        status:
+          type: string
+          const: ok
+          title: Status
+        version:
+          type: string
+          title: Version
+        browser:
+          type: string
+          enum:
+          - running
+          - stopped
+          title: Browser
+        scheduler:
+          type: string
+          enum:
+          - running
+          - stopped
+          title: Scheduler
+        circuit_breaker:
+          additionalProperties:
+            $ref: '#/components/schemas/DomainCircuit'
+          type: object
+          title: Circuit Breaker
+        cache:
+          additionalProperties: true
+          type: object
+          title: Cache
+        starsearch:
+          additionalProperties: true
+          type: object
+          title: Starsearch
+        egress:
+          additionalProperties: true
+          type: object
+          title: Egress
+      type: object
+      required:
+      - status
+      - version
+      - browser
+      - scheduler
+      - circuit_breaker
+      - cache
+      - starsearch
+      - egress
+      title: DetailedHealthResponse
+      description: GET /health/detailed response.
     DistillOptions:
       properties:
         prompt:
@@ -3232,11 +3397,18 @@ components:
           - type: 'null'
           title: Examples
           description: Example extraction results to guide the LLM (max 3)
+      additionalProperties: false
       type: object
       title: DistillOptions
       description: LLM extraction options.
     DistillRequest:
       properties:
+        origin:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Origin
+          description: The name a Firecrawl client gives itself. Has no effect.
         urls:
           items:
             type: string
@@ -3253,7 +3425,8 @@ components:
             type: object
           - type: 'null'
           title: Schema
-          description: JSON schema for structured extraction
+          description: JSON schema for structured extraction. The name schema works
+            too.
         system_prompt:
           anyOf:
           - type: string
@@ -3304,10 +3477,30 @@ components:
           title: Template
           description: 'Use a built-in template: product, article, job_posting, real_estate,
             person, event, review, faq, recipe, research_paper'
+      additionalProperties: false
       type: object
       title: DistillRequest
       description: "POST /v1/distill request body \u2014 structured data extraction\
         \ from URLs."
+    DistillStartResponse:
+      properties:
+        success:
+          type: boolean
+          title: Success
+        id:
+          type: string
+          title: Id
+        error:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Error
+      type: object
+      required:
+      - success
+      - id
+      title: DistillStartResponse
+      description: POST /v1/distill response (async job started).
     DistillStatusResponse:
       properties:
         success:
@@ -3343,6 +3536,89 @@ components:
       - status
       title: DistillStatusResponse
       description: GET /v1/distill/{id} response.
+    DomainCircuit:
+      properties:
+        state:
+          type: string
+          enum:
+          - closed
+          - open
+          - half_open
+          title: State
+        refusing_requests:
+          type: boolean
+          title: Refusing Requests
+        consecutive_failures:
+          type: integer
+          title: Consecutive Failures
+        total_failures:
+          type: integer
+          title: Total Failures
+        total_successes:
+          type: integer
+          title: Total Successes
+        last_failure_time:
+          type: number
+          title: Last Failure Time
+        last_success_time:
+          type: number
+          title: Last Success Time
+        failure_rate_5m:
+          type: number
+          title: Failure Rate 5M
+        retry_after_seconds:
+          type: number
+          title: Retry After Seconds
+      type: object
+      required:
+      - state
+      - refusing_requests
+      - consecutive_failures
+      - total_failures
+      - total_successes
+      - last_failure_time
+      - last_success_time
+      - failure_rate_5m
+      - retry_after_seconds
+      title: DomainCircuit
+      description: The circuit of one host. Its two `_time` fields are seconds on
+        the server's own clock, not dates.
+    DomainCircuitCounts:
+      properties:
+        tracked:
+          type: integer
+          title: Tracked
+        open:
+          type: integer
+          title: Open
+        half_open:
+          type: integer
+          title: Half Open
+      type: object
+      required:
+      - tracked
+      - open
+      - half_open
+      title: DomainCircuitCounts
+      description: How many hosts have a circuit, without their names.
+    EndpointStats:
+      properties:
+        count:
+          type: integer
+          title: Count
+        avg_latency_ms:
+          type: number
+          title: Avg Latency Ms
+        success_rate:
+          type: number
+          title: Success Rate
+      type: object
+      required:
+      - count
+      - avg_latency_ms
+      - success_rate
+      title: EndpointStats
+      description: One endpoint in GET /v1/metrics.
     ErrorCode:
       type: string
       enum:
@@ -3435,6 +3711,7 @@ components:
           - duckduckgo
           title: Engine
           default: auto
+      additionalProperties: false
       type: object
       required:
       - query
@@ -3540,8 +3817,33 @@ components:
       - text
       title: EvidenceSource
       description: A page that was read, with the text that fits the question.
+    FlockCancelResponse:
+      properties:
+        success:
+          type: boolean
+          title: Success
+        id:
+          type: string
+          title: Id
+        status:
+          type: string
+          const: cancelled
+          title: Status
+      type: object
+      required:
+      - success
+      - id
+      - status
+      title: FlockCancelResponse
+      description: DELETE /v1/batch/scrape/{id} response.
     FlockRequest:
       properties:
+        origin:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Origin
+          description: The name a Firecrawl client gives itself. Has no effect.
         urls:
           items:
             type: string
@@ -3588,6 +3890,7 @@ components:
           description: Skip invalid URLs (bad scheme, missing host) with a warning
             instead of failing.
           default: false
+      additionalProperties: false
       type: object
       required:
       - urls
@@ -3662,6 +3965,68 @@ components:
       - success
       title: FlockResultItem
       description: Single result in a batch scrape response.
+    FlockStartResponse:
+      properties:
+        success:
+          type: boolean
+          title: Success
+        id:
+          type: string
+          title: Id
+        url:
+          type: string
+          title: Url
+          description: Where to read the job
+      type: object
+      required:
+      - success
+      - id
+      - url
+      title: FlockStartResponse
+      description: POST /v1/batch/scrape response (async job started).
+    FlockStatusResponse:
+      properties:
+        success:
+          type: boolean
+          title: Success
+        id:
+          type: string
+          title: Id
+        status:
+          $ref: '#/components/schemas/JobStatus'
+        completed:
+          type: integer
+          title: Completed
+          default: 0
+        total:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Total
+        data:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/FlockResultItem'
+            type: array
+          - type: 'null'
+          title: Data
+        partial:
+          type: boolean
+          title: Partial
+          description: True when some URLs failed but partial results are returned
+          default: false
+        error:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Error
+      type: object
+      required:
+      - success
+      - id
+      - status
+      title: FlockStatusResponse
+      description: GET /v1/batch/scrape/{id} response.
     GraphRequest:
       properties:
         url:
@@ -3684,6 +4049,7 @@ components:
           title: Max Depth
           description: BFS depth limit
           default: 3
+      additionalProperties: false
       type: object
       required:
       - url
@@ -3721,6 +4087,50 @@ components:
           title: Detail
       type: object
       title: HTTPValidationError
+    HealthResponse:
+      properties:
+        status:
+          type: string
+          enum:
+          - ok
+          - degraded
+          title: Status
+        version:
+          type: string
+          title: Version
+        browser:
+          type: string
+          enum:
+          - running
+          - stopped
+          title: Browser
+        scheduler:
+          type: string
+          enum:
+          - running
+          - stopped
+          title: Scheduler
+        starsearch:
+          additionalProperties: true
+          type: object
+          title: Starsearch
+        egress:
+          additionalProperties: true
+          type: object
+          title: Egress
+        domain_circuits:
+          $ref: '#/components/schemas/DomainCircuitCounts'
+      type: object
+      required:
+      - status
+      - version
+      - browser
+      - scheduler
+      - starsearch
+      - egress
+      - domain_circuits
+      title: HealthResponse
+      description: GET /health response.
     IgnoredSearchFilter:
       properties:
         name:
@@ -3744,6 +4154,79 @@ components:
       title: IgnoredSearchFilter
       description: A filter the caller asked for that the results do not keep to,
         and why.
+    JobInfo:
+      properties:
+        id:
+          type: string
+          title: Id
+        type:
+          type: string
+          title: Type
+          description: sweep, extract or flock
+        status:
+          $ref: '#/components/schemas/JobStatus'
+        request_json:
+          type: string
+          title: Request Json
+          description: The request that started the job, as JSON text
+        result_json:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Result Json
+          description: What the job gave, as JSON text
+        error:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Error
+        created_at:
+          type: string
+          title: Created At
+        updated_at:
+          type: string
+          title: Updated At
+        expires_at:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Expires At
+        completed:
+          type: integer
+          title: Completed
+          default: 0
+        total:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Total
+      type: object
+      required:
+      - id
+      - type
+      - status
+      - request_json
+      - created_at
+      - updated_at
+      title: JobInfo
+      description: A stored job, as GET /v1/jobs lists it. The times are ISO 8601
+        text.
+    JobListResponse:
+      properties:
+        success:
+          type: boolean
+          title: Success
+        jobs:
+          items:
+            $ref: '#/components/schemas/JobInfo'
+          type: array
+          title: Jobs
+      type: object
+      required:
+      - success
+      - jobs
+      title: JobListResponse
+      description: GET /v1/jobs response.
     JobStatus:
       type: string
       enum:
@@ -3753,6 +4236,17 @@ components:
       - failed
       - cancelled
       title: JobStatus
+    LivenessResponse:
+      properties:
+        alive:
+          type: boolean
+          const: true
+          title: Alive
+      type: object
+      required:
+      - alive
+      title: LivenessResponse
+      description: GET /health/live response.
     Location:
       properties:
         country:
@@ -3767,11 +4261,18 @@ components:
             type: array
           - type: 'null'
           title: Languages
+      additionalProperties: false
       type: object
       title: Location
       description: Geographic location for proxy.
     MapRequest:
       properties:
+        origin:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Origin
+          description: The name a Firecrawl client gives itself. Has no effect.
         url:
           type: string
           title: Url
@@ -3795,6 +4296,7 @@ components:
           title: Sitemap
           description: 'Sitemap mode: "include" (default), "skip", or "only".'
           default: include
+      additionalProperties: false
       type: object
       required:
       - url
@@ -3824,6 +4326,79 @@ components:
       - success
       title: MapResponse
       description: POST /v1/map response.
+    MemoryItem:
+      properties:
+        id:
+          type: string
+          title: Id
+        text:
+          type: string
+          title: Text
+        metadata:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Metadata
+        distance:
+          type: number
+          title: Distance
+        relevance:
+          type: number
+          title: Relevance
+      type: object
+      required:
+      - id
+      - text
+      - distance
+      - relevance
+      title: MemoryItem
+      description: One remembered text that is near the question.
+    MemoryQueryResponse:
+      properties:
+        success:
+          type: boolean
+          title: Success
+        query:
+          type: string
+          title: Query
+        count:
+          type: integer
+          title: Count
+        results:
+          items:
+            $ref: '#/components/schemas/MemoryItem'
+          type: array
+          title: Results
+      type: object
+      required:
+      - success
+      - query
+      - count
+      - results
+      title: MemoryQueryResponse
+      description: GET /v1/memory/query response.
+    MemoryReportsResponse:
+      properties:
+        success:
+          type: boolean
+          title: Success
+        reports:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+          title: Reports
+        count:
+          type: integer
+          title: Count
+      type: object
+      required:
+      - success
+      - reports
+      - count
+      title: MemoryReportsResponse
+      description: GET /v1/memory/reports response.
     OutputFormat:
       type: string
       enum:
@@ -3884,6 +4459,198 @@ components:
       - basic
       - stealth
       title: ProxyMode
+    ReadinessResponse:
+      properties:
+        ready:
+          type: boolean
+          const: true
+          title: Ready
+        starsearch:
+          additionalProperties: true
+          type: object
+          title: Starsearch
+        egress:
+          additionalProperties: true
+          type: object
+          title: Egress
+      type: object
+      required:
+      - ready
+      - starsearch
+      - egress
+      title: ReadinessResponse
+      description: GET /health/ready response.
+    RefusingDomain:
+      properties:
+        domain:
+          type: string
+          title: Domain
+        state:
+          type: string
+          enum:
+          - open
+          - half_open
+          title: State
+        retry_after_seconds:
+          type: number
+          title: Retry After Seconds
+      type: object
+      required:
+      - domain
+      - state
+      - retry_after_seconds
+      title: RefusingDomain
+      description: A host Huginn does not ask for now.
+    RelatedTopicsResponse:
+      properties:
+        success:
+          type: boolean
+          title: Success
+        topic:
+          type: string
+          title: Topic
+        related:
+          items:
+            type: string
+          type: array
+          title: Related
+        count:
+          type: integer
+          title: Count
+      type: object
+      required:
+      - success
+      - topic
+      - related
+      - count
+      title: RelatedTopicsResponse
+      description: GET /v1/memory/related response.
+    ReplayCleanupResponse:
+      properties:
+        success:
+          type: boolean
+          title: Success
+        deleted:
+          type: integer
+          title: Deleted
+      type: object
+      required:
+      - success
+      - deleted
+      title: ReplayCleanupResponse
+      description: DELETE /v1/replay/cleanup response.
+    ReplayEntry:
+      properties:
+        id:
+          type: string
+          title: Id
+        url:
+          type: string
+          title: Url
+        method:
+          type: string
+          title: Method
+        status:
+          type: string
+          title: Status
+        error:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Error
+        duration_ms:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Duration Ms
+        request_json:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Request Json
+          description: The request, as JSON text
+        response_summary:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Response Summary
+        http_status:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Http Status
+        created_at:
+          type: string
+          title: Created At
+          description: ISO 8601
+      type: object
+      required:
+      - id
+      - url
+      - method
+      - status
+      - created_at
+      title: ReplayEntry
+      description: One scrape in the replay log.
+    ReplayEntryResponse:
+      properties:
+        success:
+          type: boolean
+          title: Success
+        entry:
+          $ref: '#/components/schemas/ReplayEntry'
+      type: object
+      required:
+      - success
+      - entry
+      title: ReplayEntryResponse
+      description: GET /v1/replay/{id} response.
+    ReplayListResponse:
+      properties:
+        success:
+          type: boolean
+          title: Success
+        count:
+          type: integer
+          title: Count
+        entries:
+          items:
+            $ref: '#/components/schemas/ReplayEntry'
+          type: array
+          title: Entries
+      type: object
+      required:
+      - success
+      - count
+      - entries
+      title: ReplayListResponse
+      description: GET /v1/replay response.
+    ReplayStatsResponse:
+      properties:
+        success:
+          type: boolean
+          title: Success
+        total:
+          type: integer
+          title: Total
+        by_status:
+          additionalProperties:
+            type: integer
+          type: object
+          title: By Status
+        by_method:
+          additionalProperties:
+            type: integer
+          type: object
+          title: By Method
+      type: object
+      required:
+      - success
+      - total
+      - by_status
+      - by_method
+      title: ReplayStatsResponse
+      description: GET /v1/replay/stats response.
     ResearchCitation:
       properties:
         url:
@@ -3998,6 +4765,7 @@ components:
           title: Urls
           description: Pre-specified URLs to scrape before doing any web search or
             query decomposition
+      additionalProperties: false
       type: object
       required:
       - query
@@ -4105,6 +4873,7 @@ components:
           type: boolean
           title: Enabled
           default: true
+      additionalProperties: false
       type: object
       required:
       - name
@@ -4329,11 +5098,18 @@ components:
           type: boolean
           title: Changetracking
           default: false
+      additionalProperties: false
       type: object
       title: ScrapeOptions
       description: Options passed to scrape during crawl.
     ScrapeRequest:
       properties:
+        origin:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Origin
+          description: The name a Firecrawl client gives itself. Has no effect.
         url:
           type: string
           title: Url
@@ -4500,6 +5276,7 @@ components:
             and so do code and addresses written as <https://...>. max_chars, start_char
             and page_version then count that text. /v1/evidence reads pages this way.
           default: false
+      additionalProperties: false
       type: object
       required:
       - url
@@ -4801,11 +5578,18 @@ components:
             by live health score; an explicit engine fails closed without silently
             changing destinations.
           default: auto
+      additionalProperties: false
       type: object
       title: SearchOptions
       description: Search-specific options.
     SearchRequest:
       properties:
+        origin:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Origin
+          description: The name a Firecrawl client gives itself. Has no effect.
         query:
           type: string
           title: Query
@@ -4834,6 +5618,7 @@ components:
           type: boolean
           title: Scrape Results
           default: true
+      additionalProperties: false
       type: object
       required:
       - query
@@ -4911,6 +5696,125 @@ components:
       - reason
       title: SkippedSource
       description: A page that gave no evidence, and why.
+    SuccessResponse:
+      properties:
+        success:
+          type: boolean
+          title: Success
+      type: object
+      required:
+      - success
+      title: SuccessResponse
+      description: The answer of a route that changes something and has nothing more
+        to say.
+    TemplateInfo:
+      properties:
+        schema:
+          additionalProperties: true
+          type: object
+          title: Schema
+        name:
+          type: string
+          title: Name
+        description:
+          type: string
+          title: Description
+        fields_guide:
+          additionalProperties:
+            type: string
+          type: object
+          title: Fields Guide
+        merge_strategy:
+          type: string
+          title: Merge Strategy
+        max_page_chars:
+          type: integer
+          title: Max Page Chars
+      type: object
+      required:
+      - schema
+      - name
+      - description
+      - fields_guide
+      - merge_strategy
+      - max_page_chars
+      title: TemplateInfo
+      description: An extraction template.
+    TemplateListResponse:
+      properties:
+        success:
+          type: boolean
+          title: Success
+        templates:
+          items:
+            $ref: '#/components/schemas/TemplateInfo'
+          type: array
+          title: Templates
+        count:
+          type: integer
+          title: Count
+      type: object
+      required:
+      - success
+      - templates
+      - count
+      title: TemplateListResponse
+      description: GET /v1/templates response.
+    TemplateResponse:
+      properties:
+        schema:
+          additionalProperties: true
+          type: object
+          title: Schema
+        name:
+          type: string
+          title: Name
+        description:
+          type: string
+          title: Description
+        fields_guide:
+          additionalProperties:
+            type: string
+          type: object
+          title: Fields Guide
+        merge_strategy:
+          type: string
+          title: Merge Strategy
+        max_page_chars:
+          type: integer
+          title: Max Page Chars
+        success:
+          type: boolean
+          title: Success
+        system_prompt:
+          type: string
+          title: System Prompt
+      type: object
+      required:
+      - schema
+      - name
+      - description
+      - fields_guide
+      - merge_strategy
+      - max_page_chars
+      - success
+      - system_prompt
+      title: TemplateResponse
+      description: GET /v1/templates/{name} response.
+    UnwatchResponse:
+      properties:
+        success:
+          type: boolean
+          title: Success
+        url:
+          type: string
+          title: Url
+      type: object
+      required:
+      - success
+      - url
+      title: UnwatchResponse
+      description: DELETE /v1/watch/{url} response.
     ValidationError:
       properties:
         loc:
@@ -4937,6 +5841,26 @@ components:
       - msg
       - type
       title: ValidationError
+    WatchListResponse:
+      properties:
+        success:
+          type: boolean
+          title: Success
+        count:
+          type: integer
+          title: Count
+        watches:
+          items:
+            $ref: '#/components/schemas/WatchedPage'
+          type: array
+          title: Watches
+      type: object
+      required:
+      - success
+      - count
+      - watches
+      title: WatchListResponse
+      description: GET /v1/watches response.
     WatchRequest:
       properties:
         url:
@@ -4964,6 +5888,7 @@ components:
           title: Check Interval Seconds
           description: 'How often to check for changes (default: 1 hour)'
           default: 3600
+      additionalProperties: false
       type: object
       required:
       - url
@@ -5111,3 +6036,90 @@ components:
       - change_count
       title: WatchStatusResponse
       description: GET /v1/watch/{url} response.
+    WatchedPage:
+      properties:
+        url:
+          type: string
+          title: Url
+        domain:
+          type: string
+          title: Domain
+        snapshot_count:
+          type: integer
+          title: Snapshot Count
+        webhook_url:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Webhook Url
+        selectors:
+          items:
+            type: string
+          type: array
+          title: Selectors
+        last_check:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Last Check
+        last_change:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Last Change
+        change_count:
+          type: integer
+          title: Change Count
+        enabled:
+          type: boolean
+          title: Enabled
+        created_at:
+          type: string
+          title: Created At
+        latest_hash:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Latest Hash
+      type: object
+      required:
+      - url
+      - domain
+      - snapshot_count
+      - selectors
+      - change_count
+      - enabled
+      - created_at
+      title: WatchedPage
+      description: One page in GET /v1/watches. The times are ISO 8601 text.
+tags:
+- name: Health
+  description: Server health, readiness, and metrics
+- name: Scrape
+  description: Single-page scraping in multiple formats (markdown, HTML, links, screenshot)
+- name: Crawl
+  description: Recursive site crawling with depth limits and job tracking
+- name: Map
+  description: URL discovery and site mapping
+- name: Extract
+  description: Structured data extraction with templates or LLM prompts
+- name: Search
+  description: Web search and search-driven scraping
+- name: Batch
+  description: Batch / flock operations for multiple URLs
+- name: Watch
+  description: Page change detection and monitoring
+- name: Schedule
+  description: Scheduled / recurring scraping jobs
+- name: Research
+  description: Deep autonomous research with memory and citations
+- name: Memory
+  description: ChromaDB research memory query and management
+- name: Templates
+  description: Extraction template registry
+- name: Jobs
+  description: Job lifecycle management (list, cancel)
+- name: Replay
+  description: Scrape replay log / audit trail
+- name: Browser Sessions
+  description: Authenticated StarSearch browser session lifecycle and commands

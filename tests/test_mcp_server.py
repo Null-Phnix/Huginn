@@ -1,7 +1,17 @@
 """Contract tests for the MCP-to-REST adapter."""
 
+import functools
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import httpx
 import pytest
 
+from huginn.api import create_app
+from huginn.job_store import JobStore
+from huginn.state import get_state, reset_state
 from mcp_server import blackreach_http_server as retired_http
 from mcp_server import server
 
@@ -82,3 +92,74 @@ async def test_flock_returns_synchronous_response_without_polling(monkeypatch):
     monkeypatch.setattr(server, "_poll_job", should_not_poll)
     result = await server.flock(["https://example.com"])
     assert result["success"] is True
+
+
+@pytest.fixture
+async def finished_jobs(monkeypatch, tmp_path):
+    """The real API, with one finished job of each type in its store. Gives their ids by type."""
+    monkeypatch.delenv("HUGINN_API_KEY", raising=False)
+    monkeypatch.delenv("HUGINN_API_KEY_FILE", raising=False)
+    app = create_app()
+    monkeypatch.setenv("HUGINN_API_KEY_FILE", str(tmp_path / "no-key"))
+    monkeypatch.setattr(
+        httpx, "AsyncClient", functools.partial(httpx.AsyncClient, transport=httpx.ASGITransport(app=app))
+    )
+    store = get_state().job_store = JobStore(str(tmp_path / "jobs.db"))
+    await store.init()
+    results = {
+        "sweep": {"pages": [{"markdown": "a page"}]},
+        "extract": {"data": {"title": "Widget"}},
+        "flock": {"results": [{"url": "https://example.com", "success": True}]},
+    }
+    ids = {}
+    for job_type, result in results.items():
+        ids[job_type] = await store.create_job(job_type, {"url": "https://example.com"})
+        await store.update_job(ids[job_type], status="completed", job_result=result)
+    yield ids
+    await store.close()
+    reset_state()
+
+
+async def test_jobs_reads_each_job_of_its_own_list(finished_jobs):
+    listed = (await server.list_jobs())["jobs"]
+    read = {job["type"]: await server.list_jobs(job["id"], job["type"]) for job in listed}
+
+    assert {job["type"]: job["id"] for job in listed} == finished_jobs
+    # Other clients find their own job in the list by its request.
+    assert all(job["request_json"] == '{"url": "https://example.com"}' for job in listed)
+    assert read["sweep"]["data"][0]["markdown"] == "a page"
+    assert read["extract"]["data"] == {"data": {"title": "Widget"}}
+    assert read["flock"]["data"][0]["url"] == "https://example.com"
+
+
+async def test_jobs_asks_for_the_type_of_a_job(finished_jobs):
+    with pytest.raises(ValueError, match="job_type"):
+        await server.list_jobs(finished_jobs["flock"])
+
+
+LOAD_COMMAND = """
+import sys
+from importlib.metadata import distribution
+sys.path.insert(0, sys.argv[1])
+[command] = distribution("huginn-mcp-server").entry_points
+print(command.name, command.load().__code__.co_filename)
+"""
+
+
+@pytest.mark.skipif(shutil.which("uv") is None, reason="uv builds the wheel")
+def test_the_wheel_holds_what_the_huginn_mcp_command_starts(tmp_path):
+    source = Path(server.__file__).parent
+    built = subprocess.run(
+        ["uv", "build", "--wheel", "--out-dir", str(tmp_path), str(source)], capture_output=True, text=True
+    )
+    assert built.returncode == 0, built.stderr
+    [wheel] = tmp_path.glob("*.whl")
+    installed = tmp_path / "installed"
+    shutil.unpack_archive(wheel, installed, "zip")
+
+    # The repository must not lend the module: isolated mode leaves the current folder and PYTHONPATH out.
+    loaded = subprocess.run(
+        [sys.executable, "-I", "-c", LOAD_COMMAND, str(installed)], capture_output=True, text=True
+    )
+
+    assert loaded.stdout.split() == ["huginn-mcp", str(installed / "mcp_server" / "server.py")], loaded.stderr

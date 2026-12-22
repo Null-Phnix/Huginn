@@ -5,13 +5,19 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from ..config import HuginnConfig
+from ..models import (
+    ReplayCleanupResponse,
+    ReplayEntryResponse,
+    ReplayListResponse,
+    ReplayStatsResponse,
+)
 from ..state import get_state
 
 
 def create_replay_router(config: HuginnConfig, verify_api_key) -> APIRouter:
     router = APIRouter()
 
-    @router.get("/v1/replay", tags=["Replay"])
+    @router.get("/v1/replay", response_model=ReplayListResponse, tags=["Replay"])
     async def list_replay(
         url: Optional[str] = None,
         status: Optional[str] = None,
@@ -29,7 +35,7 @@ def create_replay_router(config: HuginnConfig, verify_api_key) -> APIRouter:
         )
         return {"success": True, "count": len(entries), "entries": entries}
 
-    @router.get("/v1/replay/stats", tags=["Replay"])
+    @router.get("/v1/replay/stats", response_model=ReplayStatsResponse, tags=["Replay"])
     async def replay_stats(auth=Depends(verify_api_key)):
         """Aggregate stats for the scrape replay log."""
         state = get_state()
@@ -37,7 +43,7 @@ def create_replay_router(config: HuginnConfig, verify_api_key) -> APIRouter:
             raise HTTPException(status_code=503, detail="Replay log not initialized")
         return {"success": True, **(await state.replay_log.stats())}
 
-    @router.get("/v1/replay/{log_id}", tags=["Replay"])
+    @router.get("/v1/replay/{log_id}", response_model=ReplayEntryResponse, tags=["Replay"])
     async def get_replay_entry(log_id: str, auth=Depends(verify_api_key)):
         """Get a single replay log entry by ID."""
         state = get_state()
@@ -48,7 +54,7 @@ def create_replay_router(config: HuginnConfig, verify_api_key) -> APIRouter:
             raise HTTPException(status_code=404, detail="Replay log entry not found")
         return {"success": True, "entry": entry}
 
-    @router.delete("/v1/replay/cleanup", tags=["Replay"])
+    @router.delete("/v1/replay/cleanup", response_model=ReplayCleanupResponse, tags=["Replay"])
     async def cleanup_replay(
         max_age_hours: int = Query(168, ge=1, le=87600),
         auth=Depends(verify_api_key),

@@ -29,6 +29,11 @@ Then register the server in your MCP host:
 }
 ```
 
+`pip install ./mcp_server` installs the same server as the command `huginn-mcp`.
+
+To read one job, `jobs` takes its id and its type (`sweep`, `extract` or `flock`),
+as the job list gives them.
+
 | Setting | Default |
 |---|---|
 | `HUGINN_BASE_URL` | `http://localhost:7432` |

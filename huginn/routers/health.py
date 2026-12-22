@@ -1,11 +1,21 @@
 """Health, readiness, and metrics endpoints."""
 
+from typing import Dict
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .. import __version__
 from ..metrics import get_per_endpoint_stats
+from ..models import (
+    CircuitBreakersResponse,
+    CircuitResetResponse,
+    DetailedHealthResponse,
+    EndpointStats,
+    HealthResponse,
+    LivenessResponse,
+    ReadinessResponse,
+)
 from ..state import get_state
 
 
@@ -64,7 +74,7 @@ def create_health_router(verify_api_key) -> APIRouter:
             "half_open": states.count("half_open"),
         }
 
-    @router.get("/health", tags=["Health"])
+    @router.get("/health", response_model=HealthResponse, tags=["Health"])
     async def health():
         """Comprehensive health check endpoint."""
         from ..starsearch_scrape import daemon_status
@@ -81,7 +91,7 @@ def create_health_router(verify_api_key) -> APIRouter:
             "domain_circuits": await domain_circuit_summary(),
         }
 
-    @router.get("/health/detailed", tags=["Health"])
+    @router.get("/health/detailed", response_model=DetailedHealthResponse, tags=["Health"])
     async def health_detailed(auth=Depends(verify_api_key)):
         """Detailed health check with circuit breaker and cache statistics."""
         from ..cache import get_response_cache
@@ -103,7 +113,7 @@ def create_health_router(verify_api_key) -> APIRouter:
             "egress": proxy_status(detailed=True),
         }
 
-    @router.get("/health/ready", tags=["Health"])
+    @router.get("/health/ready", response_model=ReadinessResponse, tags=["Health"])
     async def readiness():
         """Kubernetes readiness probe — returns 503 if not ready."""
         state = get_state()
@@ -124,12 +134,12 @@ def create_health_router(verify_api_key) -> APIRouter:
             })
         return {"ready": True, "starsearch": starsearch, "egress": egress}
 
-    @router.get("/health/live", tags=["Health"])
+    @router.get("/health/live", response_model=LivenessResponse, tags=["Health"])
     async def liveness():
         """Kubernetes liveness probe."""
         return {"alive": True}
 
-    @router.get("/v1/circuit-breakers", tags=["Health"])
+    @router.get("/v1/circuit-breakers", response_model=CircuitBreakersResponse, tags=["Health"])
     async def list_circuit_breakers(auth=Depends(verify_api_key)):
         """Per-domain circuit breaker state.
 
@@ -147,7 +157,7 @@ def create_health_router(verify_api_key) -> APIRouter:
         ]
         return {"success": True, "open": blocked, "domains": stats}
 
-    @router.post("/v1/circuit-breakers/reset", tags=["Health"])
+    @router.post("/v1/circuit-breakers/reset", response_model=CircuitResetResponse, tags=["Health"])
     async def reset_circuit_breakers(
         req: CircuitResetRequest,
         auth=Depends(verify_api_key),
@@ -162,7 +172,7 @@ def create_health_router(verify_api_key) -> APIRouter:
         cleared = [domain] if domain is not None and domain in before else (sorted(before) if domain is None else [])
         return {"success": True, "reset": cleared}
 
-    @router.get("/v1/metrics", tags=["Health"])
+    @router.get("/v1/metrics", response_model=Dict[str, EndpointStats], tags=["Health"])
     async def metrics(auth=Depends(verify_api_key)):
         """Return per-endpoint metrics: call count, avg latency, success rate."""
         return get_per_endpoint_stats()

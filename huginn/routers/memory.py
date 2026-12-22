@@ -6,6 +6,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from ..config import HuginnConfig
+from ..models import MemoryQueryResponse, MemoryReportsResponse, RelatedTopicsResponse
 
 logger = logging.getLogger(__name__)
 
@@ -13,7 +14,7 @@ logger = logging.getLogger(__name__)
 def create_memory_router(config: HuginnConfig, verify_api_key) -> APIRouter:
     router = APIRouter()
 
-    @router.get("/v1/memory/query", tags=["Memory"])
+    @router.get("/v1/memory/query", response_model=MemoryQueryResponse, tags=["Memory"])
     async def memory_query(
         q: str = Query(..., description="Query text"),
         n: int = Query(5, ge=1, le=50),
@@ -42,7 +43,7 @@ def create_memory_router(config: HuginnConfig, verify_api_key) -> APIRouter:
             "results": results,
         }
 
-    @router.get("/v1/memory/reports", tags=["Memory"])
+    @router.get("/v1/memory/reports", response_model=MemoryReportsResponse, tags=["Memory"])
     async def memory_reports(
         n: int = Query(10, ge=1, le=100),
         auth=Depends(verify_api_key),
@@ -57,7 +58,7 @@ def create_memory_router(config: HuginnConfig, verify_api_key) -> APIRouter:
         reports = await memory.get_reports(n_results=n)
         return {"success": True, "reports": reports, "count": len(reports)}
 
-    @router.get("/v1/memory/related", tags=["Memory"])
+    @router.get("/v1/memory/related", response_model=RelatedTopicsResponse, tags=["Memory"])
     async def memory_related(
         topic: str = Query(..., description="Topic to find related concepts for"),
         n: int = Query(5, ge=1, le=20),
