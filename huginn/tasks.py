@@ -122,7 +122,7 @@ def check_scheduled_request(job_type: str, request: dict) -> None:
     if job_type not in _SCHEDULED:
         raise HuginnValueError(f"job_type must be one of: {', '.join(_SCHEDULED)}")
     model, _ = _SCHEDULED[job_type]
-    model.model_validate(request, extra="forbid")
+    model.model_validate(request)
 
 
 async def schedule_handler(job_type: str, request: dict) -> str:

@@ -29,6 +29,11 @@ def create_batch_router(config: HuginnConfig, verify_api_key) -> APIRouter:
     @limiter.limit("10/minute")
     async def flock_scrape(request: Request, req: FlockRequest, auth=Depends(verify_api_key)):
         """Scrape multiple URLs concurrently with partial results support."""
+        if req.webhook_url:
+            raise HTTPException(
+                status_code=422,
+                detail="webhook_url: /v1/flock answers with the pages, so it calls no webhook. /v1/batch/scrape does",
+            )
         return await _do_flock_scrape(req, config)
 
     return router

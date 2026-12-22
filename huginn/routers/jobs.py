@@ -5,13 +5,14 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from ..config import HuginnConfig
+from ..models import JobListResponse, SuccessResponse
 from ..state import get_state, limiter
 
 
 def create_jobs_router(config: HuginnConfig, verify_api_key) -> APIRouter:
     router = APIRouter()
 
-    @router.get("/v1/jobs", tags=["Jobs"])
+    @router.get("/v1/jobs", response_model=JobListResponse, tags=["Jobs"])
     @limiter.limit("100/minute")
     async def list_jobs(
         request: Request,
@@ -26,7 +27,7 @@ def create_jobs_router(config: HuginnConfig, verify_api_key) -> APIRouter:
         jobs = await state.job_store.list_jobs(status=status, limit=limit)
         return {"success": True, "jobs": jobs}
 
-    @router.delete("/v1/jobs/{job_id}", tags=["Jobs"])
+    @router.delete("/v1/jobs/{job_id}", response_model=SuccessResponse, tags=["Jobs"])
     @limiter.limit("100/minute")
     async def delete_job(request: Request, job_id: str, auth=Depends(verify_api_key)):
         """Delete a job and its result. One that still runs is stopped."""

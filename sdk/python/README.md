@@ -127,6 +127,9 @@ async with HuginnClient() as client:
     article = result.data  # Article(title=..., paragraphs=[...])
 ```
 
+When the answer does not fit the model, and when you pass no model, `result.data`
+is the server's whole result, with the extracted fields in `result.data["data"]`.
+
 Or pass a raw JSON schema dict:
 
 ```python

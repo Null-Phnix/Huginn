@@ -113,12 +113,11 @@ async def lifespan(app: FastAPI):
     elif browser_session_drain["closed"]:
         logger.info("Closed tracked StarSearch browser sessions: %s", browser_session_drain)
     await state.browser.stop()
+    if state.scheduler:
+        await state.scheduler.stop()
     await state.job_store.close()
     if state.replay_log:
         await state.replay_log.close()
-    if state.scheduler:
-        await state.scheduler.stop()
-        logger.info("Scheduler stopped")
 
     # Reset state for next run
     reset_state()

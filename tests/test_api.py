@@ -139,27 +139,6 @@ class TestSearchEndpoint:
         assert req.fallback_chain is True
 
 
-class TestJobEndpoints:
-    """Test job listing and deletion."""
-
-    @pytest.mark.asyncio
-    async def test_job_info_model(self):
-        from datetime import datetime
-
-        from huginn.models import JobInfo, JobStatus
-        info = JobInfo(
-            id="test-123",
-            type="crawl",
-            status=JobStatus.COMPLETED,
-            created_at=datetime.utcnow(),
-            updated_at=datetime.utcnow(),
-            completed=10,
-            total=20,
-        )
-        assert info.type == "crawl"
-        assert info.status == JobStatus.COMPLETED
-
-
 class TestAPICreation:
     """Test FastAPI app creation and configuration."""
 

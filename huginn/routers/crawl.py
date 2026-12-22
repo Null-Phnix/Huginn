@@ -108,7 +108,7 @@ async def _do_cancel_job(job_id: str) -> JobCancelResponse:
 def create_crawl_router(config: HuginnConfig, verify_api_key) -> APIRouter:
     router = APIRouter()
 
-    @router.post("/v1/sweep", tags=["Crawl"])
+    @router.post("/v1/sweep", response_model=CrawlStartResponse, tags=["Crawl"])
     async def start_sweep(req: CrawlRequest, auth=Depends(verify_api_key)):
         """Start an async crawl job. Returns job ID for polling, or streams if requested."""
         return await _do_start_sweep(req, config)

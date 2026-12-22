@@ -290,6 +290,12 @@ huginn config                   # Show current config
 
 ## API Endpoints
 
+Fields are written in snake_case. A field Huginn does not know is refused with
+HTTP 422, and the error names it. `/v1/scrape`, `/v1/crawl`, `/v1/map`,
+`/v1/extract`, `/v1/search`, `/v1/batch/scrape` and their native routes also take
+camelCase names, as clients made for Firecrawl write them, and the `origin` field
+those clients add. A Firecrawl option that Huginn does not have is refused too.
+
 ### Canonical Suite Surface
 
 | Endpoint | Method | Description |

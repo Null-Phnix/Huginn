@@ -4,7 +4,7 @@ import json
 import os
 from typing import Any, AsyncIterator
 import httpx
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from huginn.models import (
     Action, CrawlStartResponse, CrawlStatusResponse, DistillStartResponse,
     DistillStatusResponse, FlockResponse, JobStatus, MapResponse, OutputFormat,
@@ -46,6 +46,23 @@ class CircuitOpenError(HuginnError):
 class RateLimitError(HuginnError):
     """Raised when the configured rate limit is exceeded."""
     pass
+
+
+def _plain(value: Any) -> Any:
+    if isinstance(value, BaseModel):
+        return value.model_dump(mode="json", exclude_none=True)
+    if isinstance(value, list):
+        return [_plain(item) for item in value]
+    return value
+
+
+def _body(**fields: Any) -> dict[str, Any]:
+    """A request body, by the API's own field names, without the fields that were not given."""
+    return {name: _plain(value) for name, value in fields.items() if value is not None}
+
+
+def _json_schema(schema: type[BaseModel] | dict[str, Any] | None) -> dict[str, Any] | None:
+    return schema if schema is None or isinstance(schema, dict) else schema.model_json_schema()
 
 
 class _SSEEvent:
@@ -122,6 +139,7 @@ class HuginnClient:
         try:
             async with self._httpx.stream("POST", path, headers=headers, **kwargs) as response:
                 if response.status_code >= 400:
+                    await response.aread()
                     try: detail = response.json().get("detail", response.text)
                     except Exception: detail = response.text
                     raise HuginnError(detail, status_code=response.status_code, response=response)
@@ -149,35 +167,22 @@ class HuginnClient:
                     timeout: int = 30000, max_retries: int = 2, scroll: bool = False,
                     render_mode: str = "auto") -> ScrapeResponse:
         """Scrape a single URL and return structured content."""
-        if formats is None: formats = [OutputFormat.MARKDOWN]
-        payload: dict[str, Any] = {
-            "url": url,
-            "formats": [f.value if isinstance(f, OutputFormat) else f for f in formats],
-            "onlyMainContent": only_main_content, "timeout": timeout,
-            "maxRetries": max_retries, "scroll": scroll, "renderMode": render_mode,
-        }
-        if include_tags: payload["includeTags"] = include_tags
-        if exclude_tags: payload["excludeTags"] = exclude_tags
-        if headers: payload["headers"] = headers
-        if wait_for: payload["waitFor"] = wait_for
-        if actions:
-            payload["actions"] = [a.model_dump(exclude_none=True) if isinstance(a, Action) else a for a in actions]
-        return ScrapeResponse(**(await self._post("/v1/probe", json=payload)))
+        return ScrapeResponse(**(await self._post("/v1/probe", json=_body(
+            url=url, formats=formats, only_main_content=only_main_content, include_tags=include_tags,
+            exclude_tags=exclude_tags, headers=headers, wait_for=wait_for, actions=actions,
+            timeout=timeout, max_retries=max_retries, scroll=scroll, render_mode=render_mode,
+        ))))
 
     async def sweep_start(self, url: str, max_depth: int | None = None, limit: int | None = None,
                           allow_backward_crawling: bool = False, allow_external_links: bool = False,
                           include_paths: list[str] | None = None, exclude_paths: list[str] | None = None,
-                          scrape_options: ScrapeOptions | None = None, stream: bool = False) -> CrawlStartResponse:
+                          scrape_options: ScrapeOptions | dict[str, Any] | None = None, stream: bool = False) -> CrawlStartResponse:
         """Start an async crawl job. Returns CrawlStartResponse with .id for polling or SSE streaming."""
-        payload: dict[str, Any] = {"url": url, "stream": stream}
-        if max_depth is not None: payload["maxDepth"] = max_depth
-        if limit is not None: payload["limit"] = limit
-        payload["allowBackwardCrawling"] = allow_backward_crawling
-        payload["allowExternalLinks"] = allow_external_links
-        if include_paths: payload["includePaths"] = include_paths
-        if exclude_paths: payload["excludePaths"] = exclude_paths
-        if scrape_options: payload["scrapeOptions"] = scrape_options.model_dump(exclude_none=True)
-        return CrawlStartResponse(**(await self._post("/v1/sweep", json=payload)))
+        return CrawlStartResponse(**(await self._post("/v1/sweep", json=_body(
+            url=url, max_depth=max_depth, limit=limit, allow_backward_crawling=allow_backward_crawling,
+            allow_external_links=allow_external_links, include_paths=include_paths,
+            exclude_paths=exclude_paths, scrape_options=scrape_options, stream=stream,
+        ))))
 
     async def sweep_status(self, job_id: str) -> CrawlStatusResponse:
         """Get crawl job status and results."""
@@ -190,17 +195,13 @@ class HuginnClient:
     async def sweep_stream(self, url: str, max_depth: int | None = None, limit: int | None = None,
                            allow_backward_crawling: bool = False, allow_external_links: bool = False,
                            include_paths: list[str] | None = None, exclude_paths: list[str] | None = None,
-                           scrape_options: ScrapeOptions | None = None) -> AsyncIterator[dict[str, Any]]:
+                           scrape_options: ScrapeOptions | dict[str, Any] | None = None) -> AsyncIterator[dict[str, Any]]:
         """Crawl a site with SSE streaming - yields documents as they are scraped."""
-        payload: dict[str, Any] = {"url": url, "stream": True}
-        if max_depth is not None: payload["maxDepth"] = max_depth
-        if limit is not None: payload["limit"] = limit
-        payload["allowBackwardCrawling"] = allow_backward_crawling
-        payload["allowExternalLinks"] = allow_external_links
-        if include_paths: payload["includePaths"] = include_paths
-        if exclude_paths: payload["excludePaths"] = exclude_paths
-        if scrape_options: payload["scrapeOptions"] = scrape_options.model_dump(exclude_none=True)
-        async for e in self._stream_sse("/v1/sweep", json=payload):
+        async for e in self._stream_sse("/v1/sweep", json=_body(
+            url=url, max_depth=max_depth, limit=limit, allow_backward_crawling=allow_backward_crawling,
+            allow_external_links=allow_external_links, include_paths=include_paths,
+            exclude_paths=exclude_paths, scrape_options=scrape_options, stream=True,
+        )):
             if e.event == "document": yield {"type": "document", "data": e.data.get("data", {})}
             elif e.event == "done": yield {"type": "done", "data": e.data.get("data", {})}
             elif e.event == "error": yield {"type": "error", "data": e.data}
@@ -208,22 +209,22 @@ class HuginnClient:
     async def chart(self, url: str, search: str | None = None, include_subdomains: bool = False,
                     limit: int = 5000) -> MapResponse:
         """Fast URL discovery - returns all links without full content extraction."""
-        return MapResponse(**(await self._post("/v1/chart", json={
-            "url": url, "search": search, "includeSubdomains": include_subdomains, "limit": limit
-        })))
+        return MapResponse(**(await self._post("/v1/chart", json=_body(
+            url=url, search=search, include_subdomains=include_subdomains, limit=limit,
+        ))))
 
-    async def seek(self, query: str, search_options: SearchOptions | None = None,
-                   scrape_options: ScrapeOptions | None = None, fallback_chain: bool = True) -> SearchResponse:
+    async def seek(self, query: str, search_options: SearchOptions | dict[str, Any] | None = None,
+                   scrape_options: ScrapeOptions | dict[str, Any] | None = None, fallback_chain: bool = True) -> SearchResponse:
         """Search the web and scrape results.
 
         The engine is health-scored (latency + success) and selected by score;
         with fallback_chain=True it tries bing/duckduckgo in that score
         order until one yields results.
         """
-        payload: dict[str, Any] = {"query": query, "fallbackChain": fallback_chain}
-        if search_options: payload["searchOptions"] = search_options.model_dump(exclude_none=True)
-        if scrape_options: payload["scrapeOptions"] = scrape_options.model_dump(exclude_none=True)
-        return SearchResponse(**(await self._post("/v1/seek", json=payload)))
+        return SearchResponse(**(await self._post("/v1/seek", json=_body(
+            query=query, search_options=search_options, scrape_options=scrape_options,
+            fallback_chain=fallback_chain,
+        ))))
 
     async def distill_start(self, urls: list[str], prompt: str | None = None,
                             schema: type[BaseModel] | dict[str, Any] | None = None,
@@ -231,16 +232,10 @@ class HuginnClient:
                             mental_model: bool = True, max_retries: int = 3,
                             stream: bool = False) -> DistillStartResponse:
         """Start an async structured extraction job."""
-        schema_dict: dict[str, Any] | None = None
-        if schema is not None:
-            if isinstance(schema, type) and issubclass(schema, BaseModel):
-                schema_dict = schema.model_json_schema()
-            elif isinstance(schema, dict): schema_dict = schema
-        return DistillStartResponse(**(await self._post("/v1/distill", json={
-            "urls": urls, "prompt": prompt, "schema": schema_dict,
-            "systemPrompt": system_prompt, "format": format,
-            "mentalModel": mental_model, "maxRetries": max_retries, "stream": stream,
-        })))
+        return DistillStartResponse(**(await self._post("/v1/distill", json=_body(
+            urls=urls, prompt=prompt, schema_=_json_schema(schema), system_prompt=system_prompt,
+            format=format, mental_model=mental_model, max_retries=max_retries, stream=stream,
+        ))))
 
     async def distill_status(self, job_id: str) -> DistillStatusResponse:
         """Get extraction job status and result."""
@@ -251,7 +246,11 @@ class HuginnClient:
                       system_prompt: str | None = None, format: str = "markdown",
                       mental_model: bool = True, max_retries: int = 3,
                       poll_interval: float = 1.0, poll_timeout: float = 300.0) -> DistillStatusResponse:
-        """Extract structured data from URLs - polls until completion. Pass a Pydantic model as schema for typed results."""
+        """Extract structured data from URLs - polls until completion.
+
+        data holds the server's whole result, with the extracted fields in data["data"]. When schema
+        is a Pydantic model and those fields fit it, data is an instance of that model instead.
+        """
         import asyncio
         start_resp = await self.distill_start(urls=urls, prompt=prompt, schema=schema,
             system_prompt=system_prompt, format=format, mental_model=mental_model,
@@ -261,10 +260,9 @@ class HuginnClient:
             await asyncio.sleep(poll_interval); elapsed += poll_interval
             status_resp = await self.distill_status(start_resp.id)
             if status_resp.status in (JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED):
-                if schema is not None and isinstance(schema, type) and issubclass(schema, BaseModel):
-                    if status_resp.data is not None:
-                        try: status_resp.data = schema.model_validate(status_resp.data)
-                        except Exception: pass
+                if isinstance(schema, type) and status_resp.data is not None:
+                    try: status_resp.data = schema.model_validate(status_resp.data.get("data"))
+                    except ValidationError: pass
                 return status_resp
         raise HuginnError(f"distill job timed out after {poll_timeout}s", detail="Polling timeout")
 
@@ -273,31 +271,24 @@ class HuginnClient:
                               system_prompt: str | None = None, format: str = "markdown",
                               mental_model: bool = True, max_retries: int = 3) -> AsyncIterator[dict[str, Any]]:
         """Extract structured data with SSE streaming - yields progress events and a final done event."""
-        schema_dict: dict[str, Any] | None = None
-        if schema is not None:
-            if isinstance(schema, type) and issubclass(schema, BaseModel):
-                schema_dict = schema.model_json_schema()
-            elif isinstance(schema, dict): schema_dict = schema
-        async for e in self._stream_sse("/v1/distill", json={
-            "urls": urls, "prompt": prompt, "schema": schema_dict,
-            "systemPrompt": system_prompt, "format": format,
-            "mentalModel": mental_model, "maxRetries": max_retries, "stream": True,
-        }):
+        async for e in self._stream_sse("/v1/distill", json=_body(
+            urls=urls, prompt=prompt, schema_=_json_schema(schema), system_prompt=system_prompt,
+            format=format, mental_model=mental_model, max_retries=max_retries, stream=True,
+        )):
             yield {"type": e.event, "data": e.data}
 
     async def flock(self, urls: list[str], formats: list[OutputFormat | str] | None = None,
                      only_main_content: bool = True, include_tags: list[str] | None = None,
-                     exclude_tags: list[str] | None = None, timeout: int = 30000) -> FlockResponse:
-        """Scrape multiple URLs concurrently (max 50)."""
-        if formats is None: formats = [OutputFormat.MARKDOWN]
-        payload: dict[str, Any] = {
-            "urls": urls,
-            "formats": [f.value if isinstance(f, OutputFormat) else f for f in formats],
-            "onlyMainContent": only_main_content, "timeout": timeout,
-        }
-        if include_tags: payload["includeTags"] = include_tags
-        if exclude_tags: payload["excludeTags"] = exclude_tags
-        return FlockResponse(**(await self._post("/v1/flock", json=payload)))
+                     exclude_tags: list[str] | None = None, timeout: int = 30000,
+                     ignore_invalid_urls: bool = False) -> FlockResponse:
+        """Scrape multiple URLs concurrently (max 50).
+
+        With ignore_invalid_urls, an address that is not a web address is skipped with a warning.
+        """
+        return FlockResponse(**(await self._post("/v1/flock", json=_body(
+            urls=urls, formats=formats, only_main_content=only_main_content, include_tags=include_tags,
+            exclude_tags=exclude_tags, timeout=timeout, ignore_invalid_urls=ignore_invalid_urls,
+        ))))
 
     async def jobs_list(self, status: str | None = None, limit: int = 50) -> dict[str, Any]:
         """List all jobs, optionally filtered by status."""
@@ -326,7 +317,7 @@ class HuginnSync:
 
         client = HuginnSync("http://localhost:7432", api_key="your-key")
         result = client.scrape("https://example.com")
-        print(result.markdown)
+        print(result.data.markdown)
 
         with client:
             result = client.scrape("https://example.com")
@@ -418,7 +409,9 @@ class HuginnSync:
 
     def sweep_stream(self, url: str, max_depth=None, limit=None, **kwargs):
         """Stream crawl events (sync, blocks until done)."""
-        return list(self._run(self._async.sweep_stream(url, max_depth, limit, **kwargs)))
+        async def all_events():
+            return [event async for event in self._async.sweep_stream(url, max_depth, limit, **kwargs)]
+        return self._run(all_events())
 
     # ─── map / batch ────────────────────────────────────────────────────────
 
@@ -428,7 +421,7 @@ class HuginnSync:
 
     def flock(self, urls, formats=None, ignore_invalid_urls: bool = False, **kwargs):
         """Scrape multiple URLs (sync)."""
-        return self._run(self._async.flock(urls, formats, ignore_invalid_urls, **kwargs))
+        return self._run(self._async.flock(urls, formats, ignore_invalid_urls=ignore_invalid_urls, **kwargs))
 
     # ─── extract ────────────────────────────────────────────────────────────
 

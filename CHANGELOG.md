@@ -32,6 +32,10 @@
 - Errors carry only text that Huginn wrote, and an HTTP status or a known browser code. Text from a library or a page is no longer repeated, so do not match on old messages. Use `error_code`.
 - An address with a user name or password in it is refused.
 - `/v1/circuit-breakers/reset` refuses an unknown or empty field. It used to reset every host.
+- **A field Huginn does not know is refused** with HTTP 422, and the error names it. It was ignored without a word, also inside `scrape_options`, `search_options`, `actions` and `location`.
+- The routes that Firecrawl has too, and their native names, take every field in camelCase as well, such as `maxDepth` and `scrapeOptions`. Most of those were ignored. `schema` works beside `schema_`.
+- The `jobs` tool of the bundled MCP server needs `job_type` beside `job_id`.
+- Huginn needs pydantic 2.7 or newer.
 - More than 3 extraction examples are refused. The rest used to be ignored.
 - `huginn scrape` exits 1 when the page gave nothing of what was asked for, also for an HTTP error such as 404. `huginn screenshot` exits 1 when it fails. Notes such as "Wrote ..." go to standard error, so standard output is JSON alone.
 - `requirements.txt` installs the `dev` extra too. `mcp` stays below version 2, which renamed a class the MCP server uses.
@@ -39,10 +43,10 @@
 - The Compose file looks for the key files below `$HOME`.
 - README, quick start, contributing guide and MCP guide describe Huginn as it is now, and what works without StarSearch.
 - **A crawl that read no page is `failed`**, with `success: false` and the reason in `error`. It was `completed` with nothing in it. When only some pages failed it is `completed` with `partial: true`, and `warnings` names each page that was not read. The end of a stream says the same.
+- `/v1/flock` refuses `webhook_url`. It never called one, because it answers with the pages. `/v1/batch/scrape` does.
 - Cancelling an unknown job is a 404. The answer to a cancel has `id` and `status`.
 - A schedule that could never run is refused when it is made: a bad cron expression, an interval of 0, an unknown `job_type`, or a wrong or unknown field in `request`, which is named.
 - A crawl with a `limit` below 1 or a `max_depth` below 0 is refused. A `limit` of 0 used to mean 100.
-- Pydantic 2.12 or newer is needed.
 - An engine that answers with a bot check or HTTP 429 is left alone for 5 minutes at once, and twice as long each time it happens again, up to one hour. It was 30 seconds, after two failures.
 - An engine is asked once in each turn. A failed page was asked for three times within two seconds before.
 - `/v1/research` waits for the same queue before it reads Bing.
@@ -59,6 +63,10 @@
 - Finished jobs are deleted one hour after they end, as was always meant. Older ones go at the first start of this version.
 - Ctrl-C works again after crawls that overlapped.
 - A bad address in `/v1/flock` is the error `invalid_url`.
+- **Python SDK**: most options never reached the server, such as `max_depth`, `include_tags`, `scrape_options`, `search_options`, `render_mode` and the schema of `distill`. They do now. `search_options` and `scrape_options` can be a dict, as the guide shows.
+- Python SDK: `HuginnSync.sweep_stream` works, and `HuginnSync.flock` no longer uses `ignore_invalid_urls` as `only_main_content`. `distill` with a Pydantic model gives that model back. A refused stream raises `HuginnError` with the reason.
+- **Bundled MCP server**: `sweep` and `distill` failed as soon as they looked at their job. `jobs` can read one job. The installed `huginn-mcp` command starts.
+- The OpenAPI files describe the answer of every route.
 - A very long introduction without a full stop no longer runs into the info table below it, and Chinese and Japanese sentences count as sentences when a text is cut.
 - **One slow page held up an answer**: `/v1/evidence` read its pages in groups, so a page that failed was replaced only when the whole group was done. It is now replaced at once. When a page has not loaded after 8 seconds, one more is opened beside it, and the first to give evidence are taken. A page that was left is named in `skipped`, and loads on into the cache.
 - The status of a page is the one the site sent. A missing page or a bot check no longer counts as a success.

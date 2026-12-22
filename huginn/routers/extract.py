@@ -73,7 +73,7 @@ async def _do_get_distill_status(job_id: str) -> DistillStatusResponse:
 def create_extract_router(config: HuginnConfig, verify_api_key) -> APIRouter:
     router = APIRouter()
 
-    @router.post("/v1/distill", tags=["Extract"])
+    @router.post("/v1/distill", response_model=DistillStartResponse, tags=["Extract"])
     async def start_distill(req: DistillRequest, auth=Depends(verify_api_key)):
         """Start an async extraction job. Returns job ID for polling, or SSE stream if stream=True."""
         return await _do_start_distill(req, config)

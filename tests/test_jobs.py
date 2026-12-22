@@ -468,6 +468,13 @@ async def test_webhook_of_a_failed_crawl(client, site, receiver, private_webhook
     assert (told["event"], told["status"], told["error"]) == ("job.failed", "failed", f"{HOME}: HTTP 404")
 
 
+async def test_flock_refuses_a_webhook_it_would_never_call(client):
+    answer = await client.post("/v1/flock", json={"urls": ["https://example.com"], "webhook_url": "https://example.com/hook"})
+
+    assert answer.status_code == 422
+    assert "/v1/batch/scrape" in answer.json()["detail"]
+
+
 async def test_webhook_of_a_batch(client, receiver, private_webhooks):
     job = await start(client, "/v1/batch/scrape", urls=[HOME, "nonsense"], webhook_url=receiver.hook)
     told = await soon(receiver.got.get())
@@ -593,7 +600,7 @@ async def test_job_that_cannot_start_is_told_once_for_each_turn(client, clock, r
 
 @pytest.mark.parametrize(("request_body", "named"), [
     ({}, "request.url: "),
-    ({"url": HOME, "maxDepth": 1}, "request.maxDepth: "),
+    ({"url": HOME, "max_dept": 1}, "request.max_dept: "),
     ({"url": HOME, "scrape_options": {"timeout": "long"}}, "request.scrape_options.timeout: "),
     ({"url": HOME, "scrape_options": {"nonsense": 1}}, "request.scrape_options.nonsense: "),
 ])
