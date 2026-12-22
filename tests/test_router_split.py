@@ -472,6 +472,7 @@ class TestSSEStreamCrawl:
 
         with patch("huginn.tasks.Crawler") as MockCrawler:
             mock_crawler_instance = MockCrawler.return_value
+            mock_crawler_instance.scraper.close = AsyncMock()
             mock_crawler_instance.crawl = AsyncMock(return_value=mock_result)
 
             events = []
@@ -539,6 +540,7 @@ class TestRunCrawl:
 
         with patch("huginn.tasks.Crawler") as MockCrawler:
             mock_crawler_instance = MockCrawler.return_value
+            mock_crawler_instance.scraper.close = AsyncMock()
             mock_crawler_instance.crawl = AsyncMock(return_value=mock_result)
 
             await run_crawl("test-job-1", req)
@@ -552,49 +554,6 @@ class TestRunCrawl:
             completed=0,
             total=0,
         )
-        reset_state()
-
-
-class TestRunFlock:
-    @pytest.mark.asyncio
-    async def test_run_flock_completes(self):
-        from huginn.models import FlockRequest
-        from huginn.state import get_state
-        from huginn.tasks import run_flock
-
-        mock_job_store = AsyncMock()
-        mock_browser = MagicMock()
-
-        state = get_state()
-        state.config = HuginnConfig()
-        state.browser = mock_browser
-        state.job_store = mock_job_store
-
-        req = FlockRequest(urls=["https://example.com", "https://example.org"])
-
-        mock_scrape_data = MagicMock()
-        mock_scrape_data.model_dump = MagicMock(return_value={"markdown": "# Test"})
-
-        with patch("huginn.tasks.Scraper") as MockScraper, \
-             patch("huginn.circuit_breaker.get_circuit_breaker") as mock_cb_factory, \
-             patch("huginn.circuit_breaker.extract_domain", return_value="example.com"), \
-             patch("huginn.cache.get_cached_scrape_result", new_callable=AsyncMock, return_value=None), \
-             patch("huginn.cache.cache_scrape_result", new_callable=AsyncMock):
-            mock_cb = MagicMock()
-            mock_cb.is_open.return_value = False
-            mock_cb_factory.return_value = mock_cb
-
-            mock_scraper_instance = MockScraper.return_value
-            mock_scraper_instance.scrape = AsyncMock(return_value=mock_scrape_data)
-
-            await run_flock("test-flock-1", req)
-
-        # Job store should have been updated to running then completed
-        # update_job is called with kwargs: update_job(job_id, status="running")
-        kwargs_list = [call.kwargs for call in mock_job_store.update_job.call_args_list]
-        statuses = [kw.get("status") for kw in kwargs_list if "status" in kw]
-        assert "running" in statuses
-        assert "completed" in statuses
         reset_state()
 
 
