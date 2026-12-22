@@ -30,6 +30,8 @@ from .web_address import cut, parts_of, without_credentials
 MASK = "***"
 _SHORTEST_SECRET = 8  # A shorter one stands in too many ordinary words.
 _LONGER_THAN_A_WORD = 16
+# Parts of the path of many webhooks, and no key. Links of ordinary pages have them too, so "/services" stays there.
+_NO_KEYS = frozenset("services webhook webhooks workflow workflows triggers incoming callback callbacks integrations".split())
 _LEVELS = 3  # Of addresses in an address. Without an end, a long one could give thousands of long secrets to search for.
 # What the name of a secret holds, as a whole word or anywhere in it.
 _SECRET_WORDS = frozenset("key sig auth oauth session sid code pass pwd jwt hmac otp pin ticket bearer cookie saml".split())
@@ -101,17 +103,19 @@ def _secrets_of(address: str) -> set[str]:
 def _secrets_of_webhook(address: str) -> set[str]:
     """All that stands behind the site, the path of it, and each part of both. Any of them can be the key.
 
-    With its first slash a path is no word, so "/services" goes where "services" can stay.
+    With the mark before it a part is no word, so "/abcdefgh" and "=abcdefgh" go where "abcdefgh" can stay.
     """
     _, path, query, fragment = cut(address)
     behind = path + query + fragment
     values = [value if sign else name for name, sign, value in _pairs(query) + _pairs(fragment)]
     whole = [text for one in (behind, path) for text in (one, one.rstrip("/"), one.strip("/"))]
-    return set().union(*map(_forms, [address if behind.strip("/") else "", *whole, *path.split("/"), *values]))
+    parts = path.split("/")
+    marked = [mark + part for mark, found in (("/", parts), ("=", values)) for part in found if part.lower() not in _NO_KEYS]
+    return set().union(*map(_forms, [address if behind.strip("/") else "", *whole, *parts, *values, *marked]))
 
 
 def _looks_like_a_word(part: str) -> bool:
-    return len(part) < _LONGER_THAN_A_WORD and part[1:] == part[1:].lower() and not any(sign in "/?#" or sign.isdigit() for sign in part)
+    return len(part) < _LONGER_THAN_A_WORD and part[1:] == part[1:].lower() and not any(sign in "/?#=" or sign.isdigit() for sign in part)
 
 
 def _ways_to_write(secret: str) -> set[str]:
@@ -167,8 +171,8 @@ class GivenAddresses:
     so it stays in the text.
 
     The path of a webhook goes too, when it has 8 characters or more with its first slash, and each such part
-    of it. In what a page says, a part that stands alone stays when it looks like a word, because "services" or
-    "completed" is seldom a key.
+    of it. In what a page says, a part without the slash or "=" before it stays when it looks like a word, because
+    "services" or "completed" is seldom a key.
 
     hide() is for what a user or a page wrote. The other methods know a record of Huginn. They keep its names
     and its own words, also when a secret is the same word.
@@ -309,7 +313,7 @@ class GivenAddresses:
             text = self._login.sub("", text)
         ways = {way for secret, core in cores.items() if core in text for way in self._ways(secret)}
         for way in sorted(ways, key=len, reverse=True):
-            text = text.replace(way, f"/{MASK}" if way.startswith("/") else MASK)
+            text = text.replace(way, way[0] + MASK if way[0] in "/=" else MASK)
         return text
 
 

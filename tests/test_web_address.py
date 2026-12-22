@@ -42,6 +42,8 @@ SIGNED = "https://files.example/a//b@v2/report?token=Secret#Secret"
     ("https://a.example?b", ("https://a.example", "", "?b", "")),
     ("items//detail?x=1", ("", "items//detail", "?x=1", "")),
     ("/in//b#c", ("", "/in//b", "", "#c")),
+    ("1bad://detail?x=1", ("", "1bad://detail", "?x=1", "")),
+    ("my_app://detail", ("", "my_app://detail", "", "")),
     (" http://[a.example:port/b", (" http://[a.example:port", "/b", "", "")),
     ("", ("", "", "", "")),
 ])

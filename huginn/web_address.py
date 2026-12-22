@@ -73,7 +73,7 @@ def cut(address: str) -> tuple[str, str, str, str]:
     """
     rest, hash_mark, fragment = address.partition("#")
     rest, mark, query = rest.partition("?")
-    has_site = re.match(r"\s*(?:[\w+.-]+:)?//", rest)  # Not in "items//detail", which is a path.
+    has_site = re.match(r"\s*(?:[A-Za-z][A-Za-z0-9+.-]*:)?//", rest)  # Not in "items//detail", which is a path.
     end = has_site.end() if has_site else 0
     host, slash, path = rest[end:].partition("/") if has_site else ("", "", rest)
     return rest[:end] + host, slash + path, mark + query, hash_mark + fragment
