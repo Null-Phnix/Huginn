@@ -34,7 +34,9 @@ _LONGER_THAN_A_WORD = 16
 # Parts of the path of many webhooks, and no key. Links of ordinary pages have them too, so "/services" stays there.
 _NO_KEYS = frozenset("services webhook webhooks workflow workflows triggers incoming callback callbacks integrations".split())
 _MARKS = "/=?&#:;@"  # What parts an address.
-_MARK = re.compile(rf"([{_MARKS}]|%(?:2F|3D|3F|26|23|3A|3B|40))", re.IGNORECASE)  # Also when it is encoded.
+_MARK = re.compile(rf"([{_MARKS}])")
+_MARK_OR_CODE = re.compile(rf"([{_MARKS}]|%(?:2F|3D|3F|26|23|3A|3B|40))", re.IGNORECASE)
+_CAN_BE_A_MARK = re.compile(rf"[{_MARKS}%\\]")
 _LEVELS = 3  # Of addresses in an address. Without an end, a long one could give thousands of long secrets to search for.
 # What the name of a secret holds, as a whole word or anywhere in it.
 _SECRET_WORDS = frozenset("key sig auth oauth session sid code pass pwd jwt hmac otp pin ticket bearer cookie saml".split())
@@ -110,14 +112,17 @@ def _forms_of_all(values: Iterable[str]) -> set[str]:
 def _pieces(text: str) -> set[str]:
     """What stands between the marks of a part of an address, without the names of values, as "a" and "key" in "/a;v=key".
 
-    Each as it was given and as it is meant, because a page can show either.
+    An encoded mark can part two pieces or belong to one, so both are taken, of the text as it was given and as it is meant.
     """
     pieces = set()
     for written in {text, unquote(text), unquote(unquote(text))}:
-        found = _MARK.split(written)  # A piece, the mark behind it, the next piece, and so on.
-        for piece, mark, following in zip(found[::2], [*found[1::2], ""], [*found[2::2], ""]):
-            if not (unquote(mark) == "=" and following):
-                pieces.add(piece)
+        for mark in (_MARK, _MARK_OR_CODE):
+            found = [*mark.split(written), "", "", ""]  # A piece, the mark behind it, the next piece, and so on.
+            for piece, sign, following, next_sign in zip(found[::2], found[1::2], found[2::2], found[3::2]):
+                # A second "=" or an "&" is no value: "key==" ends with what fills up a key.
+                has_value = following or unquote(next_sign) not in ("", "=", "&")
+                if not (unquote(sign) == "=" and has_value):
+                    pieces.add(piece)
     return pieces
 
 
@@ -130,15 +135,17 @@ def _secrets_of_webhook(address: str) -> Tuple[set[str], set[str]]:
     behind = path + query + fragment
     parts = path.split("/")
     values = [value if sign else name for name, sign, value in _pairs(query) + _pairs(fragment)]
+    in_path = set().union(*map(_pieces, parts))
+    in_values = _pieces(query) | _pieces(fragment)
     whole = [text for one in (behind, path) for text in (one, one.rstrip("/"), one.strip("/"))]
     return (
-        _forms_of_all([address if behind.strip("/") else "", *whole, *parts, *values, *_pieces(path), *_pieces(query), *_pieces(fragment)]),
-        _forms_of_all([*values, *_pieces(query), *_pieces(fragment), *(piece for piece in _pieces(path) if unquote(piece).lower() not in _NO_KEYS)]),
+        _forms_of_all([address if behind.strip("/") else "", *whole, *parts, *values, *in_path, *in_values]),
+        _forms_of_all([*values, *in_values, *(piece for piece in in_path if unquote(piece).lower() not in _NO_KEYS)]),
     )
 
 
 def _looks_like_a_word(part: str) -> bool:
-    return len(part) < _LONGER_THAN_A_WORD and part[1:] == part[1:].lower() and not any(sign in _MARKS or sign.isdigit() for sign in part)
+    return len(part) < _LONGER_THAN_A_WORD and part[1:] == part[1:].lower() and not any(sign in _MARKS or sign == "+" or sign.isdigit() for sign in part)
 
 
 def _is_in_an_address(text: str, start: int, end: int) -> bool:
@@ -146,6 +153,8 @@ def _is_in_an_address(text: str, start: int, end: int) -> bool:
 
     A "?", ":" or ";" behind it is one only when more follows, because a sentence has them too.
     """
+    if not (_CAN_BE_A_MARK.search(text, max(0, start - 16), start) or _CAN_BE_A_MARK.search(text, end, end + 16)):
+        return False
     before = _as_meant(text[max(0, start - 16) : start])
     behind = _as_meant(text[end : end + 16])
     return before[-1:] in {*_MARKS} or re.match(r"[/=&#@]|[?:;][\w/=&%]", behind) is not None
@@ -363,25 +372,24 @@ class GivenAddresses:
         """
         if any(f"@{site}" in text for site in self._sites):
             text = self._login.sub("", text)
-        found = self._places_of(text, cores)
-        found += [place for place in self._places_of(text, words or {}) if _is_in_an_address(text, *place)]
+        # One byte for each character, because a page can hold millions of places.
+        hidden = bytearray(len(text))
+        self._mark(hidden, text, cores)
+        self._mark(hidden, text, words or {}, _is_in_an_address)
         shown, end = [], 0
-        for start, its_end in sorted(found):
-            if start >= end:
-                shown += [text[end:start], f"/{MASK}" if text[start] == "/" else MASK]
-            end = max(end, its_end)
+        for place in re.finditer(b"\x01+", hidden):
+            shown += [text[end : place.start()], f"/{MASK}" if text[place.start()] == "/" else MASK]
+            end = place.end()
         return "".join(shown) + text[end:]
 
-    def _places_of(self, text: str, cores: Dict[str, str]) -> List[Tuple[int, int]]:
+    def _mark(self, hidden: bytearray, text: str, cores: Dict[str, str], fits: Callable[[str, int, int], bool] = lambda *_: True):
         """Plain searches first, because most texts hold no secret and a pattern of all ways to write them is slow."""
-        ways = {way for secret, core in cores.items() if core in text for way in self._ways(secret)}
-        found = []
-        for way in ways:
-            start = text.find(way)
+        for way in {way for secret, core in cores.items() if core in text for way in self._ways(secret)}:
+            start, marks = text.find(way), b"\x01" * len(way)
             while start >= 0:
-                found.append((start, start + len(way)))
+                if fits(text, start, start + len(way)):
+                    hidden[start : start + len(way)] = marks
                 start = text.find(way, start + 1)
-        return found
 
 
 def with_own_names(request: Any) -> Dict[str, Any]:

@@ -8,6 +8,7 @@ import asyncio
 import html
 import json
 import sqlite3
+import tracemalloc
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -565,6 +566,11 @@ async def test_secret_of_a_webhook_goes_from_what_a_job_reads(client, site):  # 
     ("abcdefg1h2/g1h2xyzw", "abcdefg1h2xyzw", "***", "***"),
     ("notify/a;threadid=abcdefg1", "/x?threadid=5 and abcdefg1", "/x?threadid=5 and ***", "/x?threadid=5 and ***"),
     ("notify/abcdefgh", "abcdefgh\\\\/send, abcdefgh\\#x and k\\x3dabcdefgh", "***\\\\/send, ***\\#x and k\\x3d***", "***\\\\/send, ***\\#x and k\\x3d***"),
+    ("notify/a;v=Abc%2Fdef1", "/Abc%2Fdef1, Abc/def1", "/***, ***", "/***, ***"),
+    ("notify?k=Abc%252Fdef1", "Abc%252Fdef1, Abc%2Fdef1, Abc/def1", "***, ***, ***", "***, ***, ***"),
+    ("notify?redirect=%2Faccount", "/redirect and redirect=1", "/redirect and redirect=1", "/redirect and redirect=1"),
+    ("notify?abcdefg1=", "abcdefg1", "***", "***"),
+    ("notify/abc%2Bdefgh", "The abc+defgh and abc%2Bdefgh", "The *** and ***", "The *** and ***"),
     ("notify?k=services", "k=services, /services and services", "k=***, /*** and services", "k=***, /*** and ***"),
     ("notify#k=webhooks", "k=webhooks and webhooks", "k=*** and webhooks", "k=*** and ***"),
     ("services/T1/abcdefg1", "https://shop.example/services and /services/T1/abcdefg1", "https://shop.example/services and /***",
@@ -737,3 +743,16 @@ async def test_log_of_a_check_that_fails_later_tells_no_secret(monkeypatch, capl
     await happens(again, await pages.start_monitoring(page, 0))
     pages.stop_all()
     assert f"Monitor check failed for {HOME}***: No *** here" in caplog.text
+
+
+def test_a_page_of_one_repeated_sign_takes_little_memory():
+    page = "0" * 2**18
+    given = GivenAddresses(["https://shop.example/?token=00000000"])
+    tracemalloc.start()
+    try:
+        shown = given.hide(page)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert shown == "***"
+    assert peak < 8 * len(page)
