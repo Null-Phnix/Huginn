@@ -564,6 +564,7 @@ async def test_secret_of_a_webhook_goes_from_what_a_job_reads(client, site):  # 
     ("notify%2Fk%3D%41bcdefg1", "/%41bcdefg1, Abcdefg1", "/***, ***", "/***, ***"),
     ("abcdefg1h2/g1h2xyzw", "abcdefg1h2xyzw", "***", "***"),
     ("notify/a;threadid=abcdefg1", "/x?threadid=5 and abcdefg1", "/x?threadid=5 and ***", "/x?threadid=5 and ***"),
+    ("notify/abcdefgh", "abcdefgh\\\\/send, abcdefgh\\#x and k\\x3dabcdefgh", "***\\\\/send, ***\\#x and k\\x3d***", "***\\\\/send, ***\\#x and k\\x3d***"),
     ("notify?k=services", "k=services, /services and services", "k=***, /*** and services", "k=***, /*** and ***"),
     ("notify#k=webhooks", "k=webhooks and webhooks", "k=*** and webhooks", "k=*** and ***"),
     ("services/T1/abcdefg1", "https://shop.example/services and /services/T1/abcdefg1", "https://shop.example/services and /***",

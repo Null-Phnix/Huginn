@@ -152,11 +152,11 @@ def _is_in_an_address(text: str, start: int, end: int) -> bool:
 
 
 def _as_meant(text: str) -> str:
-    """A few characters of a page without the codes of JSON, an address and HTML."""
-    text = re.sub(r"\\+u00([0-9A-Fa-f]{2})", lambda code: chr(int(code[1], 16)), text)
+    """A few characters of a page without the codes of JSON, an address, HTML and Markdown."""
+    text = re.sub(r"\\+(?:u00|x)([0-9A-Fa-f]{2})", lambda code: chr(int(code[1], 16)), text)
     # Only a whole code of HTML. html.unescape() also takes the start of "&notify=1" for one.
     text = re.sub(r"&(#\d+|#[xX][0-9A-Fa-f]+|\w+);", lambda code: _character_of(code[0], code[1]), unquote(unquote(text)))
-    return text.replace("\\/", "/")
+    return re.sub(rf"\\+(?=[{_MARKS}])", "", text)
 
 
 def _character_of(code: str, name: str) -> str:
