@@ -36,6 +36,7 @@ _NO_KEYS = frozenset("services webhook webhooks workflow workflows triggers inco
 _MARKS = "/=?&#:;@"  # What parts an address.
 _MARK = re.compile(rf"([{_MARKS}])")
 _MARK_OR_CODE = re.compile(rf"([{_MARKS}]|%(?:2F|3D|3F|26|23|3A|3B|40))", re.IGNORECASE)
+_PIECES_OF_A_KEY = 4  # That many of them at most, or a long address would give too many secrets to search for.
 _CAN_BE_A_MARK = re.compile(rf"[{_MARKS}%\\]")
 _LEVELS = 3  # Of addresses in an address. Without an end, a long one could give thousands of long secrets to search for.
 # What the name of a secret holds, as a whole word or anywhere in it.
@@ -109,20 +110,24 @@ def _forms_of_all(values: Iterable[str]) -> set[str]:
     return set().union(*map(_forms, values))
 
 
-def _pieces(text: str) -> set[str]:
-    """What stands between the marks of a part of an address, without the names of values, as "a" and "key" in "/a;v=key".
+def _pieces(text: str, value_can_start_with: str = "") -> set[str]:
+    """What stands between the marks of one part of an address, without the names of values, as "a" and "key" in "a;v=key".
 
-    An encoded mark can part two pieces or belong to one, so both are taken, of the text as it was given and as it is meant.
+    Nobody can say whether a mark parts two pieces or belongs to a key, as in "v%3Dkey%2Fkey". So each run of a few
+    pieces is taken too, of the text as it was given and as it is meant.
     """
     pieces = set()
     for written in {text, unquote(text), unquote(unquote(text))}:
         for mark in (_MARK, _MARK_OR_CODE):
-            found = [*mark.split(written), "", "", ""]  # A piece, the mark behind it, the next piece, and so on.
-            for piece, sign, following, next_sign in zip(found[::2], found[1::2], found[2::2], found[3::2]):
-                # A second "=" or an "&" is no value: "key==" ends with what fills up a key.
-                has_value = following or unquote(next_sign) not in ("", "=", "&")
-                if not (unquote(sign) == "=" and has_value):
-                    pieces.add(piece)
+            found = mark.split(written)  # A piece, the mark behind it, the next piece, and so on.
+            signs = ["", *map(unquote, found[1::2]), "", ""]
+            for number, piece in enumerate(found[::2]):
+                before, behind, after = signs[number : number + 3]
+                at = 2 * number
+                # In "v=key=;w=1" the second "=" fills up the key, and names nothing.
+                has_value = "".join(found[at + 2 : at + 3]) or (after and after in value_can_start_with)
+                if before == "=" or behind != "=" or not has_value:
+                    pieces.update("".join(found[at : at + 2 * count + 1]) for count in range(_PIECES_OF_A_KEY))
     return pieces
 
 
@@ -136,7 +141,8 @@ def _secrets_of_webhook(address: str) -> Tuple[set[str], set[str]]:
     parts = path.split("/")
     values = [value if sign else name for name, sign, value in _pairs(query) + _pairs(fragment)]
     in_path = set().union(*map(_pieces, parts))
-    in_values = _pieces(query) | _pieces(fragment)
+    pairs = query[1:].split("&") + fragment[1:].split("&")
+    in_values = set().union(*(_pieces(pair, value_can_start_with="/?#:@") for pair in pairs))
     whole = [text for one in (behind, path) for text in (one, one.rstrip("/"), one.strip("/"))]
     return (
         _forms_of_all([address if behind.strip("/") else "", *whole, *parts, *values, *in_path, *in_values]),

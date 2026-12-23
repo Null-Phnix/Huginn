@@ -571,6 +571,11 @@ async def test_secret_of_a_webhook_goes_from_what_a_job_reads(client, site):  # 
     ("notify?redirect=%2Faccount", "/redirect and redirect=1", "/redirect and redirect=1", "/redirect and redirect=1"),
     ("notify?abcdefg1=", "abcdefg1", "***", "***"),
     ("notify/abc%2Bdefgh", "The abc+defgh and abc%2Bdefgh", "The *** and ***", "The *** and ***"),
+    ("notify/a%3Bv%3DAbc%2Fdef1", "/Abc%2Fdef1, Abc/def1", "/***, ***", "/***, ***"),
+    ("notify?a%3Bv%3DAbc%2Fdef1", "/Abc%2Fdef1, Abc/def1", "/***, ***", "/***, ***"),
+    ("notify/a;v=YWJjZGVmZ2g=;mode=fast", "YWJjZGVmZ2g=, YWJjZGVmZ2g and mode=fast", "***, *** and mode=fast", "***, *** and mode=fast"),
+    ("notify/YWJjZGVmZ2g=;mode=fast", "YWJjZGVmZ2g=, YWJjZGVmZ2g and mode=fast", "***, *** and mode=fast", "***, *** and mode=fast"),
+    ("notify?v=abcdefg1%3D%2Fx", "abcdefg1", "***", "***"),
     ("notify?k=services", "k=services, /services and services", "k=***, /*** and services", "k=***, /*** and ***"),
     ("notify#k=webhooks", "k=webhooks and webhooks", "k=*** and webhooks", "k=*** and ***"),
     ("services/T1/abcdefg1", "https://shop.example/services and /services/T1/abcdefg1", "https://shop.example/services and /***",
@@ -748,11 +753,16 @@ async def test_log_of_a_check_that_fails_later_tells_no_secret(monkeypatch, capl
 def test_a_page_of_one_repeated_sign_takes_little_memory():
     page = "0" * 2**18
     given = GivenAddresses(["https://shop.example/?token=00000000"])
-    tracemalloc.start()
+    was_tracing = tracemalloc.is_tracing()
+    if not was_tracing:
+        tracemalloc.start()
     try:
+        before = tracemalloc.get_traced_memory()[0]
+        tracemalloc.reset_peak()
         shown = given.hide(page)
-        peak = tracemalloc.get_traced_memory()[1]
+        used = tracemalloc.get_traced_memory()[1] - before
     finally:
-        tracemalloc.stop()
+        if not was_tracing:
+            tracemalloc.stop()
     assert shown == "***"
-    assert peak < 8 * len(page)
+    assert used < 8 * len(page)
