@@ -4,7 +4,8 @@ import functools
 import html
 import json
 import re
-from typing import Any, Callable, Dict, Iterable, List, Tuple, Type
+from html.entities import html5
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Type
 from urllib.parse import quote, quote_plus, unquote, unquote_plus
 
 from pydantic import BaseModel
@@ -33,6 +34,7 @@ _LONGER_THAN_A_WORD = 16
 # Parts of the path of many webhooks, and no key. Links of ordinary pages have them too, so "/services" stays there.
 _NO_KEYS = frozenset("services webhook webhooks workflow workflows triggers incoming callback callbacks integrations".split())
 _MARKS = "/=?&#:;@"  # What parts an address.
+_MARK = re.compile(rf"([{_MARKS}]|%(?:2F|3D|3F|26|23|3A|3B|40))", re.IGNORECASE)  # Also when it is encoded.
 _LEVELS = 3  # Of addresses in an address. Without an end, a long one could give thousands of long secrets to search for.
 # What the name of a secret holds, as a whole word or anywhere in it.
 _SECRET_WORDS = frozenset("key sig auth oauth session sid code pass pwd jwt hmac otp pin ticket bearer cookie saml".split())
@@ -105,9 +107,18 @@ def _forms_of_all(values: Iterable[str]) -> set[str]:
     return set().union(*map(_forms, values))
 
 
-def _pieces(text: str) -> list[str]:
-    """What stands between the marks of a part of an address, without the names of values, as "a" and "key" in "/a;v=key"."""
-    return [piece for piece, name in re.findall(rf"([^{_MARKS}]+)(=(?=[^=&]))?", unquote(text)) if not name]
+def _pieces(text: str) -> set[str]:
+    """What stands between the marks of a part of an address, without the names of values, as "a" and "key" in "/a;v=key".
+
+    Each as it was given and as it is meant, because a page can show either.
+    """
+    pieces = set()
+    for written in {text, unquote(text), unquote(unquote(text))}:
+        found = _MARK.split(written)  # A piece, the mark behind it, the next piece, and so on.
+        for piece, mark, following in zip(found[::2], [*found[1::2], ""], [*found[2::2], ""]):
+            if not (unquote(mark) == "=" and following):
+                pieces.add(piece)
+    return pieces
 
 
 def _secrets_of_webhook(address: str) -> Tuple[set[str], set[str]]:
@@ -122,7 +133,7 @@ def _secrets_of_webhook(address: str) -> Tuple[set[str], set[str]]:
     whole = [text for one in (behind, path) for text in (one, one.rstrip("/"), one.strip("/"))]
     return (
         _forms_of_all([address if behind.strip("/") else "", *whole, *parts, *values, *_pieces(path), *_pieces(query), *_pieces(fragment)]),
-        _forms_of_all([*values, *_pieces(query), *_pieces(fragment), *(piece for piece in _pieces(path) if piece.lower() not in _NO_KEYS)]),
+        _forms_of_all([*values, *_pieces(query), *_pieces(fragment), *(piece for piece in _pieces(path) if unquote(piece).lower() not in _NO_KEYS)]),
     )
 
 
@@ -130,20 +141,26 @@ def _looks_like_a_word(part: str) -> bool:
     return len(part) < _LONGER_THAN_A_WORD and part[1:] == part[1:].lower() and not any(sign in _MARKS or sign.isdigit() for sign in part)
 
 
-def _is_in_an_address(word: re.Match[str]) -> bool:
-    """Whether a word touches a mark of an address, as in "/word", "k=word", "%252Fword", "&#x2F;word" or "word?wait=1".
+def _is_in_an_address(text: str, start: int, end: int) -> bool:
+    """Whether the word there touches a mark of an address, as in "/word", "k=word", "%252Fword", "&#x2F;word" or "word?wait=1".
 
     A "?", ":" or ";" behind it is one only when more follows, because a sentence has them too.
     """
-    before = _as_meant(word.string[max(0, word.start() - 16) : word.start()])
-    behind = _as_meant(word.string[word.end() : word.end() + 16])
+    before = _as_meant(text[max(0, start - 16) : start])
+    behind = _as_meant(text[end : end + 16])
     return before[-1:] in {*_MARKS} or re.match(r"[/=&#@]|[?:;][\w/=&%]", behind) is not None
 
 
 def _as_meant(text: str) -> str:
     """A few characters of a page without the codes of JSON, an address and HTML."""
     text = re.sub(r"\\+u00([0-9A-Fa-f]{2})", lambda code: chr(int(code[1], 16)), text)
-    return html.unescape(unquote(unquote(text))).replace("\\/", "/")
+    # Only a whole code of HTML. html.unescape() also takes the start of "&notify=1" for one.
+    text = re.sub(r"&(#\d+|#[xX][0-9A-Fa-f]+|\w+);", lambda code: _character_of(code[0], code[1]), unquote(unquote(text)))
+    return text.replace("\\/", "/")
+
+
+def _character_of(code: str, name: str) -> str:
+    return html.unescape(code) if name.startswith("#") else html5.get(f"{name};", code)
 
 
 def _ways_to_write(secret: str) -> set[str]:
@@ -337,20 +354,34 @@ class GivenAddresses:
         return hidden
 
     def _without_secrets_of_a_page(self, text: str) -> str:
-        text = self._without_secrets(text, self._cores)
-        ways = {way for word, core in self._words.items() if core in text for way in self._ways(word)}
-        for way in sorted(ways, key=len, reverse=True):
-            text = re.sub(re.escape(way), lambda found: MASK if _is_in_an_address(found) else found[0], text)
-        return text
+        return self._without_secrets(text, self._cores, self._words)
 
-    def _without_secrets(self, text: str, cores: Dict[str, str]) -> str:
-        """Plain searches first, because most texts hold no secret and a pattern of all ways to write them is slow."""
+    def _without_secrets(self, text: str, cores: Dict[str, str], words: Optional[Dict[str, str]] = None) -> str:
+        """Takes the *cores* out of a text, and the *words* where they stand in an address.
+
+        All are found before one is replaced, because "***" hides what stood beside the next one.
+        """
         if any(f"@{site}" in text for site in self._sites):
             text = self._login.sub("", text)
+        found = self._places_of(text, cores)
+        found += [place for place in self._places_of(text, words or {}) if _is_in_an_address(text, *place)]
+        shown, end = [], 0
+        for start, its_end in sorted(found):
+            if start >= end:
+                shown += [text[end:start], f"/{MASK}" if text[start] == "/" else MASK]
+            end = max(end, its_end)
+        return "".join(shown) + text[end:]
+
+    def _places_of(self, text: str, cores: Dict[str, str]) -> List[Tuple[int, int]]:
+        """Plain searches first, because most texts hold no secret and a pattern of all ways to write them is slow."""
         ways = {way for secret, core in cores.items() if core in text for way in self._ways(secret)}
-        for way in sorted(ways, key=len, reverse=True):
-            text = text.replace(way, f"/{MASK}" if way.startswith("/") else MASK)
-        return text
+        found = []
+        for way in ways:
+            start = text.find(way)
+            while start >= 0:
+                found.append((start, start + len(way)))
+                start = text.find(way, start + 1)
+        return found
 
 
 def with_own_names(request: Any) -> Dict[str, Any]:
